@@ -45,11 +45,13 @@ public sealed class InstallerLifecycleScriptTests
         int prepare = script.IndexOf("or not CaptureOwnedServiceConfiguration()", StringComparison.Ordinal);
         int backup = script.IndexOf("if not BackupExistingInstall()", prepare, StringComparison.Ordinal);
         int verify = script.IndexOf("AfterInstall: InstallVerifiedService", StringComparison.Ordinal);
+        int enforce = script.IndexOf("String: \"{code:RequireServiceVerification}\"", StringComparison.Ordinal);
         int rollback = script.IndexOf("if RollbackFailedInstall() then", backup, StringComparison.Ordinal);
 
         Assert.IsTrue(prepare >= 0, "Upgrade must capture the old service registration.");
         Assert.IsTrue(backup > prepare, "Upgrade must preserve old files before replacement.");
         Assert.IsTrue(verify >= 0, "Verification must run before Inno commits the payload.");
+        Assert.IsTrue(enforce > verify, "Inno must enforce the verification result within its install transaction.");
         Assert.IsTrue(rollback > verify, "A failed verified upgrade must have a rollback path.");
     }
 }
