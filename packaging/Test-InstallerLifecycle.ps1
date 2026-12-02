@@ -80,6 +80,9 @@ foreach ($path in @(
 )) {
     $oldHashes[$path] = (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash
 }
+foreach ($entry in Get-ChildItem -LiteralPath $installRoot -File -Filter 'unins*.*') {
+    $oldHashes[$entry.FullName] = (Get-FileHash -Algorithm SHA256 -LiteralPath $entry.FullName).Hash
+}
 
 New-Item -ItemType Directory -Path $userRoot | Out-Null
 $userMarker = Join-Path $userRoot 'installer-test-user-data.txt'
@@ -122,7 +125,9 @@ if ($LASTEXITCODE -ne 0) { throw 'Failed to compile the rollback fixture.' }
 
 $broken = Join-Path $fixture "ClashTray-$fixtureVersion-win-x64-Full.exe"
 Invoke-SetupProcess -Path $broken -Name 'service-start-failure' -Arguments $installArguments -ExpectFailure
-if (-not (Select-String -LiteralPath (Join-Path $results 'service-start-failure.log') -SimpleMatch 'installer rollback completed.' -Quiet)) {
+$failureLog = Get-Content -LiteralPath (Join-Path $results 'service-start-failure.log') -Raw
+if (-not $failureLog.Contains('Rolling back changes.', [StringComparison]::Ordinal) -or
+    -not $failureLog.Contains('installer rollback completed.', [StringComparison]::Ordinal)) {
     throw 'The faulty upgrade did not complete rollback.'
 }
 Assert-ServiceReady

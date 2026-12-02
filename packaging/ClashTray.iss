@@ -71,7 +71,13 @@ Name: "{commonappdata}\ClashTray\core"; Permissions: users-readexec admins-full 
 Name: "{commonappdata}\ClashTray\ui"; Permissions: users-readexec admins-full system-full
 
 [Icons]
-Name: "{autoprograms}\ClashTray\ClashTray.lnk"; Filename: "{app}\App\ClashTray.App.exe"; WorkingDir: "{app}\App"; Comment: "ClashTray Mihomo control center"; IconFilename: "{app}\App\ClashTray.App.exe"
+Name: "{autoprograms}\ClashTray\ClashTray.lnk"; Filename: "{app}\App\ClashTray.App.exe"; WorkingDir: "{app}\App"; Comment: "ClashTray Mihomo control center"; IconFilename: "{app}\App\ClashTray.App.exe"; Check: IsServiceVerified
+
+[INI]
+; Inno logs exceptions from file callbacks and continues. The value below is
+; resolved inside the native install transaction before it commits uninstall
+; metadata, so a failed readiness check produces an error and native rollback.
+Filename: "{tmp}\clashtray-service-check.ini"; Section: "Service"; Key: "Verified"; String: "{code:RequireServiceVerification}"
 
 [Run]
 Filename: "{app}\App\ClashTray.App.exe"; WorkingDir: "{app}\App"; Description: "启动 ClashTray"; Flags: nowait postinstall skipifsilent runasoriginaluser
@@ -110,6 +116,7 @@ var
   InstallPrepared: Boolean;
   InstallMutationStarted: Boolean;
   ServiceVerified: Boolean;
+  ServiceVerificationError: string;
   ServiceBackupExists: Boolean;
   OldServiceWasRunning: Boolean;
   OldServiceStopped: Boolean;
@@ -824,19 +831,31 @@ begin
 end;
 
 procedure InstallVerifiedService();
-var
-  SetupError: string;
 begin
   ServiceVerified := InstallService();
   if ServiceVerified then
     exit;
 
-  SetupError := LastInstallerError;
+  ServiceVerificationError := LastInstallerError;
   if NewServiceStartAttempted and StopOwnedService(False) then
     NewServiceStartAttempted := False;
-  Log('Setup: service verification failed, aborting payload installation. ' + SetupError);
-  SuppressibleMsgBox(SetupError, mbError, MB_OK, IDOK);
-  Abort;
+  Log('Setup: service verification failed. ' + ServiceVerificationError);
+end;
+
+function IsServiceVerified(): Boolean;
+begin
+  Result := ServiceVerified;
+end;
+
+function RequireServiceVerification(Param: string): string;
+begin
+  if not ServiceVerified then
+  begin
+    if ServiceVerificationError = '' then
+      ServiceVerificationError := '新版 ClashTrayService 尚未通过安装检查。';
+    RaiseException(ServiceVerificationError);
+  end;
+  Result := 'yes';
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
