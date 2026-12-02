@@ -227,6 +227,25 @@ jobs:
 
           Set-Content -LiteralPath (Join-Path $outputRoot 'SHA256SUMS.txt') -Value $checksumLines -Encoding ascii
 
+      - name: Verify installer lifecycle
+        shell: pwsh
+        run: |
+          $version = $env:RELEASE_VERSION
+          $installerPaths = @{
+            FullInstaller = "release-output\Full\ClashTray-$version-win-x64-Full.exe"
+            NoCetInstaller = "release-output\NoCET\ClashTray-$version-win-x64-NoCET.exe"
+            ResultsDirectory = 'artifacts\installer-lifecycle'
+          }
+          .\packaging\Test-InstallerLifecycle.ps1 @installerPaths
+
+      - name: Upload installer lifecycle logs
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: installer-lifecycle-results
+          path: artifacts/installer-lifecycle/*.log
+          if-no-files-found: ignore
+
       - name: Upload release bundle
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:

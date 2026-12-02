@@ -8,7 +8,7 @@ public sealed partial class ClashTrayRuntime : IAsyncDisposable
     private readonly BooleanSingleFlight<TunState> _tunOperation = new(
         "TUN",
         cancelWhenNoWaiters: false);
-    private readonly SemaphoreSlim _subscriptionOperationLock = new(1, 1);
+    private readonly OperationGate _subscriptionOperationLock = new();
     private readonly SemaphoreSlim _dataRefreshLock = new(1, 1);
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Reliability", "CA2213:Disposable fields should be disposed", Justification = "If a bounded shutdown step remains active, this token source stays alive until its task completes.")]
     private readonly CancellationTokenSource _runtimeCts = new();
@@ -57,6 +57,7 @@ public sealed partial class ClashTrayRuntime : IAsyncDisposable
     private readonly SubscriptionRefreshCoordinator _subscriptionRefresh;
     private readonly Func<MihomoApiClient>? _controllerApiFactory;
     private bool _usingServiceCore { get => _coreLifecycle.UsingServiceCore; set => _coreLifecycle.UsingServiceCore = value; }
+    private bool _awaitingServiceStart;
     private TunState _confirmedTunState = TunState.Unavailable;
     private long _proxyOwnershipRevision;
     private long _proxyIntentRevision;
@@ -174,10 +175,12 @@ public sealed partial class ClashTrayRuntime : IAsyncDisposable
         _serviceReconciler = new ServiceCoreReconciler(_localDevice);
         _subscriptionScheduler = new SubscriptionScheduler(
             cancellation => _configurationStore.ListAsync(cancellation),
-            (profile, cancellation) => RefreshSubscriptionAsync(profile, cancellation),
+            (profile, cancellation) => RefreshSubscriptionCoreAsync(profile, scheduled: true, cancellation),
             () => _settings,
             OnScheduledSubscriptionRefreshFailed,
-            OnScheduledSubscriptionCycleFailed);
+            OnScheduledSubscriptionCycleFailed,
+            delay: null,
+            utcNow: null);
         _controllerApiFactory = controllerApiFactory;
         _throttledPublisher = new SnapshotPublishThrottle(Publish, _runtimeCts.Token);
         _logs = new RuntimeLogCoordinator(

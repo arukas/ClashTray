@@ -100,6 +100,7 @@ public sealed class RuntimeSubscriptionRefreshTests
             Assert.IsFalse(File.Exists(profile.Path));
             Assert.IsFalse(File.Exists(Path.Combine(paths.ConfigurationsRoot, $"{profile.Id}.json")));
             Assert.IsFalse(runtime.Snapshot.Configurations.Any(configuration => configuration.Id == profile.Id));
+            Assert.AreEqual(SubscriptionState.Idle, runtime.Snapshot.Subscription);
         }, async () =>
         {
             handler.ReleaseDownload();
@@ -108,6 +109,76 @@ public sealed class RuntimeSubscriptionRefreshTests
             {
                 await TestFixtureDirectory.DeleteAsync(root);
             }
+        });
+    }
+
+    [TestMethod]
+    public async Task ShutdownCancelsManualSubscriptionDownloadBeforeReleasingRuntime()
+    {
+        string root = TestFixtureDirectory.Create();
+        AppPaths paths = new(Path.Combine(root, "local"), Path.Combine(root, "program"));
+        using BlockingSubscriptionHandler handler = new(
+            "# initial\nmixed-port: 17890\nproxies: []\n",
+            "# refreshed\nmixed-port: 17890\nproxies: []\n");
+        ConfigurationStore setupStore = new(paths, handler, new AcceptingCandidateValidator());
+        ConfigurationProfile profile = await setupStore.ImportSubscriptionAsync(
+            new Uri("https://example.test/subscription.yaml"));
+        await using ClashTrayRuntime runtime = RuntimeTestBuilder.Create(
+            paths, candidateValidator: new AcceptingCandidateValidator(), subscriptionHttpMessageHandler: handler);
+
+        await TestFixtureDirectory.RunAsync(root, async () =>
+        {
+            handler.BlockNextDownload();
+            Task refresh = runtime.RefreshSubscriptionAsync(profile);
+            await handler.DownloadStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            await runtime.ShutdownAsync().WaitAsync(TimeSpan.FromSeconds(5));
+            await Assert.ThrowsAsync<OperationCanceledException>(() => refresh.WaitAsync(TimeSpan.FromSeconds(2)));
+            Assert.AreEqual(SubscriptionState.Idle, runtime.Snapshot.Subscription);
+            Assert.AreEqual(profile.LastRefreshed, (await setupStore.ListAsync()).Single().LastRefreshed);
+        }, async () =>
+        {
+            handler.ReleaseDownload();
+            await runtime.DisposeAsync();
+            await TestFixtureDirectory.DeleteAsync(root);
+        });
+    }
+
+    [TestMethod]
+    public async Task RefreshPreservesPendingConfigurationRecovery()
+    {
+        string root = TestFixtureDirectory.Create();
+        AppPaths paths = new(Path.Combine(root, "local"), Path.Combine(root, "program"));
+        using BlockingSubscriptionHandler handler = new(
+            "mixed-port: 17890\nproxies: []\n",
+            "mixed-port: 17891\nproxies: []\n");
+        ConfigurationStore store = new(paths, handler, new AcceptingCandidateValidator());
+        ConfigurationProfile profile = await store.ImportSubscriptionAsync(new Uri("https://example.test/subscription.yaml"));
+        TestSettingsStore settings = new(new AppSettings(ActiveConfigurationId: profile.Id));
+        await using ClashTrayRuntime runtime = RuntimeTestBuilder.Create(
+            paths, settingsStore: settings, candidateValidator: new AcceptingCandidateValidator(),
+            subscriptionHttpMessageHandler: handler);
+
+        await TestFixtureDirectory.RunAsync(root, async () =>
+        {
+            await runtime.InitializeAsync();
+            ConfigurationSwitchJournalStore journals = new(paths);
+            ConfigurationSwitchJournal pending = ConfigurationSwitchJournal.Create(
+                ConfigurationSwitchSource.SubscriptionRefresh, profile.Id, profile.Id, false,
+                false, SystemProxyState.Off, false, TunState.Off, 0)
+                .WithContentBackup(Guid.NewGuid());
+            await journals.SaveAsync(pending);
+            handler.BlockNextDownload();
+            handler.ReleaseDownload();
+
+            await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => runtime.RefreshSubscriptionAsync(profile));
+            Assert.AreEqual(pending.OperationId, (await journals.LoadAsync()).Journal?.OperationId);
+            Assert.AreEqual(profile.LastRefreshed, (await store.ListAsync()).Single().LastRefreshed);
+            StringAssert.Contains(await File.ReadAllTextAsync(profile.Path), "17890", StringComparison.Ordinal);
+        }, async () =>
+        {
+            await runtime.DisposeAsync();
+            await TestFixtureDirectory.DeleteAsync(root);
         });
     }
 

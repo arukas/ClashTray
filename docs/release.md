@@ -28,20 +28,21 @@ Get-FileHash .\packaging\out\0.3.6\full\ClashTray-0.3.6-win-x64-Full.exe -Algori
 2. 构建两种变体，检查文件存在、SHA-256 sidecar 和体积报告。
 3. 两种变体都验证官方 Mihomo archive 的版本、架构、PE 头和 SHA-256；同时保留 `Mihomo-LICENSE.txt` 与 `Mihomo-Release.txt`。两种变体都验证 MetaCubeXD `compressed-dist.tgz` 的固定版本和 SHA-256，并保留 `MetaCubeXD-LICENSE.txt` 与 `MetaCubeXD-Release.txt`。
 4. 验证首次安装、升级、卸载保留/删除数据、代理状态恢复、TUN 失败回滚和服务重启。
-5. 稳定发布完成上述机器验收后再创建 Release。用户授权的 alpha 在自动门禁通过后以 prerelease 发布，并在说明中逐项列出尚未完成的真实机器验收；不能把隔离测试记成正式服务/网络/安装通过。
+5. 稳定发布完成上述机器验收后再创建 Release。经用户授权的预发布在自动门禁通过后以 prerelease 发布。发布说明列出还需实机验收的场景。
 
 0.3.6 的本次发布由用户明确要求跳过暂不具备条件的 Windows 10/11 实机及虚拟机验收；发布决定以其余自动化门禁为依据。该验收范围例外仅适用于本次发布，未执行的场景仍需如实记录，见 [0.3.6 正式版验证记录](0.3.6-stable-readiness-2026-10-11.md)。
 
 0.3.9 发布时，用户明确要求跳过尚未完成的实机验收并直接发布正式版；本次以已通过的自动化门禁及 Release 流水线为依据。该例外仅适用于 0.3.9，不改变后续版本的默认发布要求；未执行的实机场景见 [0.3.9 发布验收记录](0.3.9-release-acceptance-2026-11-04.md)。
 
-交互式卸载继续提供保留数据、删除数据和取消三个选项。静默卸载（`/SILENT` 或 `/VERYSILENT`）默认保留配置、订阅和日志；无人值守调用建议同时传入 `/SUPPRESSMSGBOXES /NORESTART /LOG="绝对日志路径"`，检查退出代码和日志。正在运行的桌面应用仍会阻止卸载，服务停止或代理恢复失败仍会中止卸载。Inno Setup 7 不会调用 `PrepareToUninstall`，因此安全清理挂在用户确认后的 `CurUninstallStepChanged(usUninstall)`：先停止服务并等待 SCM 进入 `STOPPED`（服务 `OnStop` 负责核心和 TUN 安全关闭），再运行 `--restore-owned-proxy`，最后删除服务注册并由 Inno 删除文件。代理恢复返回 1 时保留恢复记录并中止卸载，返回 2 表示其他客户端已接管代理、不会覆盖。[Inno Setup 卸载参数](https://jrsoftware.org/ishelp/topic_uninstcmdline.htm)与[可抑制提示框](https://jrsoftware.org/ishelp/topic_isxfunc_suppressiblemsgbox.htm)说明了这些参数与提示框的行为。
+交互式卸载提供保留数据、删除数据和取消三个选项。静默卸载默认保留配置、订阅和日志。无人值守调用可使用 `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG="绝对日志路径"`，并检查退出代码和日志。用户确认且桌面应用退出后，卸载阶段 `usUninstall` 通过运行中的服务确认 Mihomo 已停止、TUN 已关闭，随后停止服务并等待 SCM 确认。`--restore-owned-proxy` 在删除服务注册与文件前恢复 ClashTray 写入的系统代理。返回 1 表示恢复失败，卸载中止并保留恢复记录。返回 2 表示其他客户端已接管，保留当前代理值。 [Inno Setup 卸载参数](https://jrsoftware.org/ishelp/topic_uninstcmdline.htm)
 
-升级安装会先保存旧服务注册（镜像路径、用户 SID、启动参数、启动类型、账户、显示信息和描述）并暂存旧 `App` / `Service` 目录，然后才停止旧服务。新版服务创建、启动后必须通过 `--verify-service` 的命名管道协议与状态检查；任一步失败都会删除新版服务、恢复旧目录与旧注册并重新启动旧服务。成功后才删除 `.previous` 暂存目录。0.3.10-beta.1 的安装器脚本已通过 Inno Setup 7.1 编译和脚本回归检查；真实 SCM、服务停止超时和失败注入仍属于隔离 Windows 实机验收。
+升级安装在停止服务前检查既有备份。确认停止后暂存旧 `App`、`Service`、`core` 和 `ui` 目录。升级沿用原服务注册，更新映像路径与参数，并在 Inno Setup 提交安装前运行 `--verify-service`。校验失败时先由 Inno 回滚本次写入，再恢复原目录、映像路径和服务运行状态。
 
 ## GitHub Actions
 
 - `ci.yml` 在 push、Pull Request 和手动触发时运行 locked restore、build、官方核心/安全能力门禁、完整测试和覆盖率门禁。
 - `release.yml` 在 `v*.*.*` tag 或手动输入版本时运行 CI 检查，随后构建 Full / NoCET，下载同一 Mihomo tag 的 source archive，将其加入 `SHA256SUMS.txt`，并用仓库的 `GITHUB_TOKEN` 创建 Release。
+- 发布前在一次性 Windows runner 上运行安装器生命周期测试，覆盖首次安装、保留原有备份、服务启动失败后的回滚、覆盖升级和静默卸载保留数据。
 - Actions 不读取订阅、密钥或签名证书。签名证书若以后启用，应通过 GitHub Actions secret 注入，不能放进仓库。
 - tag 发布默认只创建 GitHub Release。Telegram 通知仅在手动运行 Release workflow 时显式选择 `notify_telegram` 才发送；默认关闭。多行发布说明写入临时文件并通过 `gh --notes-file` 提交。
 

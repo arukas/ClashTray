@@ -19,6 +19,11 @@ internal static class Program
             return await VerifyServiceAsync();
         }
 
+        if (args.Contains("--stop-owned-core", StringComparer.OrdinalIgnoreCase))
+        {
+            return await StopOwnedCoreForUninstallAsync();
+        }
+
         string userSid = args.FirstOrDefault(argument => argument.StartsWith("--user-sid=", StringComparison.OrdinalIgnoreCase))?.Split('=', 2).ElementAtOrDefault(1)
             ?? System.Security.Principal.WindowsIdentity.GetCurrent().User?.Value
             ?? throw new InvalidOperationException("Unable to resolve the service user SID.");
@@ -125,6 +130,29 @@ internal static class Program
             return 1;
         }
         catch (UnauthorizedAccessException)
+        {
+            return 1;
+        }
+    }
+
+    private static async Task<int> StopOwnedCoreForUninstallAsync()
+    {
+        try
+        {
+            using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(35));
+            ServicePipeClient client = new();
+            ServiceResponse response = await client.SendAsync(ServiceCommand.StopCore, cancellationToken: timeout.Token);
+            return response is
+            {
+                ProtocolVersion: ServiceProtocol.CurrentVersion,
+                DispatchState: ServiceDispatchState.Completed,
+                Succeeded: true,
+                Core: CoreState.Stopped,
+                Tun: TunState.Off
+            } ? 0 : 1;
+        }
+        catch (Exception exception) when (exception is IOException or TimeoutException
+            or OperationCanceledException or UnauthorizedAccessException or ServiceProtocolVersionMismatchException)
         {
             return 1;
         }

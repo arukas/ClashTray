@@ -77,17 +77,19 @@ internal sealed class SubscriptionRefreshCoordinator
             profile.Id,
             _settingsAccessor().ActiveConfigurationId,
             StringComparison.OrdinalIgnoreCase);
-        bool activeSelectionChanged = !string.Equals(
-            _settingsAccessor().ActiveConfigurationId,
-            profile.Id,
-            StringComparison.OrdinalIgnoreCase);
+        ConfigurationSwitchJournalLoadResult pending =
+            await _configurationSwitchJournalStore.LoadAsync(cancellationToken);
+        if (pending.Journal is not null || (pending.Message is not null && !pending.WasQuarantined))
+        {
+            throw new InvalidOperationException("仍有未完成的配置切换恢复，本次订阅更新未写入。");
+        }
+
         ConfigurationProfileBackup? contentBackup = null;
         ConfigurationSwitchRuntimeState? previousState = null;
         Guid operationId = Guid.NewGuid();
         Guid? persistentBackupId = null;
-        bool contentChanged = false;
+        bool contentCommitted = false;
         bool switchCommitted = false;
-        _updateSubscriptionState(SubscriptionState.Downloading, null);
         try
         {
             if (shouldRemainActive)
@@ -127,7 +129,7 @@ internal sealed class SubscriptionRefreshCoordinator
                 download,
                 profile,
                 cancellationToken);
-            contentChanged = update.ContentChanged;
+            contentCommitted = true;
             _updateSubscriptionState(SubscriptionState.Applying, null);
             if (shouldRemainActive)
             {
@@ -135,7 +137,7 @@ internal sealed class SubscriptionRefreshCoordinator
                     operationId,
                     ConfigurationSwitchSource.SubscriptionRefresh,
                     profile.Id,
-                    RestartCore: update.ContentChanged || activeSelectionChanged,
+                    RestartCore: update.ContentChanged,
                     ForceApply: update.ContentChanged);
                 ConfigurationSwitchResult result = await _executeConfigurationSwitch(
                     request,
@@ -161,7 +163,7 @@ internal sealed class SubscriptionRefreshCoordinator
                 await _refreshConfigurationSnapshot(cancellationToken);
             }
 
-            if (shouldRemainActive && !update.ContentChanged && !activeSelectionChanged)
+            if (shouldRemainActive && !update.ContentChanged)
             {
                 _logs.AddApplicationLog(new LogEntry(
                     DateTimeOffset.UtcNow,
@@ -181,7 +183,7 @@ internal sealed class SubscriptionRefreshCoordinator
             {
                 try
                 {
-                    if (contentBackup is not null && contentChanged)
+                    if (contentBackup is not null && contentCommitted)
                     {
                         await ConfigurationStore.RestoreBackupAsync(contentBackup, CancellationToken.None);
                         await _refreshConfigurationSnapshot(CancellationToken.None);
@@ -221,7 +223,6 @@ internal sealed class SubscriptionRefreshCoordinator
                 }
             }
 
-            _updateSubscriptionState(SubscriptionState.Failed, ErrorSanitizer.Sanitize(finalException));
             throw finalException;
         }
     }

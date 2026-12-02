@@ -27,7 +27,7 @@ public sealed class SubscriptionSchedulerTests
                 refreshCount++;
                 lastRefreshed = clock.UtcNow;
                 refreshed.TrySetResult(true);
-                return Task.CompletedTask;
+                return Task.FromResult(true);
             },
             () => new AppSettings(SubscriptionRefreshHours: 24),
             null,
@@ -66,7 +66,7 @@ public sealed class SubscriptionSchedulerTests
                 Interlocked.Increment(ref refreshCount);
                 lastRefreshed = clock.UtcNow;
                 refreshed.TrySetResult(true);
-                return Task.CompletedTask;
+                return Task.FromResult(true);
             },
             () => settings,
             null,
@@ -119,7 +119,7 @@ public sealed class SubscriptionSchedulerTests
 
                 lastRefreshed = clock.UtcNow;
                 secondRefresh.TrySetResult(true);
-                return Task.CompletedTask;
+                return Task.FromResult(true);
             },
             () => settings,
             (_, exception) => firstFailure.TrySetResult(exception),
@@ -141,6 +141,8 @@ public sealed class SubscriptionSchedulerTests
         Assert.AreEqual("订阅不可用", failure.Message);
         await retryScheduled.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
+        // Rendering an older snapshot with no subscriptions must not erase the retry.
+        Assert.IsEmpty(scheduler.Describe([], settings));
         SubscriptionScheduleInfo beforeRetry = scheduler.Describe([Profile()], settings).Single();
         Assert.AreEqual("订阅不可用", beforeRetry.LastFailureReason);
         Assert.AreEqual(clock.UtcNow.AddMinutes(1), beforeRetry.NextRefreshAt);

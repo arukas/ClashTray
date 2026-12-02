@@ -97,7 +97,6 @@ public sealed partial class ClashTrayRuntime
             recoveryState = await recovery.DeferAsync(recoveryState);
         }
         Publish();
-        _subscriptionScheduler.Start();
 
         if (localCoreRecovery.Succeeded
             && recoveryState.Journal is null
@@ -131,6 +130,8 @@ public sealed partial class ClashTrayRuntime
             _stateStore.Update(snapshot => snapshot with { ErrorMessage = recoveryState.Message });
             Publish();
         }
+
+        _subscriptionScheduler.Start();
     }
 
     public Task StartCoreAsync(CancellationToken cancellationToken = default) =>
@@ -542,6 +543,7 @@ public sealed partial class ClashTrayRuntime
     {
         // Retain cleanup ownership before observing an already dispatched start.
         _usingServiceCore = true;
+        _awaitingServiceStart = true;
         ServiceStartReconciliation result = await _serviceReconciler.ObserveDispatchedStartAsync(startException, _runtimeCts.Token);
         if (result.Status is { } status)
         {
@@ -590,6 +592,7 @@ public sealed partial class ClashTrayRuntime
                         if (response.Core == CoreState.Stopped)
                         {
                             _usingServiceCore = false;
+                            _awaitingServiceStart = false;
                             SetRuntimeBinding(null);
                         }
 
@@ -647,6 +650,7 @@ public sealed partial class ClashTrayRuntime
                 }
 
                 _usingServiceCore = false;
+                _awaitingServiceStart = false;
                 SetRuntimeBinding(null);
             }
             else
@@ -926,6 +930,7 @@ public sealed partial class ClashTrayRuntime
         int retryCount = 0;
         while (ShouldContinuePolling())
         {
+            CoreBindingEpochs? pollingEpochs = null;
             try
             {
                 await Task.Delay(retryDelay, _runtimeCts.Token);
@@ -959,6 +964,7 @@ public sealed partial class ClashTrayRuntime
                     }
                 }
 
+                pollingEpochs = CaptureCoreBindingEpochs();
                 await RefreshPollingDataAsync(_runtimeCts.Token);
                 await ApplyProgramOverridesWithLeaseAsync(
                     coreRunning: true,
@@ -976,6 +982,11 @@ public sealed partial class ClashTrayRuntime
             }
             catch (Exception exception)
             {
+                if (pollingEpochs is { } failedEpochs && !IsCurrentServiceReconciliation(failedEpochs))
+                {
+                    continue;
+                }
+
                 retryCount++;
                 if (!_usingServiceCore)
                 {
@@ -1001,7 +1012,7 @@ public sealed partial class ClashTrayRuntime
                     break;
                 }
 
-                CoreBindingEpochs epochs = CaptureCoreBindingEpochs();
+                CoreBindingEpochs epochs = pollingEpochs ?? CaptureCoreBindingEpochs();
                 ServiceCoreReconciliation reconciliation;
                 try
                 {
@@ -1157,6 +1168,12 @@ public sealed partial class ClashTrayRuntime
                 {
                     Tun = AdoptServiceTunState(stoppedResponse.Tun)
                 });
+                if (_awaitingServiceStart)
+                {
+                    UpdateCoreState(CoreState.Failed, "服务核心启动结果仍未确认，正在等待后台状态收敛。");
+                    return ServiceReconciliationAction.Retry;
+                }
+
                 if (stoppedResponse.Core is CoreState.Stopped or CoreState.Failed)
                 {
                     UpdateCoreState(
@@ -1236,6 +1253,7 @@ public sealed partial class ClashTrayRuntime
 
     private void SetCoreRunningPendingHealth(TunState tunState)
     {
+        _awaitingServiceStart = false;
         InvalidateCoreHealth();
         TunState observedTun = AdoptServiceTunState(tunState);
         _stateStore.Update(snapshot => snapshot with

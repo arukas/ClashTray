@@ -22,7 +22,7 @@ public sealed class SubscriptionScheduler : IAsyncDisposable
     ];
 
     private readonly Func<CancellationToken, Task<IReadOnlyList<ConfigurationProfile>>> _listProfiles;
-    private readonly Func<ConfigurationProfile, CancellationToken, Task> _refreshProfile;
+    private readonly Func<ConfigurationProfile, CancellationToken, Task<bool>> _refreshProfile;
     private readonly Func<AppSettings> _settings;
     private readonly Action<ConfigurationProfile, Exception>? _onRefreshFailed;
     private readonly Action<Exception>? _onCycleFailed;
@@ -45,7 +45,7 @@ public sealed class SubscriptionScheduler : IAsyncDisposable
         Func<TimeSpan, CancellationToken, Task>? delay = null)
         : this(
             listProfiles,
-            refreshProfile,
+            AsAppliedRefresh(refreshProfile),
             settings,
             onRefreshFailed,
             onCycleFailed,
@@ -56,7 +56,7 @@ public sealed class SubscriptionScheduler : IAsyncDisposable
 
     internal SubscriptionScheduler(
         Func<CancellationToken, Task<IReadOnlyList<ConfigurationProfile>>> listProfiles,
-        Func<ConfigurationProfile, CancellationToken, Task> refreshProfile,
+        Func<ConfigurationProfile, CancellationToken, Task<bool>> refreshProfile,
         Func<AppSettings> settings,
         Action<ConfigurationProfile, Exception>? onRefreshFailed,
         Action<Exception>? onCycleFailed,
@@ -123,7 +123,6 @@ public sealed class SubscriptionScheduler : IAsyncDisposable
             return;
         }
 
-        NotifyScheduleChanged();
         await _cts.CancelAsync();
         Task? task = _task;
         if (task is not null)
@@ -152,6 +151,7 @@ public sealed class SubscriptionScheduler : IAsyncDisposable
                 ConfigurationProfile[] subscriptions = profiles
                     .Where(profile => profile.SubscriptionUri is not null)
                     .ToArray();
+                RemoveMissingProfiles(subscriptions);
                 DateTimeOffset now = _utcNow();
                 AppSettings currentSettings = _settings();
                 IReadOnlyList<SubscriptionScheduleInfo> schedules = DescribeCore(
@@ -214,7 +214,11 @@ public sealed class SubscriptionScheduler : IAsyncDisposable
     {
         try
         {
-            await _refreshProfile(profile, token).ConfigureAwait(false);
+            if (!await _refreshProfile(profile, token).ConfigureAwait(false))
+            {
+                return;
+            }
+
             lock (_stateGate)
             {
                 _failures.Remove(profile.Id);
@@ -258,20 +262,6 @@ public sealed class SubscriptionScheduler : IAsyncDisposable
         List<SubscriptionScheduleInfo> result = [];
         lock (_stateGate)
         {
-            HashSet<string> liveIds = profiles
-                .Where(profile => profile.SubscriptionUri is not null)
-                .Select(profile => profile.Id)
-                .ToHashSet(StringComparer.OrdinalIgnoreCase);
-            foreach (string staleId in _failures.Keys.Where(id => !liveIds.Contains(id)).ToArray())
-            {
-                _failures.Remove(staleId);
-            }
-
-            foreach (string staleId in _lastSuccessfulAttempts.Keys.Where(id => !liveIds.Contains(id)).ToArray())
-            {
-                _lastSuccessfulAttempts.Remove(staleId);
-            }
-
             foreach (ConfigurationProfile profile in profiles)
             {
                 if (profile.SubscriptionUri is null)
@@ -316,6 +306,35 @@ public sealed class SubscriptionScheduler : IAsyncDisposable
         }
 
         return result;
+    }
+
+    private void RemoveMissingProfiles(IReadOnlyList<ConfigurationProfile> subscriptions)
+    {
+        HashSet<string> liveIds = subscriptions.Select(profile => profile.Id)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        lock (_stateGate)
+        {
+            foreach (string staleId in _failures.Keys.Where(id => !liveIds.Contains(id)).ToArray())
+            {
+                _failures.Remove(staleId);
+            }
+
+            foreach (string staleId in _lastSuccessfulAttempts.Keys.Where(id => !liveIds.Contains(id)).ToArray())
+            {
+                _lastSuccessfulAttempts.Remove(staleId);
+            }
+        }
+    }
+
+    private static Func<ConfigurationProfile, CancellationToken, Task<bool>> AsAppliedRefresh(
+        Func<ConfigurationProfile, CancellationToken, Task> refreshProfile)
+    {
+        ArgumentNullException.ThrowIfNull(refreshProfile);
+        return async (profile, token) =>
+        {
+            await refreshProfile(profile, token).ConfigureAwait(false);
+            return true;
+        };
     }
 
     private async Task WaitForScheduleChangeAsync(TimeSpan delay, CancellationToken token)

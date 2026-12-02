@@ -96,7 +96,11 @@ public sealed class RuntimeServiceReconciliationTests
     public Task DelayedServiceRecoveryRejectsOldMetadataThenAdoptsCompatibleBinding() =>
         VerifyDelayedServiceRecoveryAsync(rejectOldMetadataFirst: true);
 
-    private static async Task VerifyDelayedServiceRecoveryAsync(bool rejectOldMetadataFirst)
+    [TestMethod]
+    public Task DelayedServiceStartContinuesPollingAfterAStoppedStatus() =>
+        VerifyDelayedServiceRecoveryAsync(rejectOldMetadataFirst: false, observeStoppedFirst: true);
+
+    private static async Task VerifyDelayedServiceRecoveryAsync(bool rejectOldMetadataFirst, bool observeStoppedFirst = false)
     {
         string root = CreateRoot();
         AppPaths paths = new(Path.Combine(root, "local"), Path.Combine(root, "program"));
@@ -109,6 +113,7 @@ public sealed class RuntimeServiceReconciliationTests
         TaskCompletionSource<CoreRuntimeBinding?> firstControllerBinding = new(TaskCreationOptions.RunContinuationsAsynchronously);
         TaskCompletionSource healthy = new(TaskCreationOptions.RunContinuationsAsynchronously);
         TaskCompletionSource incompatible = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource pending = new(TaskCreationOptions.RunContinuationsAsynchronously);
         ClashTrayRuntime? observedRuntime = null;
         await PrepareManagedCoreAsync(paths);
         await using ClashTrayRuntime runtime = RuntimeTestBuilder.Create(paths, null, service, settings,
@@ -129,6 +134,10 @@ public sealed class RuntimeServiceReconciliationTests
             {
                 healthy.TrySetResult();
             }
+            if (runtime.Snapshot.ErrorMessage?.Contains("仍未确认", StringComparison.Ordinal) == true)
+            {
+                pending.TrySetResult();
+            }
         };
 
         try
@@ -137,6 +146,11 @@ public sealed class RuntimeServiceReconciliationTests
             await ImportConfigurationAsync(runtime, root);
             await runtime.StartCoreAsync().WaitAsync(TimeSpan.FromSeconds(3));
             Assert.AreEqual(CoreState.Failed, runtime.Snapshot.Core.State);
+
+            if (observeStoppedFirst)
+            {
+                await pending.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            }
 
             CoreRuntimeBinding compatibleBinding = service.RuntimeBinding;
             if (rejectOldMetadataFirst)
@@ -158,7 +172,8 @@ public sealed class RuntimeServiceReconciliationTests
                 "The first polling status must be adopted before the controller is created.");
             await healthy.Task.WaitAsync(TimeSpan.FromSeconds(5));
             Assert.AreEqual(CoreState.Running, runtime.Snapshot.Core.State);
-            Assert.AreEqual(rejectOldMetadataFirst ? 4 : 3, service.Commands.Count(command => command == ServiceCommand.GetStatus),
+            int expectedPolls = rejectOldMetadataFirst || observeStoppedFirst ? 4 : 3;
+            Assert.AreEqual(expectedPolls, service.Commands.Count(command => command == ServiceCommand.GetStatus),
                 "Recovery must not require a second status query through the exception path.");
         }
         finally

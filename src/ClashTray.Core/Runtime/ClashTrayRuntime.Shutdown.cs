@@ -124,6 +124,7 @@ public sealed partial class ClashTrayRuntime
             }
 
             _operationLock.BeginQuiescing();
+            _subscriptionOperationLock.BeginQuiescing();
             _coreLifecycle.BeginTransition();
 
             if (!await RunStepAsync(
@@ -358,6 +359,10 @@ public sealed partial class ClashTrayRuntime
             SetController(null);
 
             if (!await RunStepAsync(
+                    "等待订阅操作安全点",
+                    token => _subscriptionOperationLock.WaitForIdleAsync(_disposeCleanupTimeout, token),
+                    shutdownDeadline.Token).ConfigureAwait(false)
+                || !await RunStepAsync(
                     "释放端点会话",
                     _ => _endpointSessions.DisposeAsync().AsTask(),
                     shutdownDeadline.Token).ConfigureAwait(false)

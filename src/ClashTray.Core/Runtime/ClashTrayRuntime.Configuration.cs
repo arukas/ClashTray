@@ -14,79 +14,21 @@ public sealed partial class ClashTrayRuntime
 
     public async Task<ConfigurationProfile> ImportSubscriptionAsync(Uri uri, string? name = null, CancellationToken cancellationToken = default)
     {
-        await _subscriptionOperationLock.WaitAsync(cancellationToken);
+        using OperationGate.Lease subscriptionLease = await _subscriptionOperationLock.AcquireAsync(cancellationToken);
+        using CancellationTokenSource lifetime = CancellationTokenSource.CreateLinkedTokenSource(
+            cancellationToken, _runtimeCts.Token);
         try
         {
             UpdateSubscriptionState(SubscriptionState.Downloading, null);
-            try
-            {
-                ConfigurationProfile profile = await _configurationStore.ImportSubscriptionAsync(uri, name, cancellationToken);
-                UpdateSubscriptionState(SubscriptionState.Succeeded, null);
-                await SetActiveConfigurationAsync(profile.Id, cancellationToken);
-                _subscriptionScheduler.NotifyScheduleChanged();
-                return profile;
-            }
-            catch (Exception exception)
-            {
-                UpdateSubscriptionState(SubscriptionState.Failed, ErrorSanitizer.Sanitize(exception));
-                throw;
-            }
+            ConfigurationProfile profile = await _configurationStore.ImportSubscriptionAsync(uri, name, lifetime.Token);
+            await SetActiveConfigurationAsync(profile.Id, lifetime.Token);
+            UpdateSubscriptionState(SubscriptionState.Succeeded, null);
+            return profile;
         }
-        finally
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested)
         {
-            _subscriptionOperationLock.Release();
-        }
-    }
-
-    public async Task RefreshSubscriptionAsync(ConfigurationProfile profile, CancellationToken cancellationToken = default)
-    {
-        ArgumentNullException.ThrowIfNull(profile);
-        await _subscriptionOperationLock.WaitAsync(cancellationToken);
-        try
-        {
-            // Network I/O and candidate validation stay outside the global
-            // operation gate: a slow subscription must never block disabling
-            // System Proxy or a core lifecycle command.
-            ConfigurationProfile current = await _configurationStore.FindAsync(profile.Id, cancellationToken)
-                ?? throw new FileNotFoundException("订阅配置不存在。", profile.Path);
-            if (current.SubscriptionUri is null)
-            {
-                throw new InvalidOperationException("订阅配置缺少来源地址。");
-            }
-
-            UpdateSubscriptionState(SubscriptionState.Downloading, null);
-            SubscriptionDownload download = await _configurationStore.DownloadSubscriptionAsync(
-                current.SubscriptionUri,
-                current.Name,
-                cancellationToken);
-            try
-            {
-                using OperationGate.Lease operationLease = await _operationLock.AcquireAsync(cancellationToken);
-                ConfigurationProfile? latest = await _configurationStore.FindAsync(profile.Id, cancellationToken);
-                if (latest is null)
-                {
-                    LogDiscardedSubscriptionDownload("订阅在下载期间已被删除，已丢弃下载结果。");
-                    return;
-                }
-
-                if (latest.SubscriptionUri is null
-                    || !latest.SubscriptionUri.Equals(current.SubscriptionUri)
-                    || latest.LastRefreshed != current.LastRefreshed)
-                {
-                    LogDiscardedSubscriptionDownload("订阅来源或版本在下载期间已变化，已丢弃较早的下载结果。");
-                    return;
-                }
-
-                await _subscriptionRefresh.CommitCoreLockedAsync(
-                    latest,
-                    download,
-                    operationLease,
-                    cancellationToken);
-            }
-            finally
-            {
-                _subscriptionScheduler.NotifyScheduleChanged();
-            }
+            UpdateSubscriptionState(SubscriptionState.Idle, null);
+            throw;
         }
         catch (Exception exception)
         {
@@ -95,15 +37,69 @@ public sealed partial class ClashTrayRuntime
         }
         finally
         {
-            _subscriptionOperationLock.Release();
+            _subscriptionScheduler.NotifyScheduleChanged();
         }
     }
 
-    private void LogDiscardedSubscriptionDownload(string message)
+    public Task RefreshSubscriptionAsync(ConfigurationProfile profile, CancellationToken cancellationToken = default) =>
+        RefreshSubscriptionCoreAsync(profile, scheduled: false, cancellationToken);
+
+    private async Task<bool> RefreshSubscriptionCoreAsync(
+        ConfigurationProfile profile,
+        bool scheduled,
+        CancellationToken cancellationToken)
     {
-        _logs.AddApplicationLog(new LogEntry(DateTimeOffset.UtcNow, "ClashTray", "info", message));
-        _stateStore.Update(snapshot => snapshot with { Logs = _logs.Snapshot() });
-        Publish();
+        ArgumentNullException.ThrowIfNull(profile);
+        using OperationGate.Lease subscriptionLease = await _subscriptionOperationLock.AcquireAsync(cancellationToken);
+        using CancellationTokenSource lifetime = CancellationTokenSource.CreateLinkedTokenSource(
+            cancellationToken, _runtimeCts.Token);
+        CancellationToken token = lifetime.Token;
+        try
+        {
+            ConfigurationProfile? current = await _configurationStore.FindAsync(profile.Id, token);
+            if (current?.SubscriptionUri is null
+                || (scheduled && current.LastRefreshed != profile.LastRefreshed))
+            {
+                return false;
+            }
+
+            UpdateSubscriptionState(SubscriptionState.Downloading, null);
+            SubscriptionDownload download = await _configurationStore.DownloadSubscriptionAsync(
+                current.SubscriptionUri, current.Name, token);
+            using OperationGate.Lease operationLease = await _operationLock.AcquireAsync(token);
+            ConfigurationProfile? latest = await _configurationStore.FindAsync(profile.Id, token);
+            if (latest?.SubscriptionUri is null
+                || !latest.SubscriptionUri.Equals(current.SubscriptionUri)
+                || latest.LastRefreshed != current.LastRefreshed)
+            {
+                LogDiscardedSubscriptionDownload();
+                return false;
+            }
+
+            await _subscriptionRefresh.CommitCoreLockedAsync(latest, download, operationLease, token);
+            return true;
+        }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested)
+        {
+            UpdateSubscriptionState(SubscriptionState.Idle, null);
+            throw;
+        }
+        catch (Exception exception)
+        {
+            UpdateSubscriptionState(SubscriptionState.Failed, ErrorSanitizer.Sanitize(exception));
+            throw;
+        }
+        finally
+        {
+            _subscriptionScheduler.NotifyScheduleChanged();
+        }
+    }
+
+    private void LogDiscardedSubscriptionDownload()
+    {
+        _logs.AddApplicationLog(new LogEntry(DateTimeOffset.UtcNow, "ClashTray", "info",
+            "下载期间订阅已删除或变更，已丢弃下载结果。"));
+        UpdateSubscriptionState(SubscriptionState.Idle, null);
     }
 
     public async Task ReloadConfigurationAsync(ConfigurationProfile profile, CancellationToken cancellationToken = default)
@@ -315,7 +311,12 @@ public sealed partial class ClashTrayRuntime
             _logs.AddApplicationLog(new LogEntry(DateTimeOffset.UtcNow, "ClashTray", "error", error));
         }
 
-        _stateStore.Update(snapshot => snapshot with { Subscription = state, ErrorMessage = error, Logs = _logs.Snapshot() });
+        _stateStore.Update(snapshot => snapshot with
+        {
+            Subscription = state,
+            ErrorMessage = state == SubscriptionState.Idle ? snapshot.ErrorMessage : error,
+            Logs = _logs.Snapshot()
+        });
         Publish();
     }
 
