@@ -22,11 +22,12 @@ public sealed class RuntimeSubscriptionSwitchTests
         Uri subscriptionUri = new($"http://127.0.0.1:{server.Port}/subscription.yaml");
         ConfigurationStore setupStore = new(paths);
         ConfigurationProfile imported = await setupStore.ImportSubscriptionAsync(subscriptionUri, "sub");
-        TestSettingsStore settings = new TestSettingsStore(new AppSettings(ActiveConfigurationId: "other-config"));
+        TestSettingsStore settings = new TestSettingsStore(new AppSettings(ActiveConfigurationId: imported.Id));
         Directory.CreateDirectory(root);
+        await File.AppendAllTextAsync(imported.Path, "# force a content change\n");
         DisposalFileLeaseSource fileLease = new(Path.Combine(root, "candidate-lifetime.tmp"));
         await using ClashTrayRuntime runtime = RuntimeTestBuilder.Create(
-            paths, null, null, settings, null, new FailingCandidateValidator(), networkContextSource: fileLease);
+            paths, null, null, settings, null, new FailOnSecondValidation(), networkContextSource: fileLease);
 
         await TestFixtureDirectory.RunAsync(root, async () =>
         {
@@ -43,6 +44,9 @@ public sealed class RuntimeSubscriptionSwitchTests
                 }
             };
 
+            await runtime.InitializeAsync();
+            Assert.AreEqual(imported.Id, runtime.Settings.ActiveConfigurationId);
+            Assert.IsTrue(runtime.Snapshot.Configurations.Single(configuration => configuration.Id == imported.Id).IsActive);
             await Assert.ThrowsExactlyAsync<InvalidDataException>(
                 () => runtime.RefreshSubscriptionAsync(imported with { IsActive = true }));
 
@@ -62,6 +66,16 @@ public sealed class RuntimeSubscriptionSwitchTests
                 await TestFixtureDirectory.DeleteAsync(root);
             }
         });
+    }
+
+    private sealed class FailOnSecondValidation : IConfigurationCandidateValidator
+    {
+        private int _count;
+
+        public Task ValidateAsync(string candidatePath, CancellationToken cancellationToken = default) =>
+            Interlocked.Increment(ref _count) >= 2
+                ? Task.FromException(new InvalidDataException("candidate rejected during switch"))
+                : Task.CompletedTask;
     }
 
     private sealed class DisposalFileLeaseSource(string path) : INetworkContextSource

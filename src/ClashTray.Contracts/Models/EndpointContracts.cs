@@ -138,7 +138,8 @@ public sealed record LocalDeviceSnapshot(
     bool DesiredSystemProxyEnabled,
     bool DesiredTunEnabled,
     string? ErrorMessage,
-    NetworkSwitchStatus? NetworkSwitch = null);
+    NetworkSwitchStatus? NetworkSwitch = null,
+    IReadOnlyList<SubscriptionScheduleInfo>? SubscriptionSchedules = null);
 
 /// <summary>Identifies the endpoint session a UI command was created for.</summary>
 public readonly record struct EndpointCommandTarget(EndpointId EndpointId, long Generation);

@@ -390,7 +390,52 @@ public sealed partial class MainWindow : Window
             }
         }
 
+        UpdateSubscriptionSchedule(snapshot);
         UpdateActivePage(context);
+    }
+
+    private void UpdateSubscriptionSchedule(RuntimeSnapshot snapshot)
+    {
+        SubscriptionScheduleInfo? schedule = snapshot.SubscriptionSchedules?
+            .FirstOrDefault(item => string.Equals(
+                item.ProfileId,
+                _selectedConfigurationId,
+                StringComparison.OrdinalIgnoreCase));
+        if (schedule is null)
+        {
+            SubscriptionSchedulePanel.Visibility = Visibility.Collapsed;
+            SubscriptionScheduleText.Text = string.Empty;
+            SubscriptionFailureText.Text = string.Empty;
+            return;
+        }
+
+        string lastSuccess = schedule.LastSuccessAt is DateTimeOffset success
+            ? success.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)
+            : LocalizationService.Get("SubscriptionNeverRefreshed");
+        string nextRefresh = schedule.NextRefreshAt is DateTimeOffset next
+            ? next.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)
+            : LocalizationService.Get("SubscriptionRefreshDueNow");
+        SubscriptionSchedulePanel.Visibility = Visibility.Visible;
+        SubscriptionScheduleText.Text = LocalizationService.Format(
+            "SubscriptionScheduleFormat",
+            lastSuccess,
+            nextRefresh);
+        if (!string.IsNullOrWhiteSpace(schedule.LastFailureReason))
+        {
+            string failureTime = schedule.LastFailureAt is DateTimeOffset failed
+                ? failed.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)
+                : LocalizationService.Get("SubscriptionFailureTimeUnknown");
+            SubscriptionFailureText.Text = LocalizationService.Format(
+                "SubscriptionFailureFormat",
+                failureTime,
+                schedule.LastFailureReason);
+            SubscriptionFailureText.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            SubscriptionFailureText.Text = string.Empty;
+            SubscriptionFailureText.Visibility = Visibility.Collapsed;
+        }
     }
 
     private void UpdateActivePage(PanelSnapshotContext context)

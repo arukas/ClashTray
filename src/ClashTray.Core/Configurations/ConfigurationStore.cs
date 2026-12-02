@@ -17,6 +17,22 @@ internal sealed record ConfigurationProfileBackup(
     byte[]? ConfigurationBytes,
     byte[]? MetadataBytes);
 
+/// <summary>
+/// A fully downloaded and validated subscription payload that has not been
+/// committed yet. Network I/O and candidate validation happen here, outside the
+/// runtime operation gate; the short commit phase re-reads the profile and
+/// decides whether the payload is still current.
+/// </summary>
+internal sealed record SubscriptionDownload(
+    string ProfileId,
+    string Name,
+    string Destination,
+    Uri SubscriptionUri,
+    byte[] Content,
+    string Sha256,
+    bool ContentChanged,
+    DateTimeOffset DownloadedAt);
+
 public sealed class ConfigurationStore
 {
     private const int MaxConfigurationBytes = 16 * 1024 * 1024;
@@ -151,6 +167,40 @@ public sealed class ConfigurationStore
         string? displayName = null,
         CancellationToken cancellationToken = default)
     {
+        SubscriptionDownload download = await DownloadSubscriptionAsync(
+            subscriptionUri,
+            displayName,
+            cancellationToken);
+        return await CommitSubscriptionDownloadAsync(
+            download,
+            currentProfile: null,
+            cancellationToken);
+    }
+
+    internal async Task<ConfigurationProfile?> FindAsync(
+        string id,
+        CancellationToken cancellationToken = default)
+    {
+        if (!IsValidProfileId(id))
+        {
+            return null;
+        }
+
+        IReadOnlyList<ConfigurationProfile> profiles = await ListAsync(cancellationToken);
+        return profiles.FirstOrDefault(profile =>
+            string.Equals(profile.Id, id, StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>
+    /// Downloads and validates subscription content without changing any
+    /// persisted profile. The caller must re-read the current profile under its
+    /// operation gate before calling <see cref="CommitSubscriptionDownloadAsync"/>.
+    /// </summary>
+    internal async Task<SubscriptionDownload> DownloadSubscriptionAsync(
+        Uri subscriptionUri,
+        string? displayName,
+        CancellationToken cancellationToken = default)
+    {
         ArgumentNullException.ThrowIfNull(subscriptionUri);
         if (!subscriptionUri.IsAbsoluteUri || subscriptionUri.Scheme is not ("https" or "http"))
         {
@@ -160,12 +210,12 @@ public sealed class ConfigurationStore
         byte[] bytes;
         if (_subscriptionHandler is null)
         {
-            bytes = await DownloadSubscriptionAsync(SharedSubscriptionClient, subscriptionUri, cancellationToken);
+            bytes = await DownloadSubscriptionContentAsync(SharedSubscriptionClient, subscriptionUri, cancellationToken);
         }
         else
         {
             using HttpClient scopedClient = CreateSubscriptionClient(_subscriptionHandler);
-            bytes = await DownloadSubscriptionAsync(scopedClient, subscriptionUri, cancellationToken);
+            bytes = await DownloadSubscriptionContentAsync(scopedClient, subscriptionUri, cancellationToken);
         }
 
         ValidateYaml(bytes);
@@ -181,19 +231,64 @@ public sealed class ConfigurationStore
             await ValidateCandidateBytesAsync(bytes, ".yaml", cancellationToken);
         }
 
-        ConfigurationProfile profile = new ConfigurationProfile(id, safeName, destination, subscriptionUri, DateTimeOffset.UtcNow, false);
-        if (contentChanged)
+        return new SubscriptionDownload(
+            id,
+            safeName,
+            destination,
+            subscriptionUri,
+            bytes,
+            Convert.ToHexString(contentHash).ToLowerInvariant(),
+            contentChanged,
+            DateTimeOffset.UtcNow);
+    }
+
+    /// <summary>
+    /// Commits a previously downloaded payload. A null current profile creates a
+    /// new imported profile; otherwise the current persisted record supplies the
+    /// identity and display name so a queued download cannot resurrect a deleted
+    /// profile or overwrite a newer selection.
+    /// </summary>
+    internal async Task<ConfigurationImportResult> CommitSubscriptionDownloadAsync(
+        SubscriptionDownload download,
+        ConfigurationProfile? currentProfile,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(download);
+        if (currentProfile is not null
+            && (!string.Equals(currentProfile.Id, download.ProfileId, StringComparison.OrdinalIgnoreCase)
+                || currentProfile.SubscriptionUri is null
+                || !currentProfile.SubscriptionUri.Equals(download.SubscriptionUri)))
         {
-            await CommitProfileAsync(destination, bytes, profile, cancellationToken);
+            throw new InvalidDataException("Subscription download no longer matches the persisted profile.");
+        }
+
+        ConfigurationProfile profile = currentProfile is null
+            ? new ConfigurationProfile(
+                download.ProfileId,
+                download.Name,
+                download.Destination,
+                download.SubscriptionUri,
+                download.DownloadedAt,
+                false)
+            : currentProfile with
+            {
+                Path = download.Destination,
+                SubscriptionUri = download.SubscriptionUri,
+                LastRefreshed = download.DownloadedAt
+            };
+        if (download.ContentChanged)
+        {
+            await CommitProfileAsync(download.Destination, download.Content, profile, cancellationToken);
         }
         else
         {
             await SaveMetadataAsync(profile, cancellationToken);
         }
+
         return new ConfigurationImportResult(
             profile,
-            contentChanged,
-            Convert.ToHexString(contentHash).ToLowerInvariant());
+            download.ContentChanged,
+            download.Sha256);
     }
 
     public async Task<ConfigurationProfile> ReloadAsync(ConfigurationProfile profile, CancellationToken cancellationToken = default)
@@ -639,7 +734,7 @@ public sealed class ConfigurationStore
         return client;
     }
 
-    private async Task<byte[]> DownloadSubscriptionAsync(
+    private async Task<byte[]> DownloadSubscriptionContentAsync(
         HttpClient httpClient,
         Uri subscriptionUri,
         CancellationToken cancellationToken)

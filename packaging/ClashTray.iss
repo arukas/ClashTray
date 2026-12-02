@@ -97,6 +97,20 @@ const
 var
   LastInstallerError: string;
   DeleteUserData: Boolean;
+  InstallCommitted: Boolean;
+  InstallPrepared: Boolean;
+  RollbackAttempted: Boolean;
+  ServiceBackupExists: Boolean;
+  OldServiceWasRunning: Boolean;
+  OldServiceImagePath: string;
+  OldServiceObjectName: string;
+  OldServiceDisplayName: string;
+  OldServiceDescription: string;
+  OldServiceStart: Cardinal;
+  OldServiceType: Cardinal;
+  OldServiceErrorControl: Cardinal;
+  BackupAppDirectory: string;
+  BackupServiceDirectory: string;
 
 function RunSc(const Params: string; var ResultCode: Integer): Boolean;
 begin
@@ -148,7 +162,34 @@ begin
   Result := False;
 end;
 
-function StopAndRemoveOwnedService(): Boolean;
+function ServiceIsRunning(): Boolean; forward;
+
+function ServiceStateContains(const ExpectedState: string): Boolean;
+var
+  ResultCode: Integer;
+  Output: TExecOutput;
+  I: Integer;
+begin
+  Result := False;
+  if not ExecAndCaptureOutput(
+    ExpandConstant('{sys}\sc.exe'),
+    'query ' + ServiceName,
+    '',
+    SW_HIDE,
+    ewWaitUntilTerminated,
+    ResultCode,
+    Output) then
+    exit;
+
+  for I := 0 to GetArrayLength(Output.StdOut) - 1 do
+    if Pos(ExpectedState, Uppercase(Output.StdOut[I])) > 0 then
+    begin
+      Result := True;
+      exit;
+    end;
+end;
+
+function StopOwnedService(): Boolean;
 var
   ImagePath: string;
   ResultCode: Integer;
@@ -182,6 +223,41 @@ begin
     exit;
   end;
 
+  // OnStop performs the service's safety shutdown (TUN confirmation and core
+  // stop). Do not delete files or the registration until SCM reports STOPPED.
+  for Attempt := 1 to 600 do
+  begin
+    if not ServiceExists() or ServiceStateContains('STOPPED') then
+      exit;
+    Sleep(100);
+  end;
+
+  Result := FailWith('ClashTrayService 未能在规定时间内停止，卸载/升级已中止。');
+end;
+
+function RemoveOwnedService(): Boolean;
+var
+  ImagePath: string;
+  ResultCode: Integer;
+  Attempt: Integer;
+begin
+  Result := True;
+  LastInstallerError := '';
+  if not ServiceExists() then
+    exit;
+
+  if not GetServiceImagePath(ImagePath) then
+  begin
+    Result := FailWith('无法读取 ClashTrayService 的服务路径。为避免误删其他服务，操作已停止。');
+    exit;
+  end;
+
+  if not IsOwnedServicePath(ImagePath) then
+  begin
+    Result := FailWith('系统中已有同名 ClashTrayService，但它不是 ClashTray 服务。请先检查该服务。');
+    exit;
+  end;
+
   if not RunSc('delete ' + ServiceName, ResultCode) then
   begin
     Result := FailWith('无法调用 Windows 服务控制器删除 ClashTrayService。');
@@ -201,6 +277,159 @@ begin
   end;
 
   Result := FailWith('ClashTrayService 仍在等待删除，请稍后重试。');
+end;
+
+function StopAndRemoveOwnedService(): Boolean;
+begin
+  Result := StopOwnedService();
+  if Result then
+    Result := RemoveOwnedService();
+end;
+
+function CaptureOwnedServiceConfiguration(): Boolean;
+begin
+  Result := True;
+  LastInstallerError := '';
+  ServiceBackupExists := False;
+  OldServiceWasRunning := False;
+  OldServiceImagePath := '';
+  OldServiceObjectName := '';
+  OldServiceDisplayName := '';
+  OldServiceDescription := '';
+  OldServiceStart := 3;
+  OldServiceType := $10;
+  OldServiceErrorControl := 1;
+  if not ServiceExists() then
+    exit;
+
+  if not GetServiceImagePath(OldServiceImagePath) then
+  begin
+    Result := FailWith('无法读取旧版 ClashTrayService 的服务路径，升级已停止。');
+    exit;
+  end;
+
+  if not IsOwnedServicePath(OldServiceImagePath) then
+  begin
+    Result := FailWith('系统中已有同名 ClashTrayService，但它不是 ClashTray 服务。请先检查该服务后再升级。');
+    exit;
+  end;
+
+  OldServiceWasRunning := ServiceIsRunning();
+  if not RegQueryDWordValue(HKLM, ServiceKey, 'Start', OldServiceStart) then
+    OldServiceStart := 3;
+  if not RegQueryDWordValue(HKLM, ServiceKey, 'Type', OldServiceType) then
+    OldServiceType := $10;
+  if not RegQueryDWordValue(HKLM, ServiceKey, 'ErrorControl', OldServiceErrorControl) then
+    OldServiceErrorControl := 1;
+  if not RegQueryStringValue(HKLM, ServiceKey, 'ObjectName', OldServiceObjectName) then
+    OldServiceObjectName := 'LocalSystem';
+  if not RegQueryStringValue(HKLM, ServiceKey, 'DisplayName', OldServiceDisplayName) then
+    OldServiceDisplayName := 'ClashTray Service';
+  if not RegQueryStringValue(HKLM, ServiceKey, 'Description', OldServiceDescription) then
+    OldServiceDescription := '';
+  ServiceBackupExists := True;
+  Log(Format('Setup: captured service configuration (start=%d, type=%d, account=%s).', [OldServiceStart, OldServiceType, OldServiceObjectName]));
+end;
+
+function StartModeName(Value: Cardinal): string;
+begin
+  case Value of
+    2: Result := 'auto';
+    4: Result := 'disabled';
+  else
+    Result := 'demand';
+  end;
+end;
+
+function ServiceTypeName(Value: Cardinal): string;
+begin
+  if (Value and $100) <> 0 then
+    Result := 'interact'
+  else if (Value and $20) <> 0 then
+    Result := 'share'
+  else
+    Result := 'own';
+end;
+
+function ErrorControlName(Value: Cardinal): string;
+begin
+  case Value of
+    0: Result := 'ignore';
+    2: Result := 'severe';
+    3: Result := 'critical';
+  else
+    Result := 'normal';
+  end;
+end;
+
+function RestoreOwnedServiceRegistration(): Boolean;
+var
+  Params: string;
+  ResultCode: Integer;
+begin
+  Result := True;
+  LastInstallerError := '';
+  if not ServiceBackupExists then
+    exit;
+  if ServiceExists() then
+  begin
+    if not RemoveOwnedService() then
+    begin
+      Result := False;
+      exit;
+    end;
+  end;
+
+  Params := 'create ' + ServiceName
+    + ' binPath= ' + OldServiceImagePath
+    + ' start= ' + StartModeName(OldServiceStart)
+    + ' type= ' + ServiceTypeName(OldServiceType)
+    + ' error= ' + ErrorControlName(OldServiceErrorControl)
+    + ' DisplayName= "' + OldServiceDisplayName + '"'
+    + ' obj= ' + OldServiceObjectName;
+  if not RunSc(Params, ResultCode) then
+  begin
+    Result := FailWith('无法调用 Windows 服务控制器恢复旧版 ClashTrayService。');
+    exit;
+  end;
+  if ResultCode <> 0 then
+  begin
+    Result := FailWith(Format('恢复旧版 ClashTrayService 注册失败（错误代码 %d）。', [ResultCode]));
+    exit;
+  end;
+
+  if OldServiceDescription <> '' then
+  begin
+    if not RunSc('description ' + ServiceName + ' "' + OldServiceDescription + '"', ResultCode) then
+    begin
+      Result := FailWith('无法恢复旧版 ClashTrayService 的描述。');
+      exit;
+    end;
+  end;
+
+  if OldServiceWasRunning then
+  begin
+    if not RunSc('start ' + ServiceName, ResultCode) then
+    begin
+      Result := FailWith('无法重新启动旧版 ClashTrayService。');
+      exit;
+    end;
+    if (ResultCode <> 0) and (ResultCode <> ErrorServiceAlreadyRunning) then
+    begin
+      Result := FailWith(Format('重新启动旧版 ClashTrayService 失败（错误代码 %d）。', [ResultCode]));
+      exit;
+    end;
+    if not ServiceIsRunning() then
+    begin
+      for ResultCode := 1 to 100 do
+      begin
+        if ServiceIsRunning() then
+          exit;
+        Sleep(100);
+      end;
+      Result := FailWith('旧版 ClashTrayService 未能重新进入运行状态。');
+    end;
+  end;
 end;
 
 function GetActiveSessionUserSid(): string;
@@ -327,6 +556,98 @@ begin
   Log('Setup: whoami output contained no SID.');
 end;
 
+function BackupInstallDirectory(const SourceDirectory, BackupDirectory: string): Boolean;
+begin
+  Result := True;
+  if not DirExists(SourceDirectory) then
+    exit;
+  if DirExists(BackupDirectory) then
+  begin
+    // A previous rollback left evidence behind. Never overwrite it: the user
+    // must be able to recover the last known-good service/files.
+    Result := FailWith(Format('检测到未完成的升级回滚备份：%s。请先保留该目录并联系项目仓库，安装已停止。', [BackupDirectory]));
+    exit;
+  end;
+  if not RenameFile(SourceDirectory, BackupDirectory) then
+  begin
+    Result := FailWith(Format('无法备份旧版安装目录：%s', [SourceDirectory]));
+    exit;
+  end;
+end;
+
+function BackupExistingInstall(): Boolean;
+begin
+  BackupAppDirectory := ExpandConstant('{app}\App.previous');
+  BackupServiceDirectory := ExpandConstant('{app}\Service.previous');
+  Result := BackupInstallDirectory(ExpandConstant('{app}\App'), BackupAppDirectory);
+  if Result then
+    Result := BackupInstallDirectory(ExpandConstant('{app}\Service'), BackupServiceDirectory);
+end;
+
+function RestoreInstallDirectory(const BackupDirectory, DestinationDirectory: string): Boolean;
+begin
+  Result := True;
+  if not DirExists(BackupDirectory) then
+    exit;
+  if DirExists(DestinationDirectory) and not DelTree(DestinationDirectory, True, True, True) then
+  begin
+    Result := FailWith(Format('无法移除失败的升级目录：%s', [DestinationDirectory]));
+    exit;
+  end;
+  if not RenameFile(BackupDirectory, DestinationDirectory) then
+  begin
+    Result := FailWith(Format('无法恢复旧版安装目录：%s', [DestinationDirectory]));
+    exit;
+  end;
+end;
+
+function RestorePreviousInstall(): Boolean;
+begin
+  Result := RestoreInstallDirectory(BackupAppDirectory, ExpandConstant('{app}\App'));
+  if Result then
+    Result := RestoreInstallDirectory(BackupServiceDirectory, ExpandConstant('{app}\Service'));
+end;
+
+procedure DeletePreviousInstallBackups();
+begin
+  if DirExists(BackupAppDirectory) then
+    DelTree(BackupAppDirectory, True, True, True);
+  if DirExists(BackupServiceDirectory) then
+    DelTree(BackupServiceDirectory, True, True, True);
+end;
+
+function RollbackFailedUpgrade(const OriginalError: string): string;
+var
+  RollbackError: string;
+begin
+  RollbackAttempted := True;
+  RollbackError := '';
+  if not StopAndRemoveOwnedService() then
+    RollbackError := LastInstallerError;
+  if RollbackError = '' then
+  begin
+    if not RestorePreviousInstall() then
+      RollbackError := LastInstallerError;
+  end;
+  if RollbackError = '' then
+  begin
+    if not RestoreOwnedServiceRegistration() then
+      RollbackError := LastInstallerError;
+  end;
+
+  if RollbackError = '' then
+  begin
+    Log('Setup: upgrade failed; previous files and service registration were restored.');
+    Result := OriginalError + #13#10#13#10 + '升级失败，已恢复旧版文件和 ClashTrayService 注册。';
+    exit;
+  end;
+
+  Log('Setup: upgrade rollback failed: ' + RollbackError);
+  Result := OriginalError + #13#10#13#10
+    + '自动回滚未完成：' + RollbackError + #13#10
+    + '旧版文件备份保留在安装目录的 App.previous / Service.previous，请勿删除，并联系项目仓库。';
+end;
+
 function ServiceIsRunning(): Boolean;
 var
   ResultCode: Integer;
@@ -352,6 +673,41 @@ begin
     end;
 end;
 
+function VerifyInstalledService(): Boolean;
+var
+  ServiceExecutablePath: string;
+  ResultCode: Integer;
+  Attempt: Integer;
+begin
+  Result := False;
+  ServiceExecutablePath := ExpandConstant('{app}\App\ClashTray.Service.exe');
+  ResultCode := -1;
+  for Attempt := 1 to 20 do
+  begin
+    if Exec(
+      ServiceExecutablePath,
+      '--verify-service',
+      ExtractFileDir(ServiceExecutablePath),
+      SW_HIDE,
+      ewWaitUntilTerminated,
+      ResultCode) and (ResultCode = 0) then
+    begin
+      Result := True;
+      exit;
+    end;
+    Sleep(500);
+  end;
+
+  if ResultCode = 3 then
+    LastInstallerError := '新版 ClashTrayService 的命名管道协议检查失败：桌面程序与服务协议不兼容。'
+  else if ResultCode = 5 then
+    LastInstallerError := '新版 ClashTrayService 已启动，但状态查询未成功。'
+  else if ResultCode = 6 then
+    LastInstallerError := '新版 ClashTrayService 报告的运行绑定不完整。'
+  else
+    LastInstallerError := Format('新版 ClashTrayService 的命名管道状态检查失败（退出代码 %d）。', [ResultCode]);
+end;
+
 function InstallService(): Boolean;
 var
   ServiceExecutablePath: string;
@@ -375,6 +731,12 @@ begin
     LastInstallerError := '无法确定当前 Windows 用户 SID，不能安全配置服务管道权限。';
     exit;
   end;
+
+  // The old registration was captured before file replacement. Remove it only
+  // now, immediately before creating the new service, so a rollback can put the
+  // exact path/user SID/start mode back.
+  if ServiceExists() and not RemoveOwnedService() then
+    exit;
 
   Params := 'create ' + ServiceName
     + ' binPath= "\"' + ServiceExecutablePath + '\" --user-sid=' + UserSid + '"'
@@ -418,14 +780,19 @@ begin
   for Attempt := 1 to 100 do
   begin
     if ServiceIsRunning() then
-    begin
-      Result := True;
-      exit;
-    end;
+      break;
     Sleep(100);
   end;
 
-  LastInstallerError := 'ClashTrayService 未能在规定时间内进入运行状态。';
+  if not ServiceIsRunning() then
+  begin
+    LastInstallerError := 'ClashTrayService 未能在规定时间内进入运行状态。';
+    exit;
+  end;
+
+  // A running SCM entry is not enough: prove the installed service answers
+  // the current named-pipe protocol with a valid status before committing.
+  Result := VerifyInstalledService();
 end;
 
 function GetInstalledServiceExecutable(): string;
@@ -459,9 +826,18 @@ begin
     LastInstallerError := '无法启动 ClashTray 的代理恢复流程。';
     exit;
   end;
+  if ResultCode = 2 then
+  begin
+    // Another proxy client changed the registry after ClashTray enabled its
+    // proxy. Do not overwrite that client; the recorded state stays for a
+    // later manual retry if the user keeps ClashTray data.
+    Log('Setup: System Proxy is now owned by another client; leaving its state untouched.');
+    Result := True;
+    exit;
+  end;
   if ResultCode <> 0 then
   begin
-    LastInstallerError := Format('恢复 ClashTray 拥有的 System Proxy 状态失败（错误代码 %d）。', [ResultCode]);
+    LastInstallerError := Format('恢复 ClashTray 拥有的 System Proxy 状态失败（错误代码 %d）。恢复记录已保留，可在解决后重新运行卸载。', [ResultCode]);
     exit;
   end;
 
@@ -472,26 +848,78 @@ function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   Result := '';
   NeedsRestart := False;
+  if InstallPrepared then
+    exit;
+  InstallCommitted := False;
+  RollbackAttempted := False;
   if CheckForMutexes('Local\ClashTray.Desktop.SingleInstance') then
   begin
     Result := '请先从托盘退出正在运行的 ClashTray，然后重新运行安装程序。';
     exit;
   end;
 
-  if not StopAndRemoveOwnedService() then
+  // Capture the old registration and keep its files before Inno overwrites
+  // anything. The old service stays registered (but stopped) until the new
+  // service has answered the current protocol and status checks.
+  if not CaptureOwnedServiceConfiguration() then
+  begin
     Result := LastInstallerError;
+    exit;
+  end;
+
+  if not StopOwnedService() then
+  begin
+    Result := LastInstallerError;
+    exit;
+  end;
+
+  if not BackupExistingInstall() then
+  begin
+    Result := LastInstallerError;
+    exit;
+  end;
+  InstallPrepared := True;
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
+var
+  RollbackMessage: string;
 begin
   if CurStep = ssPostInstall then
   begin
     if not InstallService() then
     begin
-      Log(LastInstallerError);
-      SuppressibleMsgBox(LastInstallerError, mbError, MB_OK, IDOK);
+      RollbackMessage := LastInstallerError;
+      if ServiceBackupExists or DirExists(BackupAppDirectory) or DirExists(BackupServiceDirectory) then
+        RollbackMessage := RollbackFailedUpgrade(RollbackMessage)
+      else
+      begin
+        // A clean install has no old service to restore, but it must not leave
+        // a half-created service registration behind.
+        StopAndRemoveOwnedService();
+      end;
+      Log(RollbackMessage);
+      SuppressibleMsgBox(RollbackMessage, mbError, MB_OK, IDOK);
       Abort;
+    end
+    else
+    begin
+      InstallCommitted := True;
+      DeletePreviousInstallBackups();
     end;
+  end;
+end;
+
+procedure DeinitializeSetup();
+var
+  RollbackMessage: string;
+begin
+  if InstallCommitted or RollbackAttempted then
+    exit;
+  if DirExists(BackupAppDirectory) or DirExists(BackupServiceDirectory) then
+  begin
+    RollbackMessage := RollbackFailedUpgrade('安装未完成。');
+    Log(RollbackMessage);
   end;
 end;
 
@@ -526,23 +954,37 @@ begin
   Result := True;
 end;
 
-function PrepareToUninstall(var NeedsRestart: Boolean): String;
-begin
-  Result := '';
-  NeedsRestart := False;
-  if not StopAndRemoveOwnedService() then
-  begin
-    Result := LastInstallerError;
-    exit;
-  end;
-
-  if not RestoreOwnedProxyState() then
-    Result := LastInstallerError;
-end;
-
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
-  if CurUninstallStep = usPostUninstall then
+  // Inno Setup 7 does not call PrepareToUninstall. usUninstall runs after the
+  // user confirms uninstall and before Inno removes files, so safety cleanup
+  // must finish here. On failure the installer aborts and keeps every file and
+  // recovery record needed for a retry.
+  if CurUninstallStep = usUninstall then
+  begin
+    LastInstallerError := '';
+    if not StopOwnedService() then
+    begin
+      Log('Uninstall aborted before file removal: ' + LastInstallerError);
+      SuppressibleMsgBox(LastInstallerError, mbError, MB_OK, IDOK);
+      Abort;
+    end;
+
+    if not RestoreOwnedProxyState() then
+    begin
+      Log('Uninstall aborted before file removal: ' + LastInstallerError);
+      SuppressibleMsgBox(LastInstallerError, mbError, MB_OK, IDOK);
+      Abort;
+    end;
+
+    if not RemoveOwnedService() then
+    begin
+      Log('Uninstall aborted before file removal: ' + LastInstallerError);
+      SuppressibleMsgBox(LastInstallerError, mbError, MB_OK, IDOK);
+      Abort;
+    end;
+  end
+  else if CurUninstallStep = usPostUninstall then
   begin
     RegDeleteValue(HKCU, StartupKey, StartupValueName);
     if DeleteUserData then

@@ -121,6 +121,20 @@ public sealed partial class ClashTrayRuntime
     internal Task RefreshPollingDataForTestingAsync(CancellationToken cancellationToken = default) =>
         RefreshPollingDataAsync(cancellationToken);
 
+    internal CoreBindingEpochs CaptureCoreBindingEpochsForTesting() => CaptureCoreBindingEpochs();
+
+    internal async Task<bool> ApplyServiceReconciliationForTestingAsync(
+        ServiceCoreReconciliation reconciliation,
+        CoreBindingEpochs expected,
+        CancellationToken cancellationToken = default) =>
+        await ApplyServiceReconciliationAsync(
+            reconciliation,
+            expected,
+            retryCount: 0,
+            triggeringFailure: null,
+            cancellationToken).ConfigureAwait(false)
+        != ServiceReconciliationAction.Stale;
+
     internal Task RefreshControllerDataForTestingAsync(
         bool includeRulesAndProviders,
         CancellationToken cancellationToken = default) =>

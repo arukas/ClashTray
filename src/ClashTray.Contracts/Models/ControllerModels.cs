@@ -23,6 +23,18 @@ public sealed record ConfigurationProfile(
     DateTimeOffset? LastRefreshed,
     bool IsActive);
 
+/// <summary>
+/// Derived refresh schedule for one subscription. This is runtime state, not
+/// persisted metadata, so a stale failure reason can never be mistaken for a
+/// successful refresh after the app restarts.
+/// </summary>
+public sealed record SubscriptionScheduleInfo(
+    string ProfileId,
+    DateTimeOffset? LastSuccessAt,
+    DateTimeOffset? NextRefreshAt,
+    string? LastFailureReason,
+    DateTimeOffset? LastFailureAt);
+
 public sealed record ProxyNode(
     string Name,
     string Type,

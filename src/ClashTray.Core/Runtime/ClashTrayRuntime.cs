@@ -104,7 +104,8 @@ public sealed partial class ClashTrayRuntime : IAsyncDisposable
         Func<LocalCoreProcessIdentity, CancellationToken, Task<LocalCoreShutdownJournalResult>>? localCoreRecoveryAction = null,
         TimeSpan? coreStartupBudget = null,
         HttpMessageHandler? controllerHttpMessageHandler = null,
-        TimeProvider? shutdownTimeProvider = null)
+        TimeProvider? shutdownTimeProvider = null,
+        HttpMessageHandler? subscriptionHttpMessageHandler = null)
     {
         _publications = new SnapshotPublicationQueue(_publishGate);
         _settingsCommits = new SettingsCommitCoordinator(environment.Settings, new SettingsRecoveryJournal(environment.Paths));
@@ -147,6 +148,7 @@ public sealed partial class ClashTrayRuntime : IAsyncDisposable
         _coreDiscovery = new CoreDiscovery(_paths);
         _configurationStore = new ConfigurationStore(
             _paths,
+            subscriptionHandler: subscriptionHttpMessageHandler,
             candidateValidator: candidateValidator ?? new MihomoConfigurationCandidateValidator(
                 _paths,
                 () => _settings,
@@ -241,7 +243,16 @@ public sealed partial class ClashTrayRuntime : IAsyncDisposable
     {
         get
         {
-            RuntimeSnapshot snapshot = _stateStore.Snapshot;
+            RuntimeSnapshot stored = _stateStore.Snapshot;
+            RuntimeSnapshot snapshot = stored.Configurations.Any(
+                configuration => configuration.SubscriptionUri is not null)
+                ? stored with
+                {
+                    SubscriptionSchedules = _subscriptionScheduler.Describe(
+                        stored.Configurations,
+                        _settings)
+                }
+                : stored;
             Exception? recoveryFailure = _settingsCommits.Failure;
             return recoveryFailure is null ? snapshot : snapshot with
             {

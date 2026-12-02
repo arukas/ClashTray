@@ -117,6 +117,10 @@
                                 <StackPanel Width="310" Spacing="10">
                                     <TextBlock x:Uid="ConfigManagementTitle" FontSize="18" FontWeight="SemiBold"/>
                                     <ComboBox x:Name="ConfigurationsComboBox" x:Uid="ConfigurationsComboBox" HorizontalAlignment="Stretch" SelectionChanged="ConfigurationsComboBox_SelectionChanged"/>
+                                    <StackPanel x:Name="SubscriptionSchedulePanel" Spacing="2" Visibility="Collapsed">
+                                        <TextBlock x:Name="SubscriptionScheduleText" FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                                        <TextBlock x:Name="SubscriptionFailureText" FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource SystemFillColorCriticalBrush}"/>
+                                    </StackPanel>
                                     <Grid ColumnSpacing="6">
                                         <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
                                         <Button x:Uid="ImportLocalButton" Click="ImportLocalButton_Click" HorizontalAlignment="Stretch"/>

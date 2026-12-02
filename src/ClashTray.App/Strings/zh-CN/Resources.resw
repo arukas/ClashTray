@@ -58,6 +58,11 @@
   <data name="DeleteConfigButton.Content" xml:space="preserve"><value>删除配置</value></data>
   <data name="ConfigRowLabel.Text" xml:space="preserve"><value>配置</value></data>
   <data name="ConfigurationText.Text" xml:space="preserve"><value>导入配置</value></data>
+  <data name="SubscriptionNeverRefreshed" xml:space="preserve"><value>尚未刷新</value></data>
+  <data name="SubscriptionRefreshDueNow" xml:space="preserve"><value>即将刷新</value></data>
+  <data name="SubscriptionScheduleFormat" xml:space="preserve"><value>最近成功：{0} · 下次刷新：{1}</value></data>
+  <data name="SubscriptionFailureTimeUnknown" xml:space="preserve"><value>时间未知</value></data>
+  <data name="SubscriptionFailureFormat" xml:space="preserve"><value>最近刷新失败（{0}）：{1}</value></data>
   <data name="SystemProxyLabel.Text" xml:space="preserve"><value>系统代理</value></data>
   <data name="SystemProxyStateText.Text" xml:space="preserve"><value>已关闭</value></data>
   <data name="SystemProxySwitch.AutomationProperties.Name" xml:space="preserve"><value>系统代理</value></data>

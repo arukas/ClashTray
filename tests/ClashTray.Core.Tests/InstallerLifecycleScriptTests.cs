@@ -1,0 +1,55 @@
+namespace ClashTray.Core.Tests;
+
+[TestClass]
+public sealed class InstallerLifecycleScriptTests
+{
+    private static string ReadInstallerScript()
+    {
+        DirectoryInfo? directory = new DirectoryInfo(AppContext.BaseDirectory);
+        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "ClashTray.sln")))
+        {
+            directory = directory.Parent;
+        }
+
+        Assert.IsNotNull(directory, "Could not locate the repository root.");
+        string path = Path.Combine(directory.FullName, "packaging", "ClashTray.iss");
+        Assert.IsTrue(File.Exists(path), $"Missing installer script: {path}");
+        return File.ReadAllText(path);
+    }
+
+    [TestMethod]
+    public void UninstallCleanupRunsAfterConfirmationBeforeFileRemoval()
+    {
+        string script = ReadInstallerScript();
+
+        Assert.IsFalse(
+            script.Contains("function PrepareToUninstall", StringComparison.Ordinal),
+            "Inno Setup 7 does not call PrepareToUninstall; cleanup must not depend on it.");
+        int uninstallStep = script.IndexOf("if CurUninstallStep = usUninstall", StringComparison.Ordinal);
+        int stopService = script.IndexOf("if not StopOwnedService()", uninstallStep, StringComparison.Ordinal);
+        int restoreProxy = script.IndexOf("if not RestoreOwnedProxyState()", stopService, StringComparison.Ordinal);
+        int removeService = script.IndexOf("if not RemoveOwnedService()", restoreProxy, StringComparison.Ordinal);
+        int postUninstall = script.IndexOf("CurUninstallStep = usPostUninstall", removeService, StringComparison.Ordinal);
+
+        Assert.IsTrue(uninstallStep >= 0, "usUninstall cleanup hook is missing.");
+        Assert.IsTrue(stopService > uninstallStep, "The service must stop before proxy restoration.");
+        Assert.IsTrue(restoreProxy > stopService, "Proxy restoration must run before service removal.");
+        Assert.IsTrue(removeService > restoreProxy, "The service registration must be removed after cleanup.");
+        Assert.IsTrue(postUninstall > removeService, "Data deletion must remain in usPostUninstall.");
+    }
+
+    [TestMethod]
+    public void UpgradePreservesRegistrationAndFilesUntilNewServiceIsVerified()
+    {
+        string script = ReadInstallerScript();
+        int prepare = script.IndexOf("if not CaptureOwnedServiceConfiguration()", StringComparison.Ordinal);
+        int backup = script.IndexOf("if not BackupExistingInstall()", prepare, StringComparison.Ordinal);
+        int verify = script.IndexOf("function VerifyInstalledService", StringComparison.Ordinal);
+        int rollback = script.IndexOf("RollbackFailedUpgrade", verify, StringComparison.Ordinal);
+
+        Assert.IsTrue(prepare >= 0, "Upgrade must capture the old service registration.");
+        Assert.IsTrue(backup > prepare, "Upgrade must preserve old files before replacement.");
+        Assert.IsTrue(verify >= 0, "The new service must be verified through the named pipe.");
+        Assert.IsTrue(rollback > verify, "A failed verified upgrade must have a rollback path.");
+    }
+}

@@ -23,6 +23,7 @@ public sealed partial class ClashTrayRuntime
                 ConfigurationProfile profile = await _configurationStore.ImportSubscriptionAsync(uri, name, cancellationToken);
                 UpdateSubscriptionState(SubscriptionState.Succeeded, null);
                 await SetActiveConfigurationAsync(profile.Id, cancellationToken);
+                _subscriptionScheduler.NotifyScheduleChanged();
                 return profile;
             }
             catch (Exception exception)
@@ -43,15 +44,66 @@ public sealed partial class ClashTrayRuntime
         await _subscriptionOperationLock.WaitAsync(cancellationToken);
         try
         {
-            using (OperationGate.Lease operationLease = await _operationLock.AcquireAsync(cancellationToken))
+            // Network I/O and candidate validation stay outside the global
+            // operation gate: a slow subscription must never block disabling
+            // System Proxy or a core lifecycle command.
+            ConfigurationProfile current = await _configurationStore.FindAsync(profile.Id, cancellationToken)
+                ?? throw new FileNotFoundException("订阅配置不存在。", profile.Path);
+            if (current.SubscriptionUri is null)
             {
-                await _subscriptionRefresh.RefreshCoreLockedAsync(profile, operationLease, cancellationToken);
+                throw new InvalidOperationException("订阅配置缺少来源地址。");
             }
+
+            UpdateSubscriptionState(SubscriptionState.Downloading, null);
+            SubscriptionDownload download = await _configurationStore.DownloadSubscriptionAsync(
+                current.SubscriptionUri,
+                current.Name,
+                cancellationToken);
+            try
+            {
+                using OperationGate.Lease operationLease = await _operationLock.AcquireAsync(cancellationToken);
+                ConfigurationProfile? latest = await _configurationStore.FindAsync(profile.Id, cancellationToken);
+                if (latest is null)
+                {
+                    LogDiscardedSubscriptionDownload("订阅在下载期间已被删除，已丢弃下载结果。");
+                    return;
+                }
+
+                if (latest.SubscriptionUri is null
+                    || !latest.SubscriptionUri.Equals(current.SubscriptionUri)
+                    || latest.LastRefreshed != current.LastRefreshed)
+                {
+                    LogDiscardedSubscriptionDownload("订阅来源或版本在下载期间已变化，已丢弃较早的下载结果。");
+                    return;
+                }
+
+                await _subscriptionRefresh.CommitCoreLockedAsync(
+                    latest,
+                    download,
+                    operationLease,
+                    cancellationToken);
+            }
+            finally
+            {
+                _subscriptionScheduler.NotifyScheduleChanged();
+            }
+        }
+        catch (Exception exception)
+        {
+            UpdateSubscriptionState(SubscriptionState.Failed, ErrorSanitizer.Sanitize(exception));
+            throw;
         }
         finally
         {
             _subscriptionOperationLock.Release();
         }
+    }
+
+    private void LogDiscardedSubscriptionDownload(string message)
+    {
+        _logs.AddApplicationLog(new LogEntry(DateTimeOffset.UtcNow, "ClashTray", "info", message));
+        _stateStore.Update(snapshot => snapshot with { Logs = _logs.Snapshot() });
+        Publish();
     }
 
     public async Task ReloadConfigurationAsync(ConfigurationProfile profile, CancellationToken cancellationToken = default)
@@ -248,6 +300,8 @@ public sealed partial class ClashTrayRuntime
             });
             Publish();
         }
+
+        _subscriptionScheduler.NotifyScheduleChanged();
     }
 
     private ConfigurationProfile? GetActiveConfiguration() =>

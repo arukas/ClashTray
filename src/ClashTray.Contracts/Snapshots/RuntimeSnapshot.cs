@@ -16,4 +16,5 @@ public sealed record RuntimeSnapshot(
     string? ErrorMessage,
     NetworkSwitchStatus? NetworkSwitch = null,
     ControllerListSummary? ConnectionsSummary = null,
-    ControllerListSummary? RulesSummary = null);
+    ControllerListSummary? RulesSummary = null,
+    IReadOnlyList<SubscriptionScheduleInfo>? SubscriptionSchedules = null);

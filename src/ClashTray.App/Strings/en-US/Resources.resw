@@ -58,6 +58,11 @@
   <data name="DeleteConfigButton.Content" xml:space="preserve"><value>Delete</value></data>
   <data name="ConfigRowLabel.Text" xml:space="preserve"><value>Configuration</value></data>
   <data name="ConfigurationText.Text" xml:space="preserve"><value>Import a configuration</value></data>
+  <data name="SubscriptionNeverRefreshed" xml:space="preserve"><value>Never refreshed</value></data>
+  <data name="SubscriptionRefreshDueNow" xml:space="preserve"><value>Due now</value></data>
+  <data name="SubscriptionScheduleFormat" xml:space="preserve"><value>Last success: {0} · Next refresh: {1}</value></data>
+  <data name="SubscriptionFailureTimeUnknown" xml:space="preserve"><value>unknown time</value></data>
+  <data name="SubscriptionFailureFormat" xml:space="preserve"><value>Last refresh failed ({0}): {1}</value></data>
   <data name="SystemProxyLabel.Text" xml:space="preserve"><value>System proxy</value></data>
   <data name="SystemProxyStateText.Text" xml:space="preserve"><value>Off</value></data>
   <data name="SystemProxySwitch.AutomationProperties.Name" xml:space="preserve"><value>System proxy</value></data>

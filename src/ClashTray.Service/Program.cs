@@ -1,3 +1,4 @@
+using ClashTray.Contracts;
 using ClashTray.Core;
 using Microsoft.Extensions.Logging;
 
@@ -5,12 +6,17 @@ namespace ClashTray.Service;
 
 internal static class Program
 {
-    public static async Task Main(string[] args)
+    public static async Task<int> Main(string[] args)
     {
         if (args.Contains("--restore-owned-proxy", StringComparer.OrdinalIgnoreCase))
         {
-            SystemProxyRecovery.RestoreOwnedStatesForLoadedUsers();
-            return;
+            SystemProxyRecoveryResult result = SystemProxyRecovery.RestoreOwnedStatesForLoadedUsers();
+            return result.ExitCode;
+        }
+
+        if (args.Contains("--verify-service", StringComparer.OrdinalIgnoreCase))
+        {
+            return await VerifyServiceAsync();
         }
 
         string userSid = args.FirstOrDefault(argument => argument.StartsWith("--user-sid=", StringComparison.OrdinalIgnoreCase))?.Split('=', 2).ElementAtOrDefault(1)
@@ -42,13 +48,13 @@ internal static class Program
 
         if (serviceMode)
         {
-            using WindowsServiceHost serviceHost = new WindowsServiceHost(userSid, loggerFactory);
+            using WindowsServiceHost serviceHost = new(userSid, loggerFactory);
             System.ServiceProcess.ServiceBase.Run(serviceHost);
             logger.LogInformation("ClashTray service stopped.");
-            return;
+            return 0;
         }
 
-        await using ServiceCommandHost commandHost = new ServiceCommandHost(userSid, loggerFactory);
+        await using ServiceCommandHost commandHost = new(userSid, loggerFactory);
         commandHost.Start();
 
         // Console mode must still run the full cleanup path on Ctrl+C /
@@ -69,5 +75,58 @@ internal static class Program
         }
 
         logger.LogInformation("ClashTray service stopped.");
+        return 0;
+    }
+
+    internal static async Task<int> VerifyServiceAsync()
+    {
+        try
+        {
+            using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(10));
+            ServicePipeClient client = new();
+            ServiceResponse response = await client.SendAsync(ServiceCommand.GetStatus, cancellationToken: timeout.Token);
+            if (response.ProtocolVersion != ServiceProtocol.CurrentVersion)
+            {
+                return 3;
+            }
+
+            if (response.DispatchState != ServiceDispatchState.Completed)
+            {
+                return 4;
+            }
+
+            if (!response.Succeeded)
+            {
+                return 5;
+            }
+
+            if (response.Core == CoreState.Running
+                && response.RuntimeBinding is not { ControllerReady: true })
+            {
+                return 6;
+            }
+
+            return 0;
+        }
+        catch (ServiceProtocolVersionMismatchException)
+        {
+            return 3;
+        }
+        catch (OperationCanceledException)
+        {
+            return 1;
+        }
+        catch (IOException)
+        {
+            return 1;
+        }
+        catch (TimeoutException)
+        {
+            return 1;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return 1;
+        }
     }
 }

@@ -21,6 +21,7 @@ public sealed partial class ClashTrayRuntime
         bool coreRestartRequired = RequiresCoreRestart(previousSettings, settings);
         bool systemProxyBindingChanged = HasSystemProxyBindingChanged(previousSettings, settings);
         bool systemProxyPreferenceChanged = settings.SystemProxyEnabled != previousSettings.SystemProxyEnabled;
+        bool subscriptionScheduleChanged = settings.SubscriptionRefreshHours != previousSettings.SubscriptionRefreshHours;
         bool coreWasRunning = IsCoreRunningForSettings();
         bool settingsSaved = false;
         bool restartStarted = false;
@@ -89,6 +90,11 @@ public sealed partial class ClashTrayRuntime
             }
 
             _settingsCommits.CompletePrepared();
+            if (subscriptionScheduleChanged)
+            {
+                _subscriptionScheduler.NotifyScheduleChanged();
+            }
+
             Publish();
         }
         catch (Exception exception)

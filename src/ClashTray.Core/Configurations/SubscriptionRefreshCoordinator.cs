@@ -4,10 +4,11 @@ using ClashTray.Contracts;
 namespace ClashTray.Core;
 
 /// <summary>
-/// Owns the subscription refresh pipeline: download, validation, persistent
-/// backup, configuration switch execution, rollback and journal cleanup. The
-/// runtime keeps admission (subscription and operation gates) and delegates the
-/// refresh body here once both locks are held.
+/// Owns the subscription commit pipeline after the runtime has downloaded and
+/// validated content outside the global operation gate: re-read checks,
+/// persistent backup, configuration switch execution, rollback and journal
+/// cleanup. The runtime keeps admission (subscription and operation gates) and
+/// delegates the commit body here once both locks are held.
 /// </summary>
 internal sealed class SubscriptionRefreshCoordinator
 {
@@ -57,18 +58,25 @@ internal sealed class SubscriptionRefreshCoordinator
     }
 
     [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Subscription refresh runs unattended; every failure is converted into a typed per-profile result and state update.")]
-    public async Task RefreshCoreLockedAsync(
+    public async Task CommitCoreLockedAsync(
         ConfigurationProfile profile,
+        SubscriptionDownload download,
         OperationGate.Lease operationLease,
         CancellationToken cancellationToken)
     {
+        ArgumentNullException.ThrowIfNull(download);
         if (profile.SubscriptionUri is null)
         {
             return;
         }
 
-        bool shouldRemainActive = profile.IsActive
-            || string.Equals(profile.Id, _settingsAccessor().ActiveConfigurationId, StringComparison.OrdinalIgnoreCase);
+        // The persisted settings selection is authoritative. Legacy IsActive
+        // metadata on a profile must not cause an inactive subscription to be
+        // applied after a queued refresh.
+        bool shouldRemainActive = string.Equals(
+            profile.Id,
+            _settingsAccessor().ActiveConfigurationId,
+            StringComparison.OrdinalIgnoreCase);
         bool activeSelectionChanged = !string.Equals(
             _settingsAccessor().ActiveConfigurationId,
             profile.Id,
@@ -108,9 +116,16 @@ internal sealed class SubscriptionRefreshCoordinator
             }
 
             _updateSubscriptionState(SubscriptionState.Validating, null);
-            ConfigurationImportResult update = await _configurationStore.ImportSubscriptionWithResultAsync(
-                profile.SubscriptionUri,
-                profile.Name,
+            if (profile.SubscriptionUri is null
+                || !profile.SubscriptionUri.Equals(download.SubscriptionUri)
+                || !string.Equals(profile.Id, download.ProfileId, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidDataException("订阅下载内容与当前配置不匹配。");
+            }
+
+            ConfigurationImportResult update = await _configurationStore.CommitSubscriptionDownloadAsync(
+                download,
+                profile,
                 cancellationToken);
             contentChanged = update.ContentChanged;
             _updateSubscriptionState(SubscriptionState.Applying, null);

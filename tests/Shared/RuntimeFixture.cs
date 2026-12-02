@@ -27,7 +27,8 @@ internal static class RuntimeTestBuilder
         TimeSpan? coreStartupBudget = null,
         HttpMessageHandler? controllerHttpMessageHandler = null,
         TimeProvider? shutdownTimeProvider = null,
-        ICoreOwnershipObservationSource? ownership = null)
+        ICoreOwnershipObservationSource? ownership = null,
+        HttpMessageHandler? subscriptionHttpMessageHandler = null)
     {
         ArgumentNullException.ThrowIfNull(paths);
         RuntimeEnvironmentDependencies environment = new(paths,
@@ -39,7 +40,8 @@ internal static class RuntimeTestBuilder
         return new(environment, candidateValidator, networkContextSource, endpointSessionConnector,
             remoteRefreshDelayAsync, remoteLogStreamRunner, controllerApiFactory, disposeCleanupTimeout,
             shutdownStepTestHook, localCoreProcessIdentityProvider, localCoreRecoveryAction,
-            coreStartupBudget, controllerHttpMessageHandler, shutdownTimeProvider);
+            coreStartupBudget, controllerHttpMessageHandler, shutdownTimeProvider,
+            subscriptionHttpMessageHandler);
     }
 
     public static void AttachControllerForTesting(this ClashTrayRuntime runtime, MihomoApiClient api, bool usingServiceCore) =>

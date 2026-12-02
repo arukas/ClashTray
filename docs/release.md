@@ -34,7 +34,9 @@ Get-FileHash .\packaging\out\0.3.6\full\ClashTray-0.3.6-win-x64-Full.exe -Algori
 
 0.3.9 发布时，用户明确要求跳过尚未完成的实机验收并直接发布正式版；本次以已通过的自动化门禁及 Release 流水线为依据。该例外仅适用于 0.3.9，不改变后续版本的默认发布要求；未执行的实机场景见 [0.3.9 发布验收记录](0.3.9-release-acceptance-2026-11-04.md)。
 
-交互式卸载继续提供保留数据、删除数据和取消三个选项。静默卸载（`/SILENT` 或 `/VERYSILENT`）默认保留配置、订阅和日志；无人值守调用建议同时传入 `/SUPPRESSMSGBOXES /NORESTART /LOG="绝对日志路径"`，检查退出代码和日志。正在运行的桌面应用仍会阻止卸载，服务停止或代理恢复失败仍会中止卸载。[Inno Setup 卸载参数](https://jrsoftware.org/ishelp/topic_uninstcmdline.htm)与[可抑制提示框](https://jrsoftware.org/ishelp/topic_isxfunc_suppressiblemsgbox.htm)说明了这些参数与提示框的行为。
+交互式卸载继续提供保留数据、删除数据和取消三个选项。静默卸载（`/SILENT` 或 `/VERYSILENT`）默认保留配置、订阅和日志；无人值守调用建议同时传入 `/SUPPRESSMSGBOXES /NORESTART /LOG="绝对日志路径"`，检查退出代码和日志。正在运行的桌面应用仍会阻止卸载，服务停止或代理恢复失败仍会中止卸载。Inno Setup 7 不会调用 `PrepareToUninstall`，因此安全清理挂在用户确认后的 `CurUninstallStepChanged(usUninstall)`：先停止服务并等待 SCM 进入 `STOPPED`（服务 `OnStop` 负责核心和 TUN 安全关闭），再运行 `--restore-owned-proxy`，最后删除服务注册并由 Inno 删除文件。代理恢复返回 1 时保留恢复记录并中止卸载，返回 2 表示其他客户端已接管代理、不会覆盖。[Inno Setup 卸载参数](https://jrsoftware.org/ishelp/topic_uninstcmdline.htm)与[可抑制提示框](https://jrsoftware.org/ishelp/topic_isxfunc_suppressiblemsgbox.htm)说明了这些参数与提示框的行为。
+
+升级安装会先保存旧服务注册（镜像路径、用户 SID、启动参数、启动类型、账户、显示信息和描述）并暂存旧 `App` / `Service` 目录，然后才停止旧服务。新版服务创建、启动后必须通过 `--verify-service` 的命名管道协议与状态检查；任一步失败都会删除新版服务、恢复旧目录与旧注册并重新启动旧服务。成功后才删除 `.previous` 暂存目录。0.3.10-beta.1 的安装器脚本已通过 Inno Setup 7.1 编译和脚本回归检查；真实 SCM、服务停止超时和失败注入仍属于隔离 Windows 实机验收。
 
 ## GitHub Actions
 

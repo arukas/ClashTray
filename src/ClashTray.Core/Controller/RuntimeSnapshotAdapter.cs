@@ -36,7 +36,8 @@ public static class RuntimeSnapshotAdapter
             error,
             networkSwitch ?? snapshot.LocalDevice.NetworkSwitch,
             controller.ConnectionsSummary,
-            controller.RulesSummary);
+            controller.RulesSummary,
+            snapshot.LocalDevice.SubscriptionSchedules);
     }
 
     public static AppSnapshot ToAppSnapshot(
@@ -78,7 +79,8 @@ public static class RuntimeSnapshotAdapter
             settings.SystemProxyEnabled,
             settings.TunEnabled,
             snapshot.ErrorMessage ?? snapshot.Core.ErrorMessage,
-            snapshot.NetworkSwitch);
+            snapshot.NetworkSwitch,
+            snapshot.SubscriptionSchedules);
 
         ControllerSessionSnapshot controller = new(
             localEndpoint,

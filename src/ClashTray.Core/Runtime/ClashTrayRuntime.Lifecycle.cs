@@ -936,39 +936,27 @@ public sealed partial class ClashTrayRuntime
 
                 if (_usingServiceCore && _api is null)
                 {
-                    ServiceResponse pendingStatus = await _localDevice.GetStatusAsync(_runtimeCts.Token)
-                        .ConfigureAwait(false);
-                    _stateStore.Update(snapshot => snapshot with
+                    CoreBindingEpochs epochs = CaptureCoreBindingEpochs();
+                    ServiceCoreReconciliation reconciliation = await _serviceReconciler.ObserveAsync(
+                        hasController: false,
+                        ActiveRuntimeBinding,
+                        _runtimeCts.Token).ConfigureAwait(false);
+                    ServiceReconciliationAction action = await ApplyServiceReconciliationAsync(
+                        reconciliation,
+                        epochs,
+                        retryCount,
+                        triggeringFailure: null,
+                        _runtimeCts.Token).ConfigureAwait(false);
+                    if (action is ServiceReconciliationAction.Stale or ServiceReconciliationAction.Retry)
                     {
-                        Tun = AdoptServiceTunState(pendingStatus.Tun)
-                    });
-                    if (pendingStatus.Core != CoreState.Running)
-                    {
-                        const string pendingMessage =
-                            "服务核心启动结果仍未确认，正在等待后台状态收敛。";
-                        _stateStore.Update(snapshot => snapshot with
-                        {
-                            Core = snapshot.Core with
-                            {
-                                State = CoreState.Failed,
-                                ErrorMessage = pendingMessage
-                            },
-                            ErrorMessage = pendingMessage
-                        });
-                        Publish();
                         retryDelay = IncreaseRetryDelay(retryDelay);
                         continue;
                     }
 
-                    if (!TryAdoptServiceController(pendingStatus, out ServiceCommandException? bindingError))
+                    if (action == ServiceReconciliationAction.Stop)
                     {
-                        await RevokeSystemProxyForCoreLossWithLeaseAsync();
-                        MarkCoreHealthUnconfirmed("服务恢复", bindingError!, retryCount);
-                        retryDelay = IncreaseRetryDelay(retryDelay);
-                        continue;
+                        break;
                     }
-
-                    SetCoreRunningPendingHealth(pendingStatus.Tun);
                 }
 
                 await RefreshPollingDataAsync(_runtimeCts.Token);
@@ -1013,70 +1001,183 @@ public sealed partial class ClashTrayRuntime
                     break;
                 }
 
-                ServiceResponse? serviceStatus = null;
-                Exception? serviceException = null;
+                CoreBindingEpochs epochs = CaptureCoreBindingEpochs();
+                ServiceCoreReconciliation reconciliation;
                 try
                 {
-                    serviceStatus = await _localDevice.GetStatusAsync(_runtimeCts.Token);
+                    reconciliation = await _serviceReconciler.ObserveAsync(
+                        hasController: _api is not null,
+                        ActiveRuntimeBinding,
+                        _runtimeCts.Token).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) when (_runtimeCts.IsCancellationRequested)
                 {
                     break;
                 }
-                catch (Exception statusException)
-                {
-                    serviceException = statusException;
-                }
 
-                if (serviceStatus is null)
+                ServiceReconciliationAction action = await ApplyServiceReconciliationAsync(
+                    reconciliation,
+                    epochs,
+                    retryCount,
+                    exception,
+                    _runtimeCts.Token).ConfigureAwait(false);
+                if (action == ServiceReconciliationAction.Stop)
                 {
-                    SetController(null);
-                    await _logs.StopLogStreamAsync();
-                    await RevokeSystemProxyForCoreLossWithLeaseAsync();
-                    _confirmedTunState = TunState.Unavailable;
-                    _stateStore.Update(snapshot => snapshot with { Tun = TunState.Unavailable });
-                    MarkCoreHealthUnconfirmed("服务重连", serviceException ?? exception, retryCount);
-                    retryDelay = IncreaseRetryDelay(retryDelay);
-                    continue;
-                }
-
-                if (serviceStatus.Core == CoreState.Running)
-                {
-                    if (!TryAdoptServiceController(serviceStatus, out ServiceCommandException? bindingError))
-                    {
-                        await RevokeSystemProxyForCoreLossWithLeaseAsync();
-                        MarkCoreHealthUnconfirmed(
-                            "服务重连",
-                            bindingError!,
-                            retryCount);
-                        retryDelay = IncreaseRetryDelay(retryDelay);
-                        continue;
-                    }
-
-                    await RevokeSystemProxyForCoreLossWithLeaseAsync();
-                    _stateStore.Update(snapshot => snapshot with { Tun = AdoptServiceTunState(serviceStatus.Tun) });
-                    MarkCoreHealthUnconfirmed("控制器重连", exception, retryCount);
-                    retryDelay = IncreaseRetryDelay(retryDelay);
-                    continue;
-                }
-
-                SetController(null);
-                await _logs.StopLogStreamAsync();
-                await RevokeSystemProxyForCoreLossWithLeaseAsync();
-                _stateStore.Update(snapshot => snapshot with { Tun = AdoptServiceTunState(serviceStatus.Tun) });
-                if (serviceStatus.Core is CoreState.Stopped or CoreState.Failed)
-                {
-                    UpdateCoreState(
-                        serviceStatus.Core,
-                        serviceStatus.Core == CoreState.Failed ? "Mihomo 服务进程已停止" : null);
                     break;
                 }
 
-                UpdateCoreState(serviceStatus.Core, "核心状态暂时无法确认，正在等待服务完成状态同步。");
                 retryDelay = IncreaseRetryDelay(retryDelay);
             }
         }
     }
+
+    private enum ServiceReconciliationAction
+    {
+        Stale,
+        Ready,
+        Retry,
+        Stop
+    }
+
+    /// <summary>
+    /// Applies a typed service observation under the existing operation gate.
+    /// The captured binding epochs are checked after admission so a status
+    /// response that arrived after a controller switch can never replace the
+    /// current session, detach the new binding or revoke the proxy for it.
+    /// </summary>
+    [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Proxy revocation is safety-critical and reports failure through the typed action instead of escaping the polling loop.")]
+    private async Task<ServiceReconciliationAction> ApplyServiceReconciliationAsync(
+        ServiceCoreReconciliation reconciliation,
+        CoreBindingEpochs expected,
+        int retryCount,
+        Exception? triggeringFailure,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(reconciliation);
+        using OperationGate.Lease operationLease = await _operationLock.AcquireAsync(cancellationToken)
+            .ConfigureAwait(false);
+        if (!IsCurrentServiceReconciliation(expected))
+        {
+            return ServiceReconciliationAction.Stale;
+        }
+
+        switch (reconciliation.Status)
+        {
+            case ServiceCoreReconciliationStatus.ServiceUnavailable:
+                SetController(null);
+                SetRuntimeBinding(null);
+                await _logs.StopLogStreamAsync().ConfigureAwait(false);
+                await RevokeSystemProxyForCoreLossAsync(operationLease, cancellationToken: cancellationToken)
+                    .ConfigureAwait(false);
+                _confirmedTunState = TunState.Unavailable;
+                _stateStore.Update(snapshot => snapshot with { Tun = TunState.Unavailable });
+                MarkCoreHealthUnconfirmed(
+                    "服务重连",
+                    triggeringFailure
+                        ?? reconciliation.ServiceFailure
+                        ?? new TimeoutException(reconciliation.Message ?? "ClashTray 服务不可达。"),
+                    retryCount);
+                return ServiceReconciliationAction.Retry;
+
+            case ServiceCoreReconciliationStatus.InvalidBinding:
+                SetController(null);
+                SetRuntimeBinding(null);
+                await _logs.StopLogStreamAsync().ConfigureAwait(false);
+                await RevokeSystemProxyForCoreLossAsync(operationLease, cancellationToken: cancellationToken)
+                    .ConfigureAwait(false);
+                if (reconciliation.Response is { } invalidResponse)
+                {
+                    _stateStore.Update(snapshot => snapshot with
+                    {
+                        Tun = AdoptServiceTunState(invalidResponse.Tun)
+                    });
+                }
+
+                MarkCoreHealthUnconfirmed(
+                    "服务重连",
+                    reconciliation.BindingError
+                        ?? new InvalidOperationException(reconciliation.Message ?? "服务运行绑定无效。"),
+                    retryCount);
+                return ServiceReconciliationAction.Retry;
+
+            case ServiceCoreReconciliationStatus.CoreRunning:
+                if (reconciliation.Response is { } runningResponse)
+                {
+                    _stateStore.Update(snapshot => snapshot with
+                    {
+                        Tun = AdoptServiceTunState(runningResponse.Tun)
+                    });
+                }
+
+                if (triggeringFailure is not null)
+                {
+                    await RevokeSystemProxyForCoreLossAsync(operationLease, cancellationToken: cancellationToken)
+                        .ConfigureAwait(false);
+                    MarkCoreHealthUnconfirmed("控制器重连", triggeringFailure, retryCount);
+                    return ServiceReconciliationAction.Retry;
+                }
+
+                return ServiceReconciliationAction.Ready;
+
+            case ServiceCoreReconciliationStatus.ReattachRequired:
+                if (reconciliation.Binding is not { } binding)
+                {
+                    return ServiceReconciliationAction.Stale;
+                }
+
+                SetRuntimeBinding(binding);
+                SetController(CreateApiClient());
+                if (reconciliation.Response is { } adoptedResponse)
+                {
+                    SetCoreRunningPendingHealth(adoptedResponse.Tun);
+                }
+
+                if (triggeringFailure is not null)
+                {
+                    await RevokeSystemProxyForCoreLossAsync(operationLease, cancellationToken: cancellationToken)
+                        .ConfigureAwait(false);
+                    MarkCoreHealthUnconfirmed("控制器重连", triggeringFailure, retryCount);
+                    return ServiceReconciliationAction.Retry;
+                }
+
+                return ServiceReconciliationAction.Ready;
+
+            case ServiceCoreReconciliationStatus.CoreNotRunning:
+                SetController(null);
+                SetRuntimeBinding(null);
+                await _logs.StopLogStreamAsync().ConfigureAwait(false);
+                await RevokeSystemProxyForCoreLossAsync(operationLease, cancellationToken: cancellationToken)
+                    .ConfigureAwait(false);
+                if (reconciliation.Response is not { } stoppedResponse)
+                {
+                    return ServiceReconciliationAction.Retry;
+                }
+
+                _stateStore.Update(snapshot => snapshot with
+                {
+                    Tun = AdoptServiceTunState(stoppedResponse.Tun)
+                });
+                if (stoppedResponse.Core is CoreState.Stopped or CoreState.Failed)
+                {
+                    UpdateCoreState(
+                        stoppedResponse.Core,
+                        stoppedResponse.Core == CoreState.Failed ? "Mihomo 服务进程已停止" : null);
+                    return ServiceReconciliationAction.Stop;
+                }
+
+                UpdateCoreState(stoppedResponse.Core, "核心状态暂时无法确认，正在等待服务完成状态同步。");
+                return ServiceReconciliationAction.Retry;
+
+            default:
+                return ServiceReconciliationAction.Stale;
+        }
+    }
+
+    private bool IsCurrentServiceReconciliation(CoreBindingEpochs expected) =>
+        !_runtimeCts.IsCancellationRequested
+        && expected.LifecycleEpoch == _coreLifecycle.Epoch
+        && expected.ProcessGeneration == _processManager.Generation
+        && expected.ControllerGeneration == ControllerGeneration;
 
     private bool ShouldContinuePolling() =>
         !_runtimeCts.IsCancellationRequested

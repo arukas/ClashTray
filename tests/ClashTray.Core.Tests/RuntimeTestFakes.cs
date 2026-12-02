@@ -161,12 +161,6 @@ internal sealed class TestSettingsStore : ISettingsStore
     }
 }
 
-internal sealed class FailingCandidateValidator : IConfigurationCandidateValidator
-{
-    public Task ValidateAsync(string candidatePath, CancellationToken cancellationToken = default) =>
-        throw new InvalidDataException("candidate rejected by test");
-}
-
 internal sealed class LoopbackSubscriptionServer : IDisposable
 {
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Reliability", "CA2213:Disposable fields should be disposed", Justification = "TcpListener has no Dispose; Stop() in Dispose releases the socket.")]

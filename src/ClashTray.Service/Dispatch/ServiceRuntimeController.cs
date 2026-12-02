@@ -71,7 +71,8 @@ internal sealed class ServiceRuntimeController : IAsyncDisposable
         _requests = new ServiceRequestLedger(requestTimeProvider ?? TimeProvider.System, requestCacheCapacity);
         _requestExecutionObserved = requestExecutionObserved;
         _logger = loggerFactory?.CreateLogger<ServiceRuntimeController>() ?? NullLogger<ServiceRuntimeController>.Instance;
-        _restoreOwnedProxyStates = restoreOwnedProxyStates ?? SystemProxyRecovery.RestoreOwnedStatesForLoadedUsers;
+        _restoreOwnedProxyStates = restoreOwnedProxyStates
+            ?? (() => _ = SystemProxyRecovery.RestoreOwnedStatesForLoadedUsers());
         _operationDeadlineForTest = operationDeadlineForTest;
         _defaultOperationTimeout = operationTimeoutForTest ?? DefaultOperationTimeout;
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(_defaultOperationTimeout, TimeSpan.Zero);
