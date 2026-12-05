@@ -139,7 +139,7 @@ public sealed class ConfigurationStoreTests
                 Assert.AreEqual("mixed-port: 7890\n", await File.ReadAllTextAsync(update.Profile.Path));
             }
 
-            Assert.AreEqual("v1.19.31", BundledMihomo.Version);
+            Assert.AreEqual("v1.19.34", BundledMihomo.Version);
             Assert.AreEqual(downloads, handler.UserAgents.Count);
             Assert.IsTrue(handler.UserAgents.All(ua => ua == BundledMihomo.UserAgent));
             Assert.AreEqual(1, (await store.ListAsync()).Count);

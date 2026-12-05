@@ -4,7 +4,7 @@
     <Grid x:Name="RootGrid" Background="{ThemeResource ClashTrayCanvasBrush}" Padding="16,16,16,10" KeyDown="RootGrid_KeyDown">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
-            <RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
         <Grid Margin="0,0,0,8" ColumnSpacing="10">
             <Grid.ColumnDefinitions><ColumnDefinition Width="40"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
@@ -107,7 +107,12 @@
                 </Grid>
             </StackPanel>
         </Border>
-        <Grid Grid.Row="4">
+        <InfoBar x:Name="CoreUpdateBanner" Grid.Row="4" IsOpen="False" Severity="Informational" IsClosable="True" Margin="0,0,0,8">
+            <InfoBar.ActionButton>
+                <Button x:Uid="CoreUpdateBannerAction" Style="{StaticResource ClashTrayCompactButtonStyle}" Click="CoreUpdateBannerAction_Click"/>
+            </InfoBar.ActionButton>
+        </InfoBar>
+        <Grid Grid.Row="5">
             <ScrollViewer x:Name="DashboardScrollViewer" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
                 <StackPanel Spacing="10" Padding="0,0,10,10">
                     <InfoBar x:Name="ErrorBanner" IsOpen="False" Severity="Error" IsClosable="True"/>
@@ -164,7 +169,7 @@
                                 Padding="0,0,10,0"/>
             </Grid>
         </Grid>
-        <Grid Grid.Row="5" Margin="0,6,0,0" Height="28">
+        <Grid Grid.Row="6" Margin="0,6,0,0" Height="28">
             <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
             <FontIcon Glyph="&#xE950;" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
             <TextBlock x:Name="CoreVersionText" Grid.Column="1" Text="ClashTray" TextTrimming="CharacterEllipsis" Margin="6,0,0,0" VerticalAlignment="Center" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>

@@ -410,6 +410,7 @@ public sealed partial class ClashTrayRuntime
             {
                 _logs.Dispose();
                 _remoteRefresh.Dispose();
+                _coreUpdateChecker.Dispose();
                 _httpClient.Dispose();
                 _subscriptionOperationLock.Dispose();
                 _dataRefreshLock.Dispose();

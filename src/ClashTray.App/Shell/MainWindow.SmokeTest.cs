@@ -1131,11 +1131,27 @@ public sealed partial class MainWindow
         page.UpdateSnapshot(CreateLocalSmokeContext(sample));
         if (version.Text != "v9.8.7")
         { throw new InvalidOperationException("A parent snapshot overwrote the core update editor."); }
+
+        CoreUpdateCheckResult update = new(
+            "v1.19.31",
+            "v1.19.34",
+            new Uri("https://github.com/MetaCubeX/mihomo/releases/download/v1.19.34/mihomo-windows-amd64-v1.19.34.zip"),
+            new string('A', 64),
+            UpdateAvailable: true);
+        page.ApplyCoreUpdateResult(update);
+        InfoBar updateInfo = (InfoBar)FindSettingsControl(page, "CoreUpdateCheckInfoBar");
+        if (version.Text != "v1.19.34"
+            || ((TextBox)FindSettingsControl(page, "CoreSha256Box")).Text != update.Sha256
+            || !updateInfo.IsOpen)
+        {
+            throw new InvalidOperationException("A checked core update did not populate the confirmed update editor.");
+        }
+
         await File.WriteAllTextAsync(Path.Combine(directory, "settings-sections-checks.json"), JsonSerializer.Serialize(new
         {
             EndpointTemplateButtonsRealized = true, EndpointSelectionPopulatesEditor = true,
             ProviderKindSelectionRetained = true, ControllerReplacementClearsSelection = true,
-            CoreUpdateDraftRetained = true, NetworkStateChanged = false
+            CoreUpdateDraftRetained = true, CoreUpdateResultApplied = true, NetworkStateChanged = false
         }, DiagnosticJsonOptions));
     }
 

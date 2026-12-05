@@ -57,6 +57,12 @@ internal sealed class SettingsPageCommands(ClashTrayRuntime runtime)
     public Task<PageCommandResult> RefreshProviderAsync(string name, bool ruleProvider, EndpointCommandTarget? target) =>
         Maintenance.RunAsync(() => runtime.RefreshProviderAsync(name, ruleProvider, target));
     public Task<PageCommandResult> InstallCoreAsync(CoreUpdateManifest manifest) => Maintenance.RunAsync(() => runtime.InstallCoreUpdateAsync(manifest));
+    public async Task<(PageCommandResult Result, CoreUpdateCheckResult? Check)> CheckCoreUpdateAsync()
+    {
+        CoreUpdateCheckResult? check = null;
+        PageCommandResult result = await Maintenance.RunAsync(async () => check = await runtime.CheckForCoreUpdateAsync()).ConfigureAwait(false);
+        return (result, check);
+    }
     public Task<PageCommandResult> SaveNetworkRulesAsync(NetworkSwitchRuleSet rules) => NetworkRules.RunAsync(() => runtime.UpdateNetworkSwitchRulesAsync(rules));
     public Task<PageCommandResult> ResumeNetworkRulesAsync() => NetworkRules.RunAsync(() => runtime.ClearNetworkSwitchManualOverrideAsync());
 }

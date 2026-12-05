@@ -42,11 +42,16 @@ public sealed class MihomoConfigurationCandidateValidator : IConfigurationCandid
                 externalUiPath: _paths.ExternalUiRoot,
                 cancellationToken: cancellationToken);
 
+            // The generated runtime configuration points external-ui at the managed
+            // dashboard. Mihomo 1.19.31+ rejects configured paths outside the user
+            // home unless they are explicitly listed in SAFE_PATHS; the core start
+            // path already passes this same directory.
             await using MihomoProcessManager validator = new MihomoProcessManager();
             bool valid = await validator.ValidateAsync(
                 executablePath,
                 runtimeCandidatePath,
                 runtimeDirectory,
+                _paths.ExternalUiRoot,
                 cancellationToken);
             if (!valid)
             {

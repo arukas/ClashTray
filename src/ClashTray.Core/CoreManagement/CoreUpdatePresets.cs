@@ -2,9 +2,9 @@ namespace ClashTray.Core;
 
 public static class CoreUpdatePresets
 {
-    // Keep in sync with packaging/mihomo-release.json.
-    public const string PinnedVersion = "v1.19.31";
-    public const string PinnedSha256 = "38b2420799d9e7cde77ec1a19c7150dd17ca77f7fb82d9f62cb8763a307eee67";
+    public static string PinnedVersion => BundledMihomo.Version;
+
+    public static string PinnedSha256 => BundledMihomo.ArchiveSha256;
 
     public static Uri BuildOfficialDownloadUri(string version)
     {

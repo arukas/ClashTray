@@ -211,12 +211,23 @@
   <data name="RefreshProviderButton.Content" xml:space="preserve"><value>刷新选中的 Provider</value></data>
   <data name="CoreUpdateExpander.Header" xml:space="preserve"><value>核心更新</value></data>
   <data name="CoreVersionBox.Header" xml:space="preserve"><value>版本</value></data>
-  <data name="CoreVersionBox.PlaceholderText" xml:space="preserve"><value>例如 v1.19.31</value></data>
+  <data name="CoreVersionBox.PlaceholderText" xml:space="preserve"><value>例如 v1.19.34</value></data>
   <data name="CoreDownloadUriBox.Header" xml:space="preserve"><value>官方 GitHub 下载地址</value></data>
   <data name="CoreSha256Box.Header" xml:space="preserve"><value>ZIP SHA-256（可选）</value></data>
   <data name="CoreSha256Box.PlaceholderText" xml:space="preserve"><value>64 位十六进制校验值；留空则不校验</value></data>
   <data name="InstallCoreButton.Content" xml:space="preserve"><value>下载并安装核心</value></data>
   <data name="UseOfficialCoreUriButton.Content" xml:space="preserve"><value>使用官方下载地址</value></data>
+  <data name="CheckCoreUpdateButton.Content" xml:space="preserve"><value>检查更新</value></data>
+  <data name="CoreUpdateChecking" xml:space="preserve"><value>正在检查核心更新…</value></data>
+  <data name="CoreUpdateCheckFailed" xml:space="preserve"><value>检查更新失败</value></data>
+  <data name="CoreUpdateLatestFormat" xml:space="preserve"><value>已是最新版本 {0}</value></data>
+  <data name="CoreUpdateAvailableTitleFormat" xml:space="preserve"><value>发现新版本 {0}</value></data>
+  <data name="CoreUpdateAvailableMessageFormat" xml:space="preserve"><value>当前 {0}，最新 {1}。确认后会通过官方来源校验并安装。</value></data>
+  <data name="CoreUpdateNoCoreFormat" xml:space="preserve"><value>尚未安装核心；最新版本为 {0}。</value></data>
+  <data name="CoreUpdateBannerMessageFormat" xml:space="preserve"><value>当前版本 {0}，可更新到 {1}。</value></data>
+  <data name="CoreUpdateUnknownVersion" xml:space="preserve"><value>未知</value></data>
+  <data name="CoreUpdateMissingChecksum" xml:space="preserve"><value>官方发布未提供 SHA-256，安装前请手动核对。</value></data>
+  <data name="CoreUpdateBannerAction.Content" xml:space="preserve"><value>查看更新</value></data>
   <data name="NetworkSwitchNoDefault" xml:space="preserve"><value>不设置默认配置</value></data>
   <data name="NetworkSwitchSsidHeader" xml:space="preserve"><value>Wi-Fi 名称</value></data>
   <data name="NetworkSwitchSsidPlaceholder" xml:space="preserve"><value>精确 SSID</value></data>

@@ -58,6 +58,12 @@ public sealed partial class SettingsPage : UserControl
 
     private void PresentSectionStatus(string? message) => StatusText.Text = message;
 
+    internal void ApplyCoreUpdateResult(CoreUpdateCheckResult result)
+    {
+        CoreUpdateSection.ApplyCoreUpdateResult(result);
+        CoreUpdateSection.StartBringIntoView();
+    }
+
     private void RefreshMaintenanceActions()
     {
         ProviderSection.RefreshActions();

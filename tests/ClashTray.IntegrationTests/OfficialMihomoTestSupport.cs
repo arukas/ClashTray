@@ -5,7 +5,7 @@ namespace ClashTray.IntegrationTests;
 internal static class OfficialMihomoTestSupport
 {
     private const long MaximumPinnedArchiveBytes = 128L * 1024 * 1024;
-    internal const string PinnedArchiveSha256 = "38b2420799d9e7cde77ec1a19c7150dd17ca77f7fb82d9f62cb8763a307eee67";
+    internal const string PinnedArchiveSha256 = "f6b855de8722781caea62686f0301f89625fc558d48c1103ffdd98dad7f7f488";
 
     public static string? FindVerifiedMihomoArchive()
     {

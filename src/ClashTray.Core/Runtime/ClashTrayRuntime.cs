@@ -16,6 +16,7 @@ public sealed partial class ClashTrayRuntime : IAsyncDisposable
     private readonly object _publishGate = new();
     private readonly SnapshotPublicationQueue _publications;
     private readonly HttpClient _httpClient;
+    private readonly CoreUpdateChecker _coreUpdateChecker;
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Reliability", "CA2213:Disposable fields should be disposed", Justification = "Released only after shutdown workers settle; timed out workers retain the runtime and its resources.")]
     private readonly SnapshotPublishThrottle _throttledPublisher;
     private readonly AppPaths _paths;
@@ -106,13 +107,15 @@ public sealed partial class ClashTrayRuntime : IAsyncDisposable
         TimeSpan? coreStartupBudget = null,
         HttpMessageHandler? controllerHttpMessageHandler = null,
         TimeProvider? shutdownTimeProvider = null,
-        HttpMessageHandler? subscriptionHttpMessageHandler = null)
+        HttpMessageHandler? subscriptionHttpMessageHandler = null,
+        HttpMessageHandler? coreUpdateHttpMessageHandler = null)
     {
         _publications = new SnapshotPublicationQueue(_publishGate);
         _settingsCommits = new SettingsCommitCoordinator(environment.Settings, new SettingsRecoveryJournal(environment.Paths));
         _httpClient = controllerHttpMessageHandler is null
             ? EndpointTransportPolicy.CreateControllerHttpClient()
             : new HttpClient(controllerHttpMessageHandler, disposeHandler: false) { Timeout = Timeout.InfiniteTimeSpan };
+        _coreUpdateChecker = new CoreUpdateChecker(coreUpdateHttpMessageHandler, null);
         _disposeCleanupTimeout = disposeCleanupTimeout ?? DisposeCleanupTimeout;
         _shutdownTimeProvider = shutdownTimeProvider ?? TimeProvider.System;
         _coreStartupBudget = coreStartupBudget ?? TimeSpan.FromSeconds(30);

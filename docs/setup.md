@@ -19,7 +19,7 @@ From the repository root:
 & 'C:\Program Files\dotnet\dotnet.exe' test ClashTray.sln --configuration Debug --property:Platform=x64 --no-build --no-restore
 ```
 
-The first launch creates user data in `%LOCALAPPDATA%\ClashTray` and runtime data in `%PROGRAMDATA%\ClashTray`. A Release EXE installation includes the pinned official Mihomo v1.19.31 x64 core and its trusted manifest under `%PROGRAMDATA%\ClashTray\core`; a plain developer launch must use that same managed location because `LocalAppData\core` is ignored. Core installation and updates are submitted through the restricted service, which revalidates the official source, archive checksum, executable checksum, and x64 PE format before replacement.
+The first launch creates user data in `%LOCALAPPDATA%\ClashTray` and runtime data in `%PROGRAMDATA%\ClashTray`. A Release EXE installation includes the pinned official Mihomo v1.19.34 x64 core and its trusted manifest under `%PROGRAMDATA%\ClashTray\core`; a plain developer launch must use that same managed location because `LocalAppData\core` is ignored. Core installation and updates are submitted through the restricted service, which revalidates the official source, archive checksum, executable checksum, and x64 PE format before replacement.
 
 The Windows Service is optional during ordinary development. If it is installed, the app sends core lifecycle and TUN requests through its restricted pipe; otherwise core lifecycle falls back to the desktop process and TUN reports that the service is unavailable.
 
@@ -52,7 +52,7 @@ The current release path is a set of Windows x64 EXE installers built by Inno Se
 
 The output is:
 
-- `packaging\out\ClashTray-0.3.6-win-x64-Full.exe`: one Inno Setup installer containing the shared self-contained App/Service payload, official Mihomo v1.19.31 x64 core, and its license notice.
+- `packaging\out\ClashTray-0.3.6-win-x64-Full.exe`: one Inno Setup installer containing the shared self-contained App/Service payload, official Mihomo v1.19.34 x64 core, and its license notice.
 - `packaging\out\ClashTray-0.3.6-win-x64-Full.sha256`: SHA-256 sidecar file.
 - `packaging\out\ClashTray-0.3.6-win-x64-NoCET.exe`: a self-contained Full-equivalent installer built with `CETCompat=false` for older-patched Windows 10 22H2.
 - `packaging\out\ClashTray-0.3.6-win-x64-NoCET.sha256`: SHA-256 sidecar file for the compatibility installer.
@@ -76,8 +76,9 @@ For a first manual verification:
 2. Run `ClashTray-0.3.6-win-x64-Full.exe` and approve the UAC prompt.
 3. Start **ClashTray** from the Start Menu.
 4. Confirm the tray icon appears, open the panel, and verify that TUN no longer reports “service unavailable”.
-5. The installer already provides Mihomo v1.19.31; import a YAML configuration and test start/stop, mode switching, System Proxy, and TUN. Use NoCET only when the normal Full installer cannot start on an older-patched Windows 10 22H2 system.
-6. Confirm the service state from an elevated PowerShell window:
+5. The installer already provides Mihomo v1.19.34; import a YAML configuration and test start/stop, mode switching, System Proxy, and TUN. Use NoCET only when the normal Full installer cannot start on an older-patched Windows 10 22H2 system.
+6. In **Settings > Core update**, use **Check for updates** to query the official latest stable release. The check only populates the version, official URL, and checksum; installation still requires confirmation and the same verified service flow. No update is downloaded or installed automatically.
+7. Confirm the service state from an elevated PowerShell window:
 
 ```powershell
 Get-Service -Name ClashTrayService

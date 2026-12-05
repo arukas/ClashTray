@@ -105,6 +105,7 @@ public partial class App : Application, IAsyncDisposable
         if (_smokeDirectory is null)
         {
             _ = InitializeRuntimeAsync();
+            _mainWindow.StartCoreUpdateCheck();
         }
         else
         {
@@ -112,6 +113,7 @@ public partial class App : Application, IAsyncDisposable
         }
 #else
         _ = InitializeRuntimeAsync();
+        _mainWindow.StartCoreUpdateCheck();
 #endif
     }
 

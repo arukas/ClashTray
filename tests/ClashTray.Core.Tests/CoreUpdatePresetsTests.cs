@@ -6,6 +6,8 @@ public sealed class CoreUpdatePresetsTests
     [TestMethod]
     public void CoreUpdatePresetsPinnedManifestPassesValidation()
     {
+        Assert.AreEqual(BundledMihomo.Version, CoreUpdatePresets.PinnedVersion);
+        Assert.AreEqual(BundledMihomo.ArchiveSha256, CoreUpdatePresets.PinnedSha256);
         CoreUpdater.ValidateManifest(new CoreUpdateManifest(
             CoreUpdatePresets.PinnedVersion,
             CoreUpdatePresets.BuildOfficialDownloadUri(CoreUpdatePresets.PinnedVersion),

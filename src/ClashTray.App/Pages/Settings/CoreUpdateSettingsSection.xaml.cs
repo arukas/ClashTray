@@ -18,7 +18,100 @@ public sealed partial class CoreUpdateSettingsSection : UserControl
     }
 
     internal event Action? BusyChanged;
-    internal void RefreshActions() => InstallCoreButton.IsEnabled = !_commands.Maintenance.IsBusy;
+    internal void RefreshActions()
+    {
+        bool busy = _commands.Maintenance.IsBusy;
+        InstallCoreButton.IsEnabled = !busy;
+        CheckCoreUpdateButton.IsEnabled = !busy;
+    }
+
+    internal void ApplyCoreUpdateResult(CoreUpdateCheckResult result)
+    {
+        ArgumentNullException.ThrowIfNull(result);
+        CoreUpdateExpander.IsExpanded = true;
+        if (!result.UpdateAvailable)
+        {
+            ShowStatus(
+                InfoBarSeverity.Success,
+                LocalizationService.Format("CoreUpdateLatestFormat", result.LatestVersion),
+                null);
+            return;
+        }
+
+        CoreVersionBox.Text = result.LatestVersion;
+        CoreDownloadUriBox.Text = result.DownloadUri.OriginalString;
+        CoreSha256Box.Text = result.Sha256 ?? string.Empty;
+        string installedVersion = result.InstalledVersion ?? LocalizationService.Get("CoreUpdateUnknownVersion");
+        string message = result.InstalledVersion is null
+            ? LocalizationService.Format("CoreUpdateNoCoreFormat", result.LatestVersion)
+            : LocalizationService.Format(
+                "CoreUpdateAvailableMessageFormat",
+                installedVersion,
+                result.LatestVersion);
+        if (string.IsNullOrEmpty(result.Sha256))
+        {
+            message = $"{message} {LocalizationService.Get("CoreUpdateMissingChecksum")}";
+            ShowStatus(
+                InfoBarSeverity.Warning,
+                LocalizationService.Format("CoreUpdateAvailableTitleFormat", result.LatestVersion),
+                message);
+            return;
+        }
+
+        ShowStatus(
+            InfoBarSeverity.Informational,
+            LocalizationService.Format("CoreUpdateAvailableTitleFormat", result.LatestVersion),
+            message);
+    }
+
+    private async void CheckCoreUpdateButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_commands.Maintenance.IsBusy)
+        {
+            return;
+        }
+
+        CoreUpdateExpander.IsExpanded = true;
+        ShowStatus(
+            InfoBarSeverity.Informational,
+            LocalizationService.Get("CoreUpdateChecking"),
+            null);
+        BusyChanged?.Invoke();
+
+        (PageCommandResult result, CoreUpdateCheckResult? check) = await _commands.CheckCoreUpdateAsync();
+        BusyChanged?.Invoke();
+        if (!result.Admitted)
+        {
+            return;
+        }
+
+        if (!result.Succeeded || check is null)
+        {
+            if (result.CanPresent)
+            {
+                ShowStatus(
+                    InfoBarSeverity.Error,
+                    LocalizationService.Get("CoreUpdateCheckFailed"),
+                    result.Error);
+            }
+
+            return;
+        }
+
+        if (result.CanPresent)
+        {
+            ApplyCoreUpdateResult(check);
+        }
+    }
+
+    private void ShowStatus(InfoBarSeverity severity, string title, string? message)
+    {
+        CoreUpdateCheckInfoBar.Severity = severity;
+        CoreUpdateCheckInfoBar.Title = title;
+        CoreUpdateCheckInfoBar.Message = message ?? string.Empty;
+        CoreUpdateCheckInfoBar.IsOpen = true;
+    }
+
     private async void InstallCoreButton_Click(object sender, RoutedEventArgs e)
     {
         string sha256 = CoreSha256Box.Text.Trim();
@@ -37,7 +130,14 @@ public sealed partial class CoreUpdateSettingsSection : UserControl
         BusyChanged?.Invoke();
         PageCommandResult result = await pending;
         BusyChanged?.Invoke();
-        if (result.CanPresent) { Status = result.Succeeded ? LocalizationService.Get("CoreUpdateDone") : result.Error; }
+        if (result.CanPresent)
+        {
+            Status = result.Succeeded ? LocalizationService.Get("CoreUpdateDone") : result.Error;
+            if (result.Succeeded)
+            {
+                CoreUpdateCheckInfoBar.IsOpen = false;
+            }
+        }
     }
 
     private void UseOfficialCoreUriButton_Click(object sender, RoutedEventArgs e)

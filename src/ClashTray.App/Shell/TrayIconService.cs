@@ -139,6 +139,25 @@ internal sealed class TrayIconService : IDisposable
         return NativeMethods.Shell_NotifyIconGetRect(ref identifier, out rect) == NativeMethods.S_OK;
     }
 
+    public void ShowInfo(string title, string message)
+    {
+        if (!_installed)
+        {
+            return;
+        }
+
+        _data.InfoTitle = Truncate(title, 63);
+        _data.Info = Truncate(message, 255);
+        _data.InfoFlags = NativeMethods.NIIF_INFO | NativeMethods.NIIF_RESPECT_QUIET_TIME;
+        uint flags = _data.Flags;
+        _data.Flags |= NativeMethods.NIF_INFO;
+        _ = NativeMethods.Shell_NotifyIcon(NativeMethods.NIM_MODIFY, ref _data);
+        _data.Flags = flags;
+        _data.InfoTitle = string.Empty;
+        _data.Info = string.Empty;
+        _data.InfoFlags = 0;
+    }
+
     public void ShowContextMenu(IReadOnlyList<(uint Id, string Text)> items)
     {
         nint menu = NativeMethods.CreatePopupMenu();
@@ -232,6 +251,9 @@ internal sealed class TrayIconService : IDisposable
             ? IntPtr.Zero
             : NativeMethods.CallWindowProc(_previousWindowProc, windowHandle, message, wParam, lParam);
     }
+
+    private static string Truncate(string value, int maximumLength) =>
+        value.Length <= maximumLength ? value : value[..maximumLength];
 
     private IntPtr LoadTrayIcon()
     {

@@ -211,12 +211,23 @@ Start the core to see proxy groups and nodes here.</value></data>
   <data name="RefreshProviderButton.Content" xml:space="preserve"><value>Refresh selected provider</value></data>
   <data name="CoreUpdateExpander.Header" xml:space="preserve"><value>Core update</value></data>
   <data name="CoreVersionBox.Header" xml:space="preserve"><value>Version</value></data>
-  <data name="CoreVersionBox.PlaceholderText" xml:space="preserve"><value>For example v1.19.31</value></data>
+  <data name="CoreVersionBox.PlaceholderText" xml:space="preserve"><value>For example v1.19.34</value></data>
   <data name="CoreDownloadUriBox.Header" xml:space="preserve"><value>Official GitHub download URL</value></data>
   <data name="CoreSha256Box.Header" xml:space="preserve"><value>ZIP SHA-256 (optional)</value></data>
   <data name="CoreSha256Box.PlaceholderText" xml:space="preserve"><value>64-digit hexadecimal checksum; leave empty to skip verification</value></data>
   <data name="InstallCoreButton.Content" xml:space="preserve"><value>Download and install core</value></data>
   <data name="UseOfficialCoreUriButton.Content" xml:space="preserve"><value>Use official download URL</value></data>
+  <data name="CheckCoreUpdateButton.Content" xml:space="preserve"><value>Check for updates</value></data>
+  <data name="CoreUpdateChecking" xml:space="preserve"><value>Checking for core updates…</value></data>
+  <data name="CoreUpdateCheckFailed" xml:space="preserve"><value>Update check failed</value></data>
+  <data name="CoreUpdateLatestFormat" xml:space="preserve"><value>Up to date ({0})</value></data>
+  <data name="CoreUpdateAvailableTitleFormat" xml:space="preserve"><value>New core version {0}</value></data>
+  <data name="CoreUpdateAvailableMessageFormat" xml:space="preserve"><value>Installed {0}; latest is {1}. Installation uses the verified official release flow.</value></data>
+  <data name="CoreUpdateNoCoreFormat" xml:space="preserve"><value>No core is installed; latest version is {0}.</value></data>
+  <data name="CoreUpdateBannerMessageFormat" xml:space="preserve"><value>Installed {0}; update to {1} is available.</value></data>
+  <data name="CoreUpdateUnknownVersion" xml:space="preserve"><value>Unknown</value></data>
+  <data name="CoreUpdateMissingChecksum" xml:space="preserve"><value>The official release did not provide SHA-256; verify it before installing.</value></data>
+  <data name="CoreUpdateBannerAction.Content" xml:space="preserve"><value>View update</value></data>
   <data name="NetworkSwitchNoDefault" xml:space="preserve"><value>No default configuration</value></data>
   <data name="NetworkSwitchSsidHeader" xml:space="preserve"><value>Wi-Fi name</value></data>
   <data name="NetworkSwitchSsidPlaceholder" xml:space="preserve"><value>Exact SSID</value></data>
