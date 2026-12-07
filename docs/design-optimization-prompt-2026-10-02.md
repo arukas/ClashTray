@@ -1,13 +1,11 @@
 # ClashTray 代码设计优化执行提示词
 
-使用方式：在 `D:\ClashTray` 项目执行会话中选择模型 `gpt-6.1-sol`、推理强度 `max`，将下面代码块作为用户消息发送。仓库中的模型要求已更新，提示词本身不切换实际模型。本文件是待执行提示词，不表示实现已开始。
+在 ClashTray 项目会话中发送以下提示词即可执行本指南。
 
 ```text
 请直接实施 ClashTray 的全部六项代码设计优化。
 
 项目：D:\ClashTray
-执行模型：gpt-6.1-sol
-Reasoning effort：max
 
 先读取：
 1. D:\ClashTray\AGENTS.md，以及受影响目录内适用的 AGENTS.md。

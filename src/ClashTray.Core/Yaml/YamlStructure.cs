@@ -9,16 +9,15 @@ internal static class YamlStructure
     private const int CancellationCheckCharacterMask = 0xFFF;
     private const int MaximumFlowCollectionDepth = 128;
     internal static YamlDocumentScope ValidateYamlDocumentScope(
-        string[] source,
-        CancellationToken cancellationToken,
-        bool allowListenerSequence = false)
+        IReadOnlyList<string> source,
+        CancellationToken cancellationToken)
     {
         bool hasExplicitStartMarker = false;
         bool hasDocumentContent = false;
         bool ended = false;
         int endMarkerLine = -1;
-        string lastRootKey = string.Empty;
-        for (int index = 0; index < source.Length; index++)
+        bool allowsSequence = false;
+        for (int index = 0; index < source.Count; index++)
         {
             if ((index & CancellationCheckLineMask) == 0)
             {
@@ -76,13 +75,13 @@ internal static class YamlStructure
 
             if (!TryGetRootKey(line, out string rootKey))
             {
-                if (allowListenerSequence && lastRootKey == "listeners" && IsSequenceEntry(line)) { continue; }
+                if (allowsSequence && IsSequenceEntry(line)) { continue; }
                 throw new InvalidDataException(
                     "The managed runtime configuration builder requires a single block-mapping YAML document.");
             }
 
             hasDocumentContent = true;
-            lastRootKey = rootKey;
+            allowsSequence = AllowsIndentationlessSequence(rootKey, line);
         }
 
         return new YamlDocumentScope(RootIndent: 0, endMarkerLine, hasExplicitStartMarker);
@@ -314,7 +313,7 @@ internal static class YamlStructure
         }
 
         int separator = FindYamlKeySeparator(trimmed);
-        if (separator <= 0)
+        if (separator <= 0 || (separator + 1 < trimmed.Length && !char.IsWhiteSpace(trimmed[separator + 1])))
         {
             return false;
         }
@@ -632,6 +631,10 @@ internal static class YamlStructure
         int comment = FindInlineCommentStart(line);
         return comment < 0 ? line : line[..comment].TrimEnd();
     }
+
+    internal static bool AllowsIndentationlessSequence(string key, string line) =>
+        key is "rules" or "proxies" or "proxy-groups" or "listeners" or "tunnels" or "authentication"
+        && GetRootValue(line).Length == 0;
 
     internal static bool IsSequenceEntry(string line) => line.StartsWith("- ", StringComparison.Ordinal) || line.Trim() == "-";
     internal static bool IsUnresolvedRootMapping(string line)

@@ -50,6 +50,12 @@ internal sealed class ConfigurationSwitchOperations(
 
     public async Task RollbackAsync(ConfigurationSwitchContext context, Exception failure, CancellationToken cancellationToken)
     {
+        if (context.PreviousState.CoreWasRunning && context.Journal.ContentBackupId is Guid backupId
+            && !await store.RestorePersistentBackupAsync(backupId, context.Candidate.Id, cancellationToken).ConfigureAwait(false))
+        {
+            throw new InvalidDataException("缺少订阅备份，无法使用旧配置重启核心。");
+        }
+
         await effects.Restore(context.PreviousState, cancellationToken).ConfigureAwait(false);
         if (context.PreviousState.CoreWasRunning)
         {

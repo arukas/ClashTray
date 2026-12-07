@@ -19,45 +19,12 @@ internal sealed class WindowsCoreOwnershipObservationSource : ICoreOwnershipObse
 }
 
 internal sealed record CoreHealthObservation(string? Version, ProxyMode? Mode, bool? TunEnabled);
-internal sealed record CoreLaunchRequest(string ExecutablePath, ServiceCorePayload Payload, string SafePaths);
-internal sealed record CoreLaunchResult(bool Succeeded, ServiceResponse? ServiceResponse = null);
-
-internal interface ICoreLifecycleExecutor
+internal abstract record ServiceStartDecision
 {
-    public Task<CoreLaunchResult> StartAsync(CoreLaunchRequest request, CancellationToken cancellationToken);
-    public Task<ServiceResponse?> StopAsync(CancellationToken cancellationToken);
-}
-
-internal sealed class LocalCoreLifecycleExecutor(MihomoProcessManager process) : ICoreLifecycleExecutor
-{
-    public async Task<CoreLaunchResult> StartAsync(CoreLaunchRequest request, CancellationToken cancellationToken)
-    {
-        ServiceCorePayload payload = request.Payload;
-        if (!await process.ValidateAsync(request.ExecutablePath, payload.ConfigurationPath, payload.WorkingDirectory,
-            safePaths: request.SafePaths, cancellationToken: cancellationToken).ConfigureAwait(false))
-        { return new CoreLaunchResult(false); }
-        await process.StartAsync(request.ExecutablePath, payload.ConfigurationPath, payload.WorkingDirectory,
-            safePaths: request.SafePaths, cancellationToken: cancellationToken).ConfigureAwait(false);
-        return new CoreLaunchResult(true);
-    }
-    public async Task<ServiceResponse?> StopAsync(CancellationToken cancellationToken)
-    {
-        await process.StopAsync(cancellationToken).ConfigureAwait(false);
-        return null;
-    }
-}
-
-internal sealed class ServiceCoreLifecycleExecutor(LocalDeviceCoordinator device) : ICoreLifecycleExecutor
-{
-    // Only the allow-listed service payload crosses IPC. Executable paths and
-    // desktop ownership observations never become service security facts.
-    public async Task<CoreLaunchResult> StartAsync(CoreLaunchRequest request, CancellationToken cancellationToken)
-    {
-        ServiceResponse response = await device.StartCoreAsync(request.Payload, cancellationToken).ConfigureAwait(false);
-        return new CoreLaunchResult(response.Succeeded, response);
-    }
-    public async Task<ServiceResponse?> StopAsync(CancellationToken cancellationToken) =>
-        await device.StopCoreAsync(cancellationToken).ConfigureAwait(false);
+    private ServiceStartDecision() { }
+    internal sealed record UseLocal : ServiceStartDecision;
+    internal sealed record AwaitConfirmation(string Message) : ServiceStartDecision;
+    internal sealed record Reply(ServiceResponse Response) : ServiceStartDecision;
 }
 
 // Owns local process resources, hosting identity, binding and health evidence.
@@ -71,18 +38,61 @@ internal sealed class CoreLifecycleCoordinator : IAsyncDisposable
     private long _epoch;
     private sealed record HealthStamp(long Epoch, long ProcessGeneration, long ControllerGeneration, CoreRuntimeBinding? Binding);
 
+    private abstract record ServiceOwnership
+    {
+        public sealed record AwaitingBinding(int PreferredPort) : ServiceOwnership;
+        public sealed record Attached : ServiceOwnership;
+    }
+    private static readonly ServiceOwnership AttachedService = new ServiceOwnership.Attached();
+    private volatile ServiceOwnership? _serviceOwnership;
+    private readonly LocalDeviceCoordinator _device;
+    private readonly ServiceCoreReconciler _serviceReconciler;
+
     public CoreLifecycleCoordinator(LocalDeviceCoordinator device, ICoreOwnershipObservationSource observations)
     {
+        _device = device;
         _observations = observations;
-        LocalExecutor = new LocalCoreLifecycleExecutor(Process);
-        ServiceExecutor = new ServiceCoreLifecycleExecutor(device);
-        LocalStartup = new LocalCoreStartupTransaction(Process, LocalExecutor, () => _observations);
+        _serviceReconciler = new ServiceCoreReconciler(device);
+        LocalStartup = new LocalCoreStartupTransaction(Process, () => _observations);
     }
+
     public MihomoProcessManager Process { get; } = new();
-    public ICoreLifecycleExecutor LocalExecutor { get; }
-    public ICoreLifecycleExecutor ServiceExecutor { get; }
     public LocalCoreStartupTransaction LocalStartup { get; }
-    public bool UsingServiceCore { get; set; }
+    public bool UsingServiceCore => _serviceOwnership is not null;
+    public bool AwaitingServiceStart => _serviceOwnership is ServiceOwnership.AwaitingBinding;
+    public void AttachService() => _serviceOwnership = AttachedService;
+    public void DetachService() => _serviceOwnership = null;
+
+    public Task<ServiceCoreReconciliation> ObserveServiceAsync(bool hasController, CoreRuntimeBinding? binding, CancellationToken lifetime) =>
+        _serviceReconciler.ObserveAsync(hasController, binding, lifetime,
+            (_serviceOwnership as ServiceOwnership.AwaitingBinding)?.PreferredPort);
+
+    public async Task<ServiceStartDecision> TryStartServiceAsync(
+        ServiceCorePayload payload, CancellationToken startup, CancellationToken lifetime)
+    {
+        try
+        {
+            ServiceResponse response = await _device.StartCoreAsync(payload, startup).ConfigureAwait(false);
+            if (response.Succeeded)
+            {
+                _serviceOwnership = new ServiceOwnership.AwaitingBinding(payload.ControllerPort);
+            }
+            return new ServiceStartDecision.Reply(response);
+        }
+        catch (ServiceUnavailableException exception) when (exception.DispatchState == ServiceDispatchState.NotDispatched)
+        {
+            DetachService();
+            return new ServiceStartDecision.UseLocal();
+        }
+        catch (IOException exception) when (exception is not ServiceProtocolVersionMismatchException)
+        {
+            // Once dispatched, retain stop ownership even if the status query is cancelled.
+            _serviceOwnership = new ServiceOwnership.AwaitingBinding(payload.ControllerPort);
+            return await _serviceReconciler.ObserveDispatchedStartAsync(exception, payload.ControllerPort, lifetime)
+                .ConfigureAwait(false);
+        }
+    }
+
     public long Epoch => Volatile.Read(ref _epoch);
     public CoreRuntimeBinding? Binding => Volatile.Read(ref _binding);
     public long BeginTransition() => Interlocked.Increment(ref _epoch);

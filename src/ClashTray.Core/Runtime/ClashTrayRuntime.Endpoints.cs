@@ -313,7 +313,7 @@ public sealed partial class ClashTrayRuntime
             {
                 if (installed && !rolledBack)
                 {
-                    if (Snapshot.Core.State == CoreState.Running || _api is not null || _usingServiceCore)
+                    if (Snapshot.Core.State == CoreState.Running || _api is not null || _coreLifecycle.UsingServiceCore)
                     {
                         await StopCoreCoreAsync(operationLease, CancellationToken.None);
                     }

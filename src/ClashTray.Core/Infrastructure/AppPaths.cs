@@ -32,6 +32,8 @@ public sealed class AppPaths
 
     public string RuntimeRoot => Path.Combine(ProgramRoot, "runtime");
 
+    public string MihomoWorkingDirectory => Path.Combine(RuntimeRoot, "mihomo");
+
     public string ServiceLogsRoot => Path.Combine(ProgramRoot, "logs");
 
     public string LogsRoot => Path.Combine(LocalRoot, "logs");

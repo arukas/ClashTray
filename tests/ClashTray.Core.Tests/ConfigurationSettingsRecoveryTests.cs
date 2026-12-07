@@ -7,6 +7,39 @@ namespace ClashTray.Core.Tests;
 public sealed class ConfigurationSettingsRecoveryTests
 {
     [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task ActingOnPreviouslyActiveProfilePreservesTheCurrentSelection(bool delete)
+    {
+        string root = TestFixtureDirectory.Create();
+        await TestFixtureDirectory.RunAsync(root, async () =>
+        {
+            AppPaths paths = new(Path.Combine(root, "local"), Path.Combine(root, "program"));
+            NetworkDisableRecoveryTests.RecoveryStore store = new();
+            await using ClashTrayRuntime runtime = Create(paths, store);
+            string source = Path.Combine(root, "source.yaml");
+            await File.WriteAllTextAsync(source, "mode: direct\n");
+            await runtime.ImportLocalConfigurationAsync(source);
+            ConfigurationProfile stale = runtime.Snapshot.Configurations.Single(profile => profile.IsActive);
+            await File.WriteAllTextAsync(source, "mode: rule\n");
+            ConfigurationProfile current = await runtime.ImportLocalConfigurationAsync(source);
+
+            if (delete)
+            {
+                await runtime.DeleteConfigurationAsync(stale);
+            }
+            else
+            {
+                await runtime.ReloadConfigurationAsync(stale);
+            }
+
+            Assert.AreEqual(current.Id, store.Settings.ActiveConfigurationId);
+            Assert.AreEqual(current.Id, runtime.Snapshot.Configurations.Single(profile => profile.IsActive).Id);
+            Assert.AreEqual(!delete, File.Exists(stale.Path));
+        });
+    }
+
+    [TestMethod]
     public async Task AppRestartCoordinatesBothJournalsWithoutRestoringOldNetworkPreferences()
     {
         string root = TestFixtureDirectory.Create();

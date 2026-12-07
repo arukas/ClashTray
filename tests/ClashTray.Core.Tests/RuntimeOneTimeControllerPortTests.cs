@@ -61,6 +61,11 @@ public sealed class RuntimeOneTimeControllerPortTests
 
         Assert.AreEqual(CoreStartOutcome.Failed, result.Outcome);
         Assert.AreEqual(ServiceDispatchState.DispatchedAwaitingResult, result.DispatchState);
+        context.Service.StartBehavior = (_, _) => throw new InvalidOperationException("An unresolved start was dispatched again.");
+        await context.Runtime.StartCoreAsync();
+        CoreStartOperationResult retry = await context.Runtime.StartCoreUsingAvailableControllerPortOnceAsync();
+        Assert.AreEqual(ServiceDispatchState.DispatchedAwaitingResult, retry.DispatchState);
+        Assert.IsFalse(retry.Succeeded);
         Assert.AreEqual(1, context.Service.Commands.Count(command => command == ServiceCommand.StartCore));
         Assert.IsFalse(context.Runtime.IsCoreHealthConfirmedForTesting);
         Assert.AreEqual(0, context.Proxy.EnableCount);
@@ -70,6 +75,7 @@ public sealed class RuntimeOneTimeControllerPortTests
     [DataRow("missing-metadata", ServiceErrorCode.RuntimeBindingMetadataMissing)]
     [DataRow("missing-binding", ServiceErrorCode.RuntimeBindingMetadataMissing)]
     [DataRow("partial-listeners", ServiceErrorCode.RuntimeBindingInvalid)]
+    [DataRow("wrong-preferred-port", ServiceErrorCode.RuntimeBindingInvalid)]
     public async Task ServiceSuccessWithoutAValidBindingReturnsAStableAdmissionFailure(string kind, ServiceErrorCode expectedCode)
     {
         await using OneTimeStartContext context = await OneTimeStartContext.CreateAsync(includeCore: true);
@@ -81,6 +87,7 @@ public sealed class RuntimeOneTimeControllerPortTests
             {
                 "missing-metadata" => response.RuntimeBinding! with { ListenerBindings = null },
                 "missing-binding" => null,
+                "wrong-preferred-port" => response.RuntimeBinding! with { PreferredControllerPort = payload.ControllerPort == 65535 ? 65534 : payload.ControllerPort + 1 },
                 "partial-listeners" => response.RuntimeBinding! with { ListenerBindings = [response.RuntimeBinding!.ListenerBindings![0]] },
                 _ => throw new ArgumentOutOfRangeException(nameof(kind))
             };

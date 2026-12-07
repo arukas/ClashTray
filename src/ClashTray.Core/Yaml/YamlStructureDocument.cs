@@ -2,8 +2,8 @@ namespace ClashTray.Core;
 
 internal sealed record YamlRootNode(string Key, string Value, YamlNodeRange Section);
 
-// Shared structural evidence. Section spans include comments and, specifically
-// for listeners, indentationless sequences. Replacement spans use the stricter
+// Shared structural evidence. Section spans include comments and supported
+// indentationless sequences. Replacement spans use the stricter
 // managed-node policy so neighboring comments and unknown source text survive.
 internal sealed record YamlStructureDocument(
     IReadOnlyList<string> Lines,
@@ -21,7 +21,7 @@ internal sealed record YamlStructureDocument(
     public YamlNodeRange ReplacementSpan(YamlRootNode node, CancellationToken cancellationToken) =>
         YamlStructure.FindYamlNodeRange(Lines, node.Section.FirstLine, node.Key, cancellationToken);
 
-    public static YamlStructureDocument Read(IReadOnlyList<string> lines, CancellationToken cancellationToken, bool allowListenerSequence = false)
+    public static YamlStructureDocument Read(IReadOnlyList<string> lines, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(lines);
         cancellationToken.ThrowIfCancellationRequested();
@@ -29,7 +29,7 @@ internal sealed record YamlStructureDocument(
         { throw new InvalidDataException("YAML exceeds its structural line limits."); }
         YamlDocumentScope scope = default;
         string? error = null;
-        try { scope = YamlStructure.ValidateYamlDocumentScope(lines.ToArray(), cancellationToken, allowListenerSequence); }
+        try { scope = YamlStructure.ValidateYamlDocumentScope(lines, cancellationToken); }
         catch (InvalidDataException exception) { error = exception.Message; }
         List<YamlRootNode> roots = [];
         List<int> unresolved = [];
@@ -42,7 +42,8 @@ internal sealed record YamlStructureDocument(
                 continue;
             }
             int end = index + 1;
-            while (end < lines.Count && (!YamlStructure.IsUnresolvedRootMapping(lines[end]) || key == "listeners" && YamlStructure.IsSequenceEntry(lines[end])))
+            bool allowsSequence = YamlStructure.AllowsIndentationlessSequence(key, lines[index]);
+            while (end < lines.Count && (!YamlStructure.IsUnresolvedRootMapping(lines[end]) || allowsSequence && YamlStructure.IsSequenceEntry(lines[end])))
             {
                 if ((end & 0x3F) == 0) { cancellationToken.ThrowIfCancellationRequested(); }
                 end++;

@@ -11,8 +11,10 @@ public sealed class RuntimeSubscriptionSwitchTests
     private static readonly string[] SelectionThenClose = ["select", "close"];
 
     [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
     [SuppressMessage("Reliability", "CA2000:Dispose objects before losing scope", Justification = "Runtime owns and disposes the injected file-lease source; it deterministically verifies cleanup ordering.")]
-    public async Task SubscriptionSuccessIsPublishedOnlyAfterSwitchCompletes()
+    public async Task SubscriptionSuccessIsPublishedOnlyAfterSwitchCompletes(bool reimport)
     {
         string root = TestFixtureDirectory.Create();
         Console.WriteLine($"Fixture lifetime root: {root}");
@@ -25,6 +27,7 @@ public sealed class RuntimeSubscriptionSwitchTests
         TestSettingsStore settings = new TestSettingsStore(new AppSettings(ActiveConfigurationId: imported.Id));
         Directory.CreateDirectory(root);
         await File.AppendAllTextAsync(imported.Path, "# force a content change\n");
+        byte[] previousContent = await File.ReadAllBytesAsync(imported.Path);
         DisposalFileLeaseSource fileLease = new(Path.Combine(root, "candidate-lifetime.tmp"));
         await using ClashTrayRuntime runtime = RuntimeTestBuilder.Create(
             paths, null, null, settings, null, new FailOnSecondValidation(), networkContextSource: fileLease);
@@ -47,8 +50,11 @@ public sealed class RuntimeSubscriptionSwitchTests
             await runtime.InitializeAsync();
             Assert.AreEqual(imported.Id, runtime.Settings.ActiveConfigurationId);
             Assert.IsTrue(runtime.Snapshot.Configurations.Single(configuration => configuration.Id == imported.Id).IsActive);
-            await Assert.ThrowsExactlyAsync<InvalidDataException>(
-                () => runtime.RefreshSubscriptionAsync(imported with { IsActive = true }));
+            await Assert.ThrowsExactlyAsync<InvalidDataException>(() => reimport
+                ? runtime.ImportSubscriptionAsync(subscriptionUri, "replacement")
+                : runtime.RefreshSubscriptionAsync(imported with { IsActive = true }));
+            CollectionAssert.AreEqual(previousContent, await File.ReadAllBytesAsync(imported.Path));
+            Assert.AreEqual(imported.Name, (await setupStore.ListAsync()).Single().Name);
 
             lock (gate)
             {
@@ -76,6 +82,42 @@ public sealed class RuntimeSubscriptionSwitchTests
             Interlocked.Increment(ref _count) >= 2
                 ? Task.FromException(new InvalidDataException("candidate rejected during switch"))
                 : Task.CompletedTask;
+    }
+
+    [TestMethod]
+    public async Task RollbackOfRunningSubscriptionReadsTheOriginalFileWhenRestarting()
+    {
+        string root = TestFixtureDirectory.Create();
+        await TestFixtureDirectory.RunAsync(root, async () =>
+        {
+            AppPaths paths = new(Path.Combine(root, "local"), Path.Combine(root, "program"));
+            ConfigurationStore store = new(paths);
+            string source = Path.Combine(root, "rules.yml");
+            const string previousYaml = "rules: ['MATCH,DIRECT']\n";
+            await File.WriteAllTextAsync(source, previousYaml);
+            ConfigurationProfile profile = await store.ImportLocalAsync(source);
+            Guid backupId = Guid.NewGuid();
+            await store.SavePersistentBackupAsync(backupId, profile, await store.CaptureBackupAsync(profile));
+            await File.WriteAllTextAsync(profile.Path, "rules: []\n");
+
+            ConfigurationSwitchRequest request = ConfigurationSwitchRequest.Create(ConfigurationSwitchSource.SubscriptionRefresh, profile.Id);
+            ConfigurationSwitchRuntimeState previous = new(profile.Id, true, false, SystemProxyState.Off, false, TunState.Off, 0);
+            ConfigurationSwitchJournal journal = ConfigurationSwitchJournal.Create(request.OperationId, request.Source,
+                profile.Id, profile.Id, true, false, SystemProxyState.Off, false, TunState.Off, 0).WithContentBackup(backupId);
+            ConfigurationSwitchContext context = new(request, profile, previous, journal, (_, _) => Task.CompletedTask);
+            string? restartedWith = null;
+            ConfigurationSwitchEffects effects = new(
+                (_, _) => Task.CompletedTask, (_, _) => Task.CompletedTask,
+                async (_, token) => { restartedWith = await File.ReadAllTextAsync(profile.Path, token); },
+                (_, _) => Task.CompletedTask, (_, _) => Task.CompletedTask, (_, _) => Task.CompletedTask,
+                () => true, () => { });
+            using OperationGate gate = new();
+            using OperationGate.Lease lease = await gate.AcquireAsync();
+            ConfigurationSwitchOperations operations = new(lease, store, () => new AppSettings(), _ => Task.FromResult(previous), effects);
+
+            await operations.RollbackAsync(context, new InvalidOperationException("apply failed"), CancellationToken.None);
+            Assert.AreEqual(previousYaml, restartedWith);
+        });
     }
 
     private sealed class DisposalFileLeaseSource(string path) : INetworkContextSource

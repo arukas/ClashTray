@@ -47,7 +47,7 @@ dotnet_diagnostic.CA1308.severity = none
 [src/ClashTray.Core/Configurations/RuntimeConfigBuilder.cs]
 dotnet_diagnostic.CA1308.severity = none
 
-[src/ClashTray.Core/Configurations/ConfigurationStore.cs]
+[src/ClashTray.Core/Configurations/ConfigurationStore*.cs]
 dotnet_diagnostic.CA1308.severity = none
 
 # Service logging volume is a handful of entries per lifecycle/TUN operation; the

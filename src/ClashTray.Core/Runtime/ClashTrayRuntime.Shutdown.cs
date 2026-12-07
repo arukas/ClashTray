@@ -22,50 +22,16 @@ public sealed partial class ClashTrayRuntime
     [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Shutdown must be bounded and must retain resources while an incomplete cleanup action can still use them.")]
     private async Task<RuntimeShutdownResult> DisposeCoreAsync()
     {
-        RuntimeSnapshot initialSnapshot = Snapshot;
-        bool usingServiceCore = _usingServiceCore;
-        bool managerOwnsLocalProcess = !usingServiceCore
-            && _processManager.State is (CoreState.Starting or CoreState.Running or CoreState.Stopping or CoreState.Restarting);
-        LocalCoreProcessIdentity? localCoreIdentity = null;
-        Exception? localCoreIdentityFailure = null;
-        try
-        {
-            localCoreIdentity = _localCoreProcessIdentityProvider is null
-                ? _processManager.CaptureRunningProcessIdentity()
-                : _localCoreProcessIdentityProvider() ?? _processManager.CaptureRunningProcessIdentity();
-        }
-        catch (Exception exception)
-        {
-            localCoreIdentityFailure = exception;
-        }
-
-        bool hasLocalCoreRecovery = !usingServiceCore
-            && (managerOwnsLocalProcess || localCoreIdentity is not null || localCoreIdentityFailure is not null);
-        bool hasTunCleanup = usingServiceCore
-            && initialSnapshot.Tun is not (TunState.Off or TunState.Unavailable);
-        bool hasProxyCleanup = initialSnapshot.SystemProxy is SystemProxyState.On or SystemProxyState.RestoreRequired;
-        bool hasCoreCleanup = usingServiceCore
-            || hasLocalCoreRecovery
-            || initialSnapshot.Core.State is CoreState.Running
-                or CoreState.Starting
-                or CoreState.Stopping
-                or CoreState.Restarting
-            || _api is not null;
-        RuntimeShutdownResultBuilder resultBuilder = new(
-            _paths,
-            usingServiceCore,
-            hasTunCleanup,
-            hasProxyCleanup,
-            hasCoreCleanup,
-            hasLocalCoreRecovery);
-        if (localCoreIdentityFailure is not null)
+        RuntimeShutdownPlan plan = new(Snapshot, _coreLifecycle, _api is not null, _localCoreProcessIdentityProvider);
+        RuntimeShutdownResultBuilder resultBuilder = new(_paths, plan);
+        if (plan.IdentityFailure is { } localCoreIdentityFailure)
         {
             resultBuilder.SetLocalCoreRecovery(new ShutdownCleanupStepResult(
                 "本地核心退出恢复记录",
                 ShutdownCleanupStatus.Failed,
                 ErrorSanitizer.Sanitize(localCoreIdentityFailure)));
         }
-        else if (hasLocalCoreRecovery && localCoreIdentity is null)
+        else if (plan.NeedsLocalRecovery && plan.LocalIdentity is null)
         {
             resultBuilder.SetLocalCoreRecovery(new ShutdownCleanupStepResult(
                 "本地核心退出恢复记录",
@@ -101,7 +67,7 @@ public sealed partial class ClashTrayRuntime
 
         try
         {
-            if (hasLocalCoreRecovery && localCoreIdentity is not null)
+            if (plan.NeedsLocalRecovery && plan.LocalIdentity is { } localCoreIdentity)
             {
                 bool journalWriteContinues = await RunStepAsync(
                     "写入本地核心退出恢复记录",
@@ -199,7 +165,7 @@ public sealed partial class ClashTrayRuntime
                 return resultBuilder.Build();
             }
 
-            if (hasTunCleanup)
+            if (plan.NeedsTunCleanup)
             {
                 bool stepContinues = await RunStepAsync(
                     "关闭 TUN",
@@ -236,9 +202,8 @@ public sealed partial class ClashTrayRuntime
                 }
             }
 
-            bool coreStopWillHandleProxy = hasCoreCleanup
-                && (!usingServiceCore || !hasTunCleanup || Snapshot.Tun == TunState.Off);
-            if (hasProxyCleanup && !coreStopWillHandleProxy)
+            bool coreStopWillHandleProxy = plan.NeedsCoreStop && !plan.MustKeepCoreRunning(Snapshot.Tun);
+            if (plan.NeedsProxyRestore && !coreStopWillHandleProxy)
             {
                 bool stepContinues = await RunStepAsync(
                     "恢复系统代理",
@@ -275,7 +240,7 @@ public sealed partial class ClashTrayRuntime
                 }
             }
 
-            if (usingServiceCore && hasTunCleanup && Snapshot.Tun != TunState.Off)
+            if (plan.MustKeepCoreRunning(Snapshot.Tun))
             {
                 resultBuilder.SetCore(new ShutdownCleanupStepResult(
                     "停止核心",
@@ -283,7 +248,7 @@ public sealed partial class ClashTrayRuntime
                     "TUN 已关闭状态未确认，因此没有请求服务停止核心。"));
                 return resultBuilder.Build();
             }
-            if (hasCoreCleanup)
+            if (plan.NeedsCoreStop)
             {
                 bool stepContinues = await RunStepAsync(
                     "停止核心",
@@ -309,7 +274,7 @@ public sealed partial class ClashTrayRuntime
                             resultBuilder.SetCore(result);
                         }
                     }).ConfigureAwait(false);
-                if (hasProxyCleanup && coreStopWillHandleProxy)
+                if (plan.NeedsProxyRestore && coreStopWillHandleProxy)
                 {
                     resultBuilder.SetSystemProxy(!stepContinues
                         ? new ShutdownCleanupStepResult(
@@ -331,7 +296,7 @@ public sealed partial class ClashTrayRuntime
                 }
             }
 
-            if (hasLocalCoreRecovery
+            if (plan.NeedsLocalRecovery
                 && resultBuilder.Core.Status == ShutdownCleanupStatus.Completed)
             {
                 bool journalClearContinues = await RunStepAsync(

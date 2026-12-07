@@ -341,7 +341,7 @@ public sealed partial class ClashTrayRuntime
         OperationGate.Lease operationLease,
         CancellationToken cancellationToken)
     {
-        if (!_usingServiceCore)
+        if (!_coreLifecycle.UsingServiceCore)
         {
             _confirmedTunState = TunState.Unavailable;
             if (Snapshot.Tun != TunState.Unavailable)
@@ -546,7 +546,7 @@ public sealed partial class ClashTrayRuntime
     private bool IsCoreRunningForSettings() =>
         Snapshot.Core.State == CoreState.Running
         || _api is not null
-        || _usingServiceCore;
+        || _coreLifecycle.UsingServiceCore;
 
     private static bool RequiresCoreRestart(AppSettings previous, AppSettings next) =>
         previous.HttpPort != next.HttpPort

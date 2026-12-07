@@ -70,26 +70,18 @@ internal sealed class RuntimeShutdownResultBuilder
 {
     private readonly List<ShutdownCleanupStepResult> _additionalSteps = [];
     private readonly AppPaths _paths;
-    private readonly bool _serviceOwnsCore;
-    private readonly bool _hasLocalCoreRecovery;
+    private readonly RuntimeShutdownPlan _plan;
 
-    public RuntimeShutdownResultBuilder(
-        AppPaths paths,
-        bool serviceOwnsCore,
-        bool hasTunCleanup,
-        bool hasProxyCleanup,
-        bool hasCoreCleanup,
-        bool hasLocalCoreRecovery)
+    public RuntimeShutdownResultBuilder(AppPaths paths, RuntimeShutdownPlan plan)
     {
         _paths = paths;
-        _serviceOwnsCore = serviceOwnsCore;
-        _hasLocalCoreRecovery = hasLocalCoreRecovery;
+        _plan = plan;
         OperationGate = Pending("运行时操作安全点");
-        Tun = PendingOrNotRequired("关闭 TUN", hasTunCleanup);
-        SystemProxy = PendingOrNotRequired("恢复系统代理", hasProxyCleanup);
-        Core = PendingOrNotRequired("停止核心", hasCoreCleanup);
+        Tun = PendingOrNotRequired("关闭 TUN", plan.NeedsTunCleanup);
+        SystemProxy = PendingOrNotRequired("恢复系统代理", plan.NeedsProxyRestore);
+        Core = PendingOrNotRequired("停止核心", plan.NeedsCoreStop);
         RuntimeResources = Pending("释放运行时资源");
-        LocalCoreRecovery = PendingOrNotRequired("本地核心退出恢复记录", hasLocalCoreRecovery);
+        LocalCoreRecovery = PendingOrNotRequired("本地核心退出恢复记录", plan.NeedsLocalRecovery);
     }
 
     public ShutdownCleanupStepResult OperationGate { get; private set; }
@@ -141,7 +133,7 @@ internal sealed class RuntimeShutdownResultBuilder
                     : "No durable ownership record was found for this state."));
         }
 
-        if (tunUnresolved && _serviceOwnsCore)
+        if (tunUnresolved && _plan.ServiceOwnsCore)
         {
             responsibilities.Add(new ShutdownRecoveryResponsibility(
                 "Existing Mihomo service",
@@ -150,10 +142,10 @@ internal sealed class RuntimeShutdownResultBuilder
                 "A lost response does not confirm TUN Off. If the service is unavailable, no automatic restoration is claimed."));
         }
 
-        if (coreUnresolved && !_serviceOwnsCore)
+        if (coreUnresolved && !_plan.ServiceOwnsCore)
         {
             bool durableRecordConfirmed =
-                _hasLocalCoreRecovery
+                _plan.NeedsLocalRecovery
                 && LocalCoreRecovery.Status == ShutdownCleanupStatus.Completed
                 && File.Exists(_paths.LocalCoreShutdownFile);
             responsibilities.Add(durableRecordConfirmed
@@ -168,7 +160,7 @@ internal sealed class RuntimeShutdownResultBuilder
                     "OperationGate, cancellation, and transport resources remain alive until an in-flight cleanup task settles.",
                     "No durable local-core recovery record was confirmed; the process may outlive this app process."));
         }
-        else if (tunUnresolved && !_serviceOwnsCore)
+        else if (tunUnresolved && !_plan.ServiceOwnsCore)
         {
             responsibilities.Add(new ShutdownRecoveryResponsibility(
                 "Local desktop runtime",
@@ -176,7 +168,7 @@ internal sealed class RuntimeShutdownResultBuilder
                 "OperationGate and service transport resources remain alive until an in-flight cleanup task settles.",
                 "TUN is service-owned; if the service is unavailable, no automatic restoration is claimed."));
         }
-        else if (coreUnresolved && _serviceOwnsCore)
+        else if (coreUnresolved && _plan.ServiceOwnsCore)
         {
             responsibilities.Add(new ShutdownRecoveryResponsibility(
                 "Existing Mihomo service",

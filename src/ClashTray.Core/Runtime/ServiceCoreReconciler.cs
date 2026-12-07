@@ -3,7 +3,19 @@ using ClashTray.Contracts;
 
 namespace ClashTray.Core;
 
-internal sealed record ServiceBindingAdmission(CoreRuntimeBinding? Binding, ServiceCommandException? Error);
+internal abstract record ServiceBindingAdmission
+{
+    private ServiceBindingAdmission() { }
+    public abstract CoreRuntimeBinding RequireBinding();
+    public sealed record Accepted(CoreRuntimeBinding Binding) : ServiceBindingAdmission
+    {
+        public override CoreRuntimeBinding RequireBinding() => Binding;
+    }
+    public sealed record Rejected(ServiceCommandException Error) : ServiceBindingAdmission
+    {
+        public override CoreRuntimeBinding RequireBinding() => throw Error;
+    }
+}
 
 internal enum ServiceCoreReconciliationStatus
 {
@@ -21,23 +33,28 @@ internal sealed record ServiceCoreReconciliation(
     Exception? ServiceFailure = null,
     string? Message = null)
 {
-    public ServiceCommandException? BindingError => Admission?.Error;
+    public ServiceCommandException? BindingError => (Admission as ServiceBindingAdmission.Rejected)?.Error;
 
-    public CoreRuntimeBinding? Binding => Admission?.Binding;
+    public CoreRuntimeBinding? Binding => (Admission as ServiceBindingAdmission.Accepted)?.Binding;
 }
-
-internal sealed record ServiceStartReconciliation(ServiceResponse? Status, ServiceCommandException? BindingError, string? PendingMessage);
 
 // Observes a previously dispatched request only. It never starts a local core,
 // changes a controller session or treats a missing reply as a failed dispatch.
 internal sealed class ServiceCoreReconciler(LocalDeviceCoordinator device)
 {
-    public static ServiceBindingAdmission Admit(ServiceResponse response)
+    public static ServiceBindingAdmission Admit(ServiceResponse response, int? preferredControllerPort = null)
     {
         RuntimeBindingValidationResult validation = RuntimeBindingValidator.Validate(response.RuntimeBinding);
-        return response.RuntimeBinding is not null && validation.IsValid
-            ? new(response.RuntimeBinding, null)
-            : new(null, RuntimeBindingValidator.CreateAdmissionException(validation));
+        if (response.RuntimeBinding is not { } binding || !validation.IsValid)
+        {
+            return new ServiceBindingAdmission.Rejected(RuntimeBindingValidator.CreateAdmissionException(validation));
+        }
+        if (preferredControllerPort is int port && binding.PreferredControllerPort != port)
+        {
+            return new ServiceBindingAdmission.Rejected(new ServiceCommandException(ServiceErrorCode.RuntimeBindingInvalid,
+                "ClashTray 服务返回的首选控制器端口与本次启动设置不一致。"));
+        }
+        return new ServiceBindingAdmission.Accepted(binding);
     }
 
     /// <summary>
@@ -49,7 +66,8 @@ internal sealed class ServiceCoreReconciler(LocalDeviceCoordinator device)
     public async Task<ServiceCoreReconciliation> ObserveAsync(
         bool hasController,
         CoreRuntimeBinding? currentBinding,
-        CancellationToken lifetime)
+        CancellationToken lifetime,
+        int? preferredControllerPort = null)
     {
         ServiceResponse? status;
         try
@@ -82,19 +100,19 @@ internal sealed class ServiceCoreReconciler(LocalDeviceCoordinator device)
             return new(ServiceCoreReconciliationStatus.CoreNotRunning, status);
         }
 
-        ServiceBindingAdmission admission = Admit(status);
-        if (admission.Error is { } error)
+        ServiceBindingAdmission admission = Admit(status, preferredControllerPort);
+        if (admission is ServiceBindingAdmission.Rejected rejected)
         {
             return new(
                 ServiceCoreReconciliationStatus.InvalidBinding,
                 status,
                 admission,
-                Message: error.Message);
+                Message: rejected.Error.Message);
         }
 
         if (!hasController
             || currentBinding is null
-            || !BindingMatches(currentBinding, admission.Binding!))
+            || !BindingMatches(currentBinding, admission.RequireBinding()))
         {
             return new(ServiceCoreReconciliationStatus.ReattachRequired, status, admission);
         }
@@ -117,40 +135,28 @@ internal sealed class ServiceCoreReconciler(LocalDeviceCoordinator device)
         && current.SocksReady == observed.SocksReady
         && current.MixedReady == observed.MixedReady;
 
-    [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "A bounded observation refines an already dispatched start; unavailable evidence must retain unknown ownership rather than permit local fallback.")]
-    public async Task<ServiceStartReconciliation> ObserveDispatchedStartAsync(Exception startFailure, CancellationToken lifetime)
+    public async Task<ServiceStartDecision> ObserveDispatchedStartAsync(Exception startFailure, int preferredControllerPort, CancellationToken lifetime)
     {
-        ServiceCoreReconciliation reconciliation;
-        try
-        {
-            reconciliation = await ObserveAsync(
-                    hasController: false,
-                    currentBinding: null,
-                    lifetime)
-                .ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) when (lifetime.IsCancellationRequested)
-        {
-            throw;
-        }
+        ServiceCoreReconciliation reconciliation = await ObserveAsync(
+            hasController: false, currentBinding: null, lifetime, preferredControllerPort).ConfigureAwait(false);
 
         if (reconciliation.Response is { Core: CoreState.Running } status)
         {
             if (reconciliation.BindingError is { } error)
             {
-                return new(status with
+                return new ServiceStartDecision.Reply(status with
                 {
                     Succeeded = false, Error = error.Message, ErrorCode = error.ErrorCode,
                     DispatchState = ServiceDispatchState.DispatchedAwaitingResult
-                }, error, null);
+                });
             }
-            return new(status with { Succeeded = true, Error = null }, null, null);
+            return new ServiceStartDecision.Reply(status with { Succeeded = true, Error = null });
         }
 
         string detail = reconciliation.Response is { } response
             ? $"服务当前报告 {response.Core}"
             : $"状态查询失败：{ErrorSanitizer.Sanitize(reconciliation.ServiceFailure ?? startFailure)}";
-        return new(null, null,
+        return new ServiceStartDecision.AwaitConfirmation(
             $"ClashTray 服务启动请求已发送，但结果尚未确认（{detail}）。程序将继续后台核对，并在退出时保守停止服务核心。");
     }
 }

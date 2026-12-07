@@ -3,25 +3,16 @@ using ClashTray.Contracts;
 
 namespace ClashTray.Core;
 
-internal sealed record LocalCoreStartupRequest(
-    AppPaths Paths, AppSettings Settings, string ExecutablePath, string SourceConfigurationPath,
-    string RuntimeConfigurationPath, int ControllerPort, MihomoEffectiveListenerPlan ListenerPlan,
-    IReadOnlyList<LocalPortBinding> FixedListeners, HashSet<int> AttemptedControllerPorts,
-    int InspectedFallbackCandidates, bool UseAvailableControllerPortOnce);
-
 // Owns one complete local start transaction, including retries and cleanup.
 // Runtime publishes only its confirmed result while retaining operation admission.
 internal sealed class LocalCoreStartupTransaction(
-    MihomoProcessManager process, ICoreLifecycleExecutor executor,
+    MihomoProcessManager process,
     Func<ICoreOwnershipObservationSource> ownership)
 {
-    public async Task<CoreRuntimeBinding?> StartAsync(LocalCoreStartupRequest request,
+    public async Task<CoreRuntimeBinding?> StartAsync(CoreStartupPlan startup,
         HttpClient httpClient, Func<MihomoApiClient>? apiFactory, Action<Exception> cleanupFailure,
         CancellationToken cancellationToken)
     {
-        int controllerPort = request.ControllerPort;
-        int inspected = request.InspectedFallbackCandidates;
-        MihomoEffectiveListenerPlan plan = request.ListenerPlan;
         bool started = false;
         bool confirmed = false;
         try
@@ -29,27 +20,13 @@ internal sealed class LocalCoreStartupTransaction(
             for (int attempt = 0; attempt < ControllerPortAllocator.MaximumStartAttempts; attempt++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                if (attempt > 0)
+                int controllerPort = startup.LocalControllerPort;
+                MihomoEffectiveListenerPlan plan = startup.Listeners;
+                if (!await process.ValidateAsync(startup.LocalProcess, cancellationToken).ConfigureAwait(false))
                 {
-                    await RuntimeConfigBuilder.BuildForCoreStartAsync(request.SourceConfigurationPath,
-                        request.RuntimeConfigurationPath, request.Settings with { ControllerPort = controllerPort, TunEnabled = false },
-                        externalUiPath: request.Paths.ExternalUiRoot, cancellationToken: cancellationToken).ConfigureAwait(false);
-                    plan = await MihomoListenerPlanAnalyzer.AnalyzeEffectiveFileAsync(request.RuntimeConfigurationPath, cancellationToken).ConfigureAwait(false);
-                    if (!plan.ProxyPlanComplete)
-                    {
-                        throw new ServiceCommandException(ServiceErrorCode.InvalidConfiguration,
-                            plan.ProxyPlanWarning ?? "无法确认最终 Mihomo 代理监听计划。");
-                    }
+                    return null;
                 }
-                // The local executor binds from the rebuilt runtime configuration,
-                // so this payload field is unread on this path today; still
-                // carry the per-attempt port so a future service-executor
-                // consumer cannot silently advertise the stale preferred port.
-                ServiceCorePayload payload = new(request.RuntimeConfigurationPath,
-                    Path.Combine(request.Paths.RuntimeRoot, "mihomo"), controllerPort, string.Empty);
-                CoreLaunchResult launch = await executor.StartAsync(
-                    new CoreLaunchRequest(request.ExecutablePath, payload, request.Paths.ExternalUiRoot), cancellationToken).ConfigureAwait(false);
-                if (!launch.Succeeded) { return null; }
+                await process.StartAsync(startup.LocalProcess, cancellationToken).ConfigureAwait(false);
                 started = true;
                 LocalCoreProcessIdentity identity = process.CaptureRunningProcessIdentity()
                     ?? throw new InvalidOperationException("Mihomo 启动后立即退出，无法确认受管进程身份。");
@@ -64,8 +41,8 @@ internal sealed class LocalCoreStartupTransaction(
                 try
                 {
                     binding = await CoreStartupReadiness.WaitAsync(
-                        new(request.Settings.ControllerPort, controllerPort, request.Settings.HttpPort,
-                            request.Settings.SocksPort, request.Settings.MixedPort, instanceId, process.OwnerInstanceId,
+                        new(startup.Settings.ControllerPort, controllerPort, startup.Settings.HttpPort,
+                            startup.Settings.SocksPort, startup.Settings.MixedPort, instanceId, process.OwnerInstanceId,
                             identity, generation, plan),
                         new(isCurrent,
                             () => WindowsListenerOwnerTable.InspectListener(IPAddress.Loopback, controllerPort, PortTransport.Tcp, identity),
@@ -78,11 +55,7 @@ internal sealed class LocalCoreStartupTransaction(
                 {
                     await StopUnreadyAsync(cleanupFailure).ConfigureAwait(false);
                     started = false;
-                    ControllerPortAllocationResult next = CoreControllerPortPlanning.Allocate(request.Settings,
-                        request.UseAvailableControllerPortOnce, request.FixedListeners, request.AttemptedControllerPorts,
-                        ControllerPortAllocator.MaximumFallbackCandidates - inspected, cancellationToken);
-                    inspected += next.FallbackCandidatesExamined;
-                    controllerPort = CoreControllerPortPlanning.Require(next);
+                    await startup.SelectLocalPortAsync(cancellationToken).ConfigureAwait(false);
                     continue;
                 }
                 if (!process.TryMarkReady(generation))
@@ -114,7 +87,7 @@ internal sealed class LocalCoreStartupTransaction(
     {
         try
         {
-            if (process.State != CoreState.Stopped) { await executor.StopAsync(CancellationToken.None).ConfigureAwait(false); }
+            if (process.State != CoreState.Stopped) { await process.StopAsync(CancellationToken.None).ConfigureAwait(false); }
         }
         catch (Exception exception) when (exception is InvalidOperationException or IOException or TimeoutException)
         { cleanupFailure(exception); }

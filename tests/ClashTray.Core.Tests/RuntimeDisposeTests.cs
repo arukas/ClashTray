@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using ClashTray.Contracts;
+using ClashTray.Testing;
 
 namespace ClashTray.Core.Tests;
 
@@ -10,8 +11,7 @@ public sealed class RuntimeDisposeTests
     [TestMethod]
     public async Task InvalidLocalCoreJournalDoesNotInterruptInitializationOrAutoStart()
     {
-        string root = CreateRoot();
-        Directory.CreateDirectory(root);
+        string root = TestFixtureDirectory.Create();
         AppPaths paths = CreatePaths(root);
         Directory.CreateDirectory(paths.LocalRoot);
         const string corruptJournal = """{"version":1,"identity":null}""";
@@ -68,7 +68,7 @@ public sealed class RuntimeDisposeTests
         finally
         {
             await runtime.DisposeAsync();
-            DeleteRoot(root);
+            await TestFixtureDirectory.DeleteAsync(root);
         }
     }
 

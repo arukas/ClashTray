@@ -79,33 +79,9 @@ public sealed class MihomoProcessManager : IAsyncDisposable
         _validationProcessFactory = validationProcessFactory ?? (startInfo => new Process { StartInfo = startInfo });
     }
 
-    public Task<bool> ValidateAsync(string executablePath, string configurationPath, CancellationToken cancellationToken = default)
-        => ValidateAsync(
-            executablePath,
-            configurationPath,
-            workingDirectory: null,
-            safePaths: null,
-            cancellationToken: cancellationToken);
-
-    public Task<bool> ValidateAsync(
-        string executablePath,
-        string configurationPath,
-        string? workingDirectory,
-        CancellationToken cancellationToken = default)
-        => ValidateAsync(
-            executablePath,
-            configurationPath,
-            workingDirectory,
-            safePaths: null,
-            cancellationToken: cancellationToken);
-
-    public async Task<bool> ValidateAsync(
-        string executablePath,
-        string configurationPath,
-        string? workingDirectory,
-        string? safePaths,
-        CancellationToken cancellationToken = default)
+    public async Task<bool> ValidateAsync(MihomoProcessOptions options, CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(options);
         await _operationLock.WaitAsync(cancellationToken);
         try
         {
@@ -115,12 +91,7 @@ public sealed class MihomoProcessManager : IAsyncDisposable
             timeout.CancelAfter(_validationTimeout);
             try
             {
-                int result = await RunOneShotAsync(
-                    executablePath,
-                    $"-t -f \"{configurationPath}\"",
-                    workingDirectory,
-                    safePaths,
-                    timeout.Token);
+                int result = await RunOneShotAsync(options, timeout.Token);
                 State = result == 0 ? CoreState.Stopped : CoreState.Failed;
                 OnStateChanged();
                 return result == 0;
@@ -150,25 +121,9 @@ public sealed class MihomoProcessManager : IAsyncDisposable
         }
     }
 
-    public Task StartAsync(
-        string executablePath,
-        string configurationPath,
-        string workingDirectory,
-        CancellationToken cancellationToken = default)
-        => StartAsync(
-            executablePath,
-            configurationPath,
-            workingDirectory,
-            safePaths: null,
-            cancellationToken: cancellationToken);
-
-    public async Task StartAsync(
-        string executablePath,
-        string configurationPath,
-        string workingDirectory,
-        string? safePaths,
-        CancellationToken cancellationToken = default)
+    public async Task StartAsync(MihomoProcessOptions options, CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(options);
         await _operationLock.WaitAsync(cancellationToken);
         try
         {
@@ -196,7 +151,7 @@ public sealed class MihomoProcessManager : IAsyncDisposable
             DisposeProcess(exitedProcess, exitedLifetime, exitedJob);
             State = CoreState.Starting;
             OnStateChanged();
-            StartProcess(executablePath, configurationPath, workingDirectory, safePaths);
+            StartProcess(options);
         }
         finally
         {
@@ -235,25 +190,9 @@ public sealed class MihomoProcessManager : IAsyncDisposable
         return State == CoreState.Running && expectedGeneration == Generation;
     }
 
-    public Task RestartAsync(
-        string executablePath,
-        string configurationPath,
-        string workingDirectory,
-        CancellationToken cancellationToken = default)
-        => RestartAsync(
-            executablePath,
-            configurationPath,
-            workingDirectory,
-            safePaths: null,
-            cancellationToken: cancellationToken);
-
-    public async Task RestartAsync(
-        string executablePath,
-        string configurationPath,
-        string workingDirectory,
-        string? safePaths,
-        CancellationToken cancellationToken = default)
+    public async Task RestartAsync(MihomoProcessOptions options, CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(options);
         await _operationLock.WaitAsync(cancellationToken);
         try
         {
@@ -263,7 +202,7 @@ public sealed class MihomoProcessManager : IAsyncDisposable
             cancellationToken.ThrowIfCancellationRequested();
             State = CoreState.Starting;
             OnStateChanged();
-            StartProcess(executablePath, configurationPath, workingDirectory, safePaths);
+            StartProcess(options);
         }
         finally
         {
@@ -395,24 +334,10 @@ public sealed class MihomoProcessManager : IAsyncDisposable
         }
     }
 
-    private void StartProcess(
-        string executablePath,
-        string configurationPath,
-        string workingDirectory,
-        string? safePaths)
+    private void StartProcess(MihomoProcessOptions options)
     {
-        Directory.CreateDirectory(workingDirectory);
-        ProcessStartInfo startInfo = new ProcessStartInfo
-        {
-            FileName = executablePath,
-            Arguments = $"-d \"{workingDirectory}\" -f \"{configurationPath}\"",
-            WorkingDirectory = workingDirectory,
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true
-        };
-        ApplySafePaths(startInfo, safePaths);
+        Directory.CreateDirectory(options.WorkingDirectory);
+        ProcessStartInfo startInfo = options.CreateStartInfo(validateOnly: false);
         Process process = _processStartInfoFactory(startInfo);
         process.EnableRaisingEvents = true;
         CancellationTokenSource lifetime = new CancellationTokenSource();
@@ -499,28 +424,9 @@ public sealed class MihomoProcessManager : IAsyncDisposable
         }
     }
 
-    private async Task<int> RunOneShotAsync(
-        string executablePath,
-        string arguments,
-        string? workingDirectory,
-        string? safePaths,
-        CancellationToken cancellationToken)
+    private async Task<int> RunOneShotAsync(MihomoProcessOptions options, CancellationToken cancellationToken)
     {
-        ProcessStartInfo startInfo = new ProcessStartInfo
-        {
-            FileName = executablePath,
-            Arguments = arguments,
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true
-        };
-        if (!string.IsNullOrWhiteSpace(workingDirectory))
-        {
-            startInfo.WorkingDirectory = workingDirectory;
-        }
-        ApplySafePaths(startInfo, safePaths);
-
+        ProcessStartInfo startInfo = options.CreateStartInfo(validateOnly: true);
         using Process process = _validationProcessFactory(startInfo);
         if (!process.Start())
         {
@@ -592,14 +498,6 @@ public sealed class MihomoProcessManager : IAsyncDisposable
         char[] buffer = new char[8 * 1024];
         while (await reader.ReadAsync(buffer.AsMemory(), cancellationToken) > 0)
         {
-        }
-    }
-
-    private static void ApplySafePaths(ProcessStartInfo startInfo, string? safePaths)
-    {
-        if (!string.IsNullOrWhiteSpace(safePaths))
-        {
-            startInfo.Environment["SAFE_PATHS"] = safePaths;
         }
     }
 

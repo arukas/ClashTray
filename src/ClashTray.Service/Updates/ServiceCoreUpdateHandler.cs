@@ -109,7 +109,7 @@ internal sealed class ServiceCoreUpdateHandler : IDisposable
 
     private async Task<bool> ValidateInstalledCoreAsync(CancellationToken cancellationToken)
     {
-        string runtimeDirectory = Path.Combine(_paths.RuntimeRoot, "mihomo");
+        string runtimeDirectory = _paths.MihomoWorkingDirectory;
         Directory.CreateDirectory(runtimeDirectory);
         string configurationPath = Path.Combine(
             runtimeDirectory,
@@ -128,11 +128,8 @@ internal sealed class ServiceCoreUpdateHandler : IDisposable
                 """,
                 new UTF8Encoding(encoderShouldEmitUTF8Identifier: false),
                 cancellationToken);
-            return await _processManager.ValidateAsync(
-                _paths.ManagedCoreExecutable,
-                configurationPath,
-                runtimeDirectory,
-                cancellationToken);
+            MihomoProcessOptions options = new(_paths.ManagedCoreExecutable, configurationPath, runtimeDirectory, _paths.ExternalUiRoot);
+            return await _processManager.ValidateAsync(options, cancellationToken);
         }
         finally
         {

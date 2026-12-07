@@ -25,6 +25,8 @@ internal sealed record PanelSnapshotContext
     public EndpointCapability ControllerCapabilities => Controller.Capabilities;
     public string ControllerIdentity => $"{Controller.Endpoint.Id.Value}:{Controller.Generation}";
     public EndpointCommandTarget CommandTarget => new(Controller.Endpoint.Id, Controller.Generation);
+    public bool AllowsModeSwitch => EndpointCapabilityPolicy.Allows(ControllerWritable, ControllerCapabilities, EndpointCapability.SwitchMode);
+    public EndpointCommandTarget? ModeSwitchTarget => Pages.Core.State == CoreState.Running && AllowsModeSwitch ? CommandTarget : null;
 
     public static PanelSnapshotContext Create(AppSnapshot snapshot)
     {

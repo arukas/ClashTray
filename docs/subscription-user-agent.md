@@ -1,6 +1,6 @@
 # Subscription User-Agent
 
-Subscription import, manual refresh and scheduled refresh use `ConfigurationStore.ImportSubscriptionAsync` and send `User-Agent: clash.meta/v1.19.34`.
+Subscription import, manual refresh and scheduled refresh share the download path in `ConfigurationStore.Subscriptions.cs` and send `User-Agent: clash.meta/v1.19.34`. Importing the active subscription URL again applies changed content through the same backup and rollback transaction as a manual refresh.
 
 This matches the bundled Mihomo release's default `GlobalUA` (`"clash.meta/" + C.Version`):
 https://github.com/MetaCubeX/mihomo/blob/v1.19.34/config/config.go#L502

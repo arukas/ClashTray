@@ -9,7 +9,7 @@ public sealed class OfficialMihomoCandidateValidationTests
 {
     [TestMethod]
     [TestCategory("RequiresOfficialMihomo")]
-    public async Task CandidateValidationAllowsManagedExternalUiOutsideHomeDirectory()
+    public async Task LocalImportAndReloadAllowManagedDashboardAndRuleProviderInRuntimeDirectory()
     {
         string? executablePath = OfficialMihomoTestSupport.FindMihomoExecutable();
         if (executablePath is null)
@@ -41,10 +41,22 @@ public sealed class OfficialMihomoCandidateValidationTests
                 }
                 """);
 
-            string sourcePath = Path.Combine(paths.ConfigurationsRoot, "candidate.yaml");
-            await File.WriteAllTextAsync(
-                sourcePath,
-                "mixed-port: 7890\nproxies: []\nproxy-groups: []\nrules: []\n");
+            string runtimeDirectory = paths.MihomoWorkingDirectory;
+            Directory.CreateDirectory(runtimeDirectory);
+            string provider = Path.Combine(runtimeDirectory, "local rules.yaml");
+            await File.WriteAllTextAsync(provider, "payload: ['example.test']\n");
+            string sourcePath = Path.Combine(root, "import.yml");
+            string yaml = $"""
+                rule-providers:
+                  local:
+                    type: file
+                    behavior: domain
+                    path: '{provider.Replace("'", "''", StringComparison.Ordinal)}'
+                rules:
+                - RULE-SET,local,DIRECT
+                - MATCH,DIRECT
+                """;
+            await File.WriteAllTextAsync(sourcePath, yaml);
             AppSettings settings = new(
                 HttpPort: 17890,
                 SocksPort: 17891,
@@ -55,7 +67,12 @@ public sealed class OfficialMihomoCandidateValidationTests
                 () => settings,
                 () => paths.ManagedCoreExecutable);
 
-            await validator.ValidateAsync(sourcePath);
+            ConfigurationStore store = new(paths, candidateValidator: validator);
+            ConfigurationProfile imported = await store.ImportLocalAsync(sourcePath);
+            await store.ReloadAsync(imported);
+            Assert.AreEqual(yaml, await File.ReadAllTextAsync(imported.Path));
+            Assert.AreEqual(imported.Id, (await store.ListAsync()).Single().Id);
+            Assert.IsFalse(Directory.EnumerateFiles(runtimeDirectory, "candidate-config-*.yaml").Any());
         });
     }
 }

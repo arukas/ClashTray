@@ -122,7 +122,7 @@ internal static class MihomoListenerPlanAnalyzer
         ArgumentNullException.ThrowIfNull(lines);
         Dictionary<string, string> values = new(StringComparer.OrdinalIgnoreCase);
         List<string> limitations = [];
-        YamlStructureDocument structure = YamlStructureDocument.Read(lines, cancellationToken, allowListenerSequence: true);
+        YamlStructureDocument structure = YamlStructureDocument.Read(lines, cancellationToken);
         if (structure.ScopeError is not null || structure.UnresolvedRoots.Count > 0) { limitations.Add("无法静态确认根级语法或文档边界对有效监听的影响"); }
         foreach (YamlRootNode node in structure.Roots)
         {
@@ -234,7 +234,7 @@ internal static class MihomoListenerPlanAnalyzer
         List<LocalPortBinding> bindings = [];
         List<string> limitations = [];
         HashSet<string> seenSections = new(StringComparer.OrdinalIgnoreCase);
-        YamlStructureDocument structure = YamlStructureDocument.Read(lines, cancellationToken, allowListenerSequence: true);
+        YamlStructureDocument structure = YamlStructureDocument.Read(lines, cancellationToken);
         if (structure.ScopeError is not null || structure.UnresolvedRoots.Count > 0) { limitations.Add("无法静态读取根级 mapping 语法或文档边界"); }
         foreach (YamlRootNode node in structure.Roots)
         {

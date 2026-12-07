@@ -36,7 +36,6 @@ public sealed partial class ClashTrayRuntime : IAsyncDisposable
     private readonly SettingsCommitCoordinator _settingsCommits;
     private readonly CoreDiscovery _coreDiscovery;
     private readonly LocalDeviceCoordinator _localDevice;
-    private readonly ServiceCoreReconciler _serviceReconciler;
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Reliability", "CA2213:Disposable fields should be disposed", Justification = "Disposed by the bounded shutdown sequence; an incomplete dispose retains the runtime.")]
     private readonly SubscriptionScheduler _subscriptionScheduler;
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Reliability", "CA2213:Disposable fields should be disposed", Justification = "The process manager is released only after shutdown actions settle; an unresponsive shutdown intentionally retains it.")]
@@ -57,8 +56,6 @@ public sealed partial class ClashTrayRuntime : IAsyncDisposable
     private readonly ProxyOperationCoordinator _proxyOps;
     private readonly SubscriptionRefreshCoordinator _subscriptionRefresh;
     private readonly Func<MihomoApiClient>? _controllerApiFactory;
-    private bool _usingServiceCore { get => _coreLifecycle.UsingServiceCore; set => _coreLifecycle.UsingServiceCore = value; }
-    private bool _awaitingServiceStart;
     private TunState _confirmedTunState = TunState.Unavailable;
     private long _proxyOwnershipRevision;
     private long _proxyIntentRevision;
@@ -175,7 +172,6 @@ public sealed partial class ClashTrayRuntime : IAsyncDisposable
             resolvedServicePipeClient,
             resolvedSystemProxy);
         _coreLifecycle = new CoreLifecycleCoordinator(_localDevice, environment.Ownership);
-        _serviceReconciler = new ServiceCoreReconciler(_localDevice);
         _subscriptionScheduler = new SubscriptionScheduler(
             cancellation => _configurationStore.ListAsync(cancellation),
             (profile, cancellation) => RefreshSubscriptionCoreAsync(profile, scheduled: true, cancellation),
@@ -189,7 +185,7 @@ public sealed partial class ClashTrayRuntime : IAsyncDisposable
         _logs = new RuntimeLogCoordinator(
             _stateStore,
             () => _api,
-            () => _usingServiceCore,
+            () => _coreLifecycle.UsingServiceCore,
             () => _settings.LogLevel,
             () => _throttledPublisher.Queue(),
             Publish,

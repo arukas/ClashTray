@@ -19,7 +19,7 @@ public sealed class LoopbackPortReservationsTests
             if (attempt == 0) { return new TcpListener(IPAddress.Loopback, conflictedPort); }
             using TcpListener probe = new(IPAddress.Loopback, conflictedPort);
             Assert.ThrowsExactly<SocketException>(() => probe.Start());
-            return new TcpListener(IPAddress.Loopback, 0);
+            return new TcpListener(IPAddress.Loopback, LoopbackPortReservations.Allocate(1)[0]);
         });
 
         Assert.IsTrue(attempts >= 5, "The UDP-conflicted candidate must be rejected before allocating four ports.");
@@ -99,22 +99,9 @@ public sealed class LoopbackPortReservationsTests
 
     private static UdpClient CreateUdpConflict()
     {
-        for (int attempt = 0; attempt < 32; attempt++)
-        {
-            using TcpListener tcp = new(IPAddress.Loopback, 0);
-            tcp.Start();
-            int port = ((IPEndPoint)tcp.LocalEndpoint).Port;
-            UdpClient udp = new(AddressFamily.InterNetwork) { ExclusiveAddressUse = true };
-            try
-            {
-                udp.Client.Bind(new IPEndPoint(IPAddress.Loopback, port));
-                return udp;
-            }
-            catch (SocketException)
-            {
-                udp.Dispose();
-            }
-        }
-        throw new InvalidOperationException("Could not create a UDP-conflicted TCP candidate for the test.");
+        // The allocator under test takes exclusive ownership of every candidate.
+        // Bind UDP on a port already checked for both protocols so only UDP conflicts.
+        int port = LoopbackPortReservations.Allocate(1)[0];
+        return new UdpClient(new IPEndPoint(IPAddress.Loopback, port));
     }
 }

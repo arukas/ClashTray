@@ -1,3 +1,5 @@
+using ClashTray.Contracts;
+
 namespace ClashTray.App;
 
 internal readonly record struct TrafficSample(double UploadBytesPerSecond, double DownloadBytesPerSecond);
@@ -9,6 +11,7 @@ internal sealed class TrafficSampleBuffer
     private readonly TimeProvider _timeProvider;
     private readonly Queue<TrafficSample> _samples = new();
     private long? _lastTimestamp;
+    private string? _controllerIdentity;
 
     public TrafficSampleBuffer(TimeProvider? timeProvider = null)
     {
@@ -18,6 +21,26 @@ internal sealed class TrafficSampleBuffer
     public int Count => _samples.Count;
 
     public IReadOnlyList<TrafficSample> Samples => _samples.ToArray();
+
+    public bool Observe(string controllerIdentity, CoreStatus core)
+    {
+        bool changed = !string.Equals(_controllerIdentity, controllerIdentity, StringComparison.Ordinal);
+        if (changed)
+        {
+            _controllerIdentity = controllerIdentity;
+            Reset();
+        }
+        if (core.TrafficAvailable)
+        {
+            return TryAdd(core.UploadBytesPerSecond, core.DownloadBytesPerSecond) || changed;
+        }
+        if (Count == 0)
+        {
+            return changed;
+        }
+        Reset();
+        return true;
+    }
 
     public bool TryAdd(double uploadBytesPerSecond, double downloadBytesPerSecond)
     {

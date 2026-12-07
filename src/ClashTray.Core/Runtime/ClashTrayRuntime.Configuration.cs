@@ -20,10 +20,25 @@ public sealed partial class ClashTrayRuntime
         try
         {
             UpdateSubscriptionState(SubscriptionState.Downloading, null);
-            ConfigurationProfile profile = await _configurationStore.ImportSubscriptionAsync(uri, name, lifetime.Token);
-            await SetActiveConfigurationAsync(profile.Id, lifetime.Token);
+            SubscriptionDownload download = await _configurationStore.DownloadSubscriptionAsync(uri, name, lifetime.Token);
+            using OperationGate.Lease lease = await _operationLock.AcquireAsync(lifetime.Token);
+            await RecoverPendingSettingsAsync(lifetime.Token);
+            if (string.Equals(download.ProfileId, _settings.ActiveConfigurationId, StringComparison.OrdinalIgnoreCase)
+                && await _configurationStore.FindAsync(download.ProfileId, lifetime.Token) is ConfigurationProfile current)
+            {
+                // A repeated import can change the active YAML without changing its ID.
+                // Use the refresh transaction so a failed apply restores its previous contents.
+                ConfigurationProfile refreshed = await _subscriptionRefresh.CommitCoreLockedAsync(
+                    current with { Name = download.Name }, download, lease, lifetime.Token);
+                SetManualConfigurationOverride(refreshed.Id);
+                return refreshed;
+            }
+
+            ConfigurationImportResult imported = await _configurationStore.CommitSubscriptionDownloadAsync(
+                download, currentProfile: null, lifetime.Token);
+            await SetActiveConfigurationCoreAsync(imported.Profile.Id, lease, lifetime.Token);
             UpdateSubscriptionState(SubscriptionState.Succeeded, null);
-            return profile;
+            return imported.Profile;
         }
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested)
         {
@@ -113,9 +128,11 @@ public sealed partial class ClashTrayRuntime
 
         using (OperationGate.Lease operationLease = await _operationLock.AcquireAsync(cancellationToken))
         {
-            await _configurationStore.ReloadAsync(profile, cancellationToken);
-            bool isActive = profile.IsActive
-                || string.Equals(profile.Id, _settings.ActiveConfigurationId, StringComparison.OrdinalIgnoreCase);
+            await RecoverPendingSettingsAsync(cancellationToken);
+            ConfigurationProfile current = await _configurationStore.FindAsync(profile.Id, cancellationToken)
+                ?? throw new FileNotFoundException("Configuration profile not found.");
+            await _configurationStore.ReloadAsync(current, cancellationToken);
+            bool isActive = string.Equals(profile.Id, _settings.ActiveConfigurationId, StringComparison.OrdinalIgnoreCase);
             if (isActive)
             {
                 await ExecuteConfigurationSwitchAsync(
@@ -136,21 +153,29 @@ public sealed partial class ClashTrayRuntime
 
     public async Task SetActiveConfigurationAsync(string id, CancellationToken cancellationToken = default)
     {
-        using (OperationGate.Lease operationLease = await _operationLock.AcquireAsync(cancellationToken))
-        {
-            ConfigurationSwitchResult result = await ExecuteConfigurationSwitchAsync(
-                ConfigurationSwitchRequest.Create(ConfigurationSwitchSource.Manual, id),
-                operationLease,
-                cancellationToken);
-            if (result.Outcome == ConfigurationSwitchOutcome.NoOp)
-            {
-                await RefreshConfigurationSnapshotAsync(cancellationToken);
-            }
+        using OperationGate.Lease operationLease = await _operationLock.AcquireAsync(cancellationToken);
+        await SetActiveConfigurationCoreAsync(id, operationLease, cancellationToken);
+    }
 
-            if (_networkSwitchRuntimeController.IsInitialized)
-            {
-                _networkSwitchRuntimeController.SetManualOverrideForCurrentNetwork(id);
-            }
+    private async Task SetActiveConfigurationCoreAsync(string id, OperationGate.Lease operationLease, CancellationToken cancellationToken)
+    {
+        ConfigurationSwitchResult result = await ExecuteConfigurationSwitchAsync(
+            ConfigurationSwitchRequest.Create(ConfigurationSwitchSource.Manual, id),
+            operationLease,
+            cancellationToken);
+        if (result.Outcome == ConfigurationSwitchOutcome.NoOp)
+        {
+            await RefreshConfigurationSnapshotAsync(cancellationToken);
+        }
+
+        SetManualConfigurationOverride(id);
+    }
+
+    private void SetManualConfigurationOverride(string id)
+    {
+        if (_networkSwitchRuntimeController.IsInitialized)
+        {
+            _networkSwitchRuntimeController.SetManualOverrideForCurrentNetwork(id);
         }
     }
 
@@ -272,14 +297,19 @@ public sealed partial class ClashTrayRuntime
         using (OperationGate.Lease operationLease = await _operationLock.AcquireAsync(cancellationToken))
         {
             await RecoverPendingSettingsAsync(cancellationToken);
-            bool wasActive = profile.IsActive
-                || string.Equals(profile.Id, _settings.ActiveConfigurationId, StringComparison.OrdinalIgnoreCase);
+            ConfigurationProfile? current = await _configurationStore.FindAsync(profile.Id, cancellationToken);
+            if (current is null)
+            {
+                return;
+            }
+
+            bool wasActive = string.Equals(current.Id, _settings.ActiveConfigurationId, StringComparison.OrdinalIgnoreCase);
             if (wasActive && Snapshot.Core.State == CoreState.Running)
             {
                 await StopCoreCoreAsync(operationLease, cancellationToken);
             }
 
-            await _configurationStore.DeleteAsync(profile, cancellationToken);
+            await _configurationStore.DeleteAsync(current, cancellationToken);
             IReadOnlyList<ConfigurationProfile> configurations = await _configurationStore.ListAsync(cancellationToken);
             if (wasActive)
             {

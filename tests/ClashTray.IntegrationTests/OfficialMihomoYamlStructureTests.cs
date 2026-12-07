@@ -25,7 +25,7 @@ public sealed class OfficialMihomoYamlStructureTests
                 await File.WriteAllTextAsync(input, yaml);
                 await RuntimeConfigBuilder.BuildForCoreStartAsync(input, output, new AppSettings(), null);
                 await using MihomoProcessManager process = new();
-                Assert.IsTrue(await process.ValidateAsync(executable, output, root), $"Official Mihomo rejected the shared corpus key {key}.");
+                Assert.IsTrue(await process.ValidateAsync(new(executable, output, root, Path.Combine(root, "ui"))), $"Official Mihomo rejected the shared corpus key {key}.");
                 MihomoEffectiveListenerPlan plan = await MihomoListenerPlanAnalyzer.AnalyzeEffectiveFileAsync(output);
                 Assert.IsTrue(plan.IsComplete, plan.Warning);
                 Assert.AreEqual(2, plan.AdditionalListenerPlan.Bindings.Count);

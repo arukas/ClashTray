@@ -95,7 +95,7 @@ public sealed class OfficialMihomoInteropTests
             Assert.IsTrue(built.Contains($"external-controller: 127.0.0.1:{settings.ControllerPort}", StringComparison.Ordinal));
             Assert.IsTrue(built.Contains("secret: ''", StringComparison.Ordinal));
 
-            bool valid = await manager.ValidateAsync(executablePath, builtPath, root);
+            bool valid = await manager.ValidateAsync(new(executablePath, builtPath, root, Path.Combine(root, "ui")));
             Assert.IsTrue(valid, "Official Mihomo rejected the configuration produced by RuntimeConfigBuilder.");
             Assert.AreEqual(source, await File.ReadAllTextAsync(sourcePath), "The source YAML must remain unchanged.");
         }, async () =>
@@ -153,10 +153,11 @@ public sealed class OfficialMihomoInteropTests
                 outputPath,
                 settings,
                 externalUiPath: null);
-            bool valid = await manager.ValidateAsync(executablePath, outputPath, root);
+            MihomoProcessOptions options = new(executablePath, outputPath, root, Path.Combine(root, "ui"));
+            bool valid = await manager.ValidateAsync(options);
             Assert.IsTrue(valid, "Official Mihomo rejected the managed configuration.");
 
-            await manager.StartAsync(executablePath, outputPath, root);
+            await manager.StartAsync(options);
             using HttpClient httpClient = new();
             MihomoApiClient api = new(
                 httpClient,
@@ -217,10 +218,11 @@ public sealed class OfficialMihomoInteropTests
         MihomoProcessManager manager = new MihomoProcessManager();
         await TestFixtureDirectory.RunAsync(root, async () =>
         {
-            bool valid = await manager.ValidateAsync(executablePath, configurationPath, root);
+            MihomoProcessOptions options = new(executablePath, configurationPath, root, Path.Combine(root, "ui"));
+            bool valid = await manager.ValidateAsync(options);
             Assert.IsTrue(valid, "The pinned Mihomo executable rejected the controller-only configuration.");
 
-            await manager.StartAsync(executablePath, configurationPath, root);
+            await manager.StartAsync(options);
             long generation = manager.Generation;
             Assert.AreEqual(CoreState.Starting, manager.State);
 

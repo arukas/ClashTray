@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Diagnostics;
 using ClashTray.Contracts;
+using ClashTray.Testing;
 
 namespace ClashTray.Core.Tests;
 
@@ -130,9 +131,9 @@ public sealed class LocalPortProbeTests
     {
         using Socket listener = new(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
         listener.ExclusiveAddressUse = true;
-        listener.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+        int port = LoopbackPortReservations.Allocate(1)[0];
+        listener.Bind(new IPEndPoint(IPAddress.Loopback, port));
         listener.Listen(1);
-        int port = ((IPEndPoint)listener.LocalEndPoint!).Port;
         PortProbeResult tcp = LocalPortProbe.Probe(IPAddress.Loopback, port, PortTransport.Tcp);
         PortProbeResult udp = LocalPortProbe.Probe(IPAddress.Loopback, port, PortTransport.Udp);
 

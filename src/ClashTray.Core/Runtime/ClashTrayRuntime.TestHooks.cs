@@ -30,12 +30,24 @@ public sealed partial class ClashTrayRuntime
             Environment.ProcessPath ?? string.Empty,
             ListenerBindings: CreateLoopbackListenerBindingsForTesting(controllerPort)));
         SetController(api);
-        _usingServiceCore = usingServiceCore;
+        SetServiceOwnershipForTesting(usingServiceCore);
         ConfirmCoreHealth(
             _coreLifecycle.Epoch,
             _processManager.Generation,
             ControllerGeneration);
         _stateStore.Update(snapshot => snapshot with { Core = snapshot.Core with { State = CoreState.Running } });
+    }
+
+    private void SetServiceOwnershipForTesting(bool useService)
+    {
+        if (useService)
+        {
+            _coreLifecycle.AttachService();
+        }
+        else
+        {
+            _coreLifecycle.DetachService();
+        }
     }
 
     internal void SetRuntimeBindingForTesting(CoreRuntimeBinding binding, ICoreOwnershipObservationSource observations)
@@ -59,7 +71,7 @@ public sealed partial class ClashTrayRuntime
         ICoreOwnershipObservationSource observations)
     {
         _coreLifecycle.SetObservationSource(observations);
-        _usingServiceCore = serviceOwnsCore;
+        SetServiceOwnershipForTesting(serviceOwnsCore);
         if (serviceOwnsCore && core == CoreState.Running && ActiveRuntimeBinding is null)
         {
             using Process process = Process.GetCurrentProcess();

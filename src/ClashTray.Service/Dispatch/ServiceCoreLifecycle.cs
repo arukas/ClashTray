@@ -151,23 +151,14 @@ internal sealed class ServiceCoreLifecycle : IAsyncDisposable
                         ServiceErrorCode.InvalidConfiguration);
                 }
 
-                if (!await _processManager.ValidateAsync(
-                    executablePath,
-                    candidatePath,
-                    workingDirectory: null,
-                    safePaths: _paths.ExternalUiRoot,
-                    cancellationToken: cancellationToken).ConfigureAwait(false))
+                MihomoProcessOptions options = new(executablePath, candidatePath, payload.WorkingDirectory, _paths.ExternalUiRoot);
+                if (!await _processManager.ValidateAsync(options, cancellationToken).ConfigureAwait(false))
                 {
                     SetTunState(TunState.Off);
                     return Failure("Mihomo 配置验证失败。", CoreState.Failed, ServiceErrorCode.InvalidConfiguration);
                 }
 
-                await _processManager.StartAsync(
-                    executablePath,
-                    candidatePath,
-                    payload.WorkingDirectory,
-                    safePaths: _paths.ExternalUiRoot,
-                    cancellationToken: cancellationToken).ConfigureAwait(false);
+                await _processManager.StartAsync(options, cancellationToken).ConfigureAwait(false);
                 _activeCore = payload;
                 LocalCoreProcessIdentity processIdentity = _processManager.CaptureRunningProcessIdentity()
                     ?? throw new CoreStartException(

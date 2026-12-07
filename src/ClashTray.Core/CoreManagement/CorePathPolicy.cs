@@ -32,7 +32,7 @@ public static class CorePathPolicy
 
         try
         {
-            string expected = Path.Combine(paths.RuntimeRoot, "mihomo");
+            string expected = paths.MihomoWorkingDirectory;
             string fullPath = Path.GetFullPath(path);
             return PathEquals(fullPath, expected)
                 && !HasReparsePointOnPath(fullPath, paths.ProgramRoot);

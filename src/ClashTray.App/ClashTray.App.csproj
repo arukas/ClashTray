@@ -35,6 +35,6 @@
     <Content Include="Assets\Themes\*\Tray\png\*.png" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup Condition="'$(Configuration)' != 'Debug'">
-    <Compile Remove="Shell/MainWindow.SmokeTest.cs" />
+    <Compile Remove="Shell/SmokeTests/**/*.cs" />
   </ItemGroup>
 </Project>

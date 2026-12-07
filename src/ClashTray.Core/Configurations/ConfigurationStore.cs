@@ -6,40 +6,22 @@ using ClashTray.Contracts;
 
 namespace ClashTray.Core;
 
-public sealed record ConfigurationImportResult(
-    ConfigurationProfile Profile,
-    bool ContentChanged,
-    string Sha256);
-
-internal sealed record ConfigurationProfileBackup(
-    string ConfigurationPath,
-    string MetadataPath,
-    byte[]? ConfigurationBytes,
-    byte[]? MetadataBytes);
-
-/// <summary>
-/// A fully downloaded and validated subscription payload that has not been
-/// committed yet. Network I/O and candidate validation happen here, outside the
-/// runtime operation gate; the short commit phase re-reads the profile and
-/// decides whether the payload is still current.
-/// </summary>
-internal sealed record SubscriptionDownload(
-    string ProfileId,
-    string Name,
-    string Destination,
-    Uri SubscriptionUri,
-    byte[] Content,
-    string Sha256,
-    bool ContentChanged,
-    DateTimeOffset DownloadedAt);
-
-public sealed class ConfigurationStore
+public sealed partial class ConfigurationStore
 {
-    private const int MaxConfigurationBytes = 16 * 1024 * 1024;
+    private const int MaxConfigurationBytes = RuntimeConfigBuilder.MaximumInputBytes;
     private const int MaxMetadataBytes = 256 * 1024;
     private const int MaxBackupBytes = 24 * 1024 * 1024;
     private const int BackupSchemaVersion = 1;
     private static readonly string[] SupportedExtensions = [".yaml", ".yml"];
+    // One recognizable root distinguishes a profile from unrelated YAML or a subscription error.
+    // Other keys pass through untouched for Mihomo to interpret.
+    private static readonly HashSet<string> ProfileRootKeys = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "rules", "sub-rules", "rule-providers", "proxies", "proxy-groups", "proxy-providers",
+        "port", "socks-port", "mixed-port", "redir-port", "tproxy-port", "listeners", "tunnels",
+        "mode", "log-level", "ipv6", "allow-lan", "bind-address", "authentication", "external-controller",
+        "dns", "hosts", "tun", "sniffer", "profile", "ntp", "tcp-concurrent", "geox-url"
+    };
     private static readonly HttpClient SharedSubscriptionClient = CreateSubscriptionClient();
     private readonly AppPaths _paths;
     private readonly HttpMessageHandler? _subscriptionHandler;
@@ -146,7 +128,7 @@ public sealed class ConfigurationStore
 
         await using FileStream source = File.OpenRead(sourcePath);
         byte[] bytes = await ReadBytesWithLimitAsync(source, cancellationToken);
-        ValidateYaml(bytes);
+        ValidateYaml(bytes, cancellationToken);
         string id = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant()[..16];
         string safeName = SanitizeName(displayName ?? Path.GetFileNameWithoutExtension(sourcePath));
         string destination = Path.Combine(_paths.ConfigurationsRoot, $"{id}{extension.ToLowerInvariant()}");
@@ -154,27 +136,6 @@ public sealed class ConfigurationStore
         await ValidateCandidateBytesAsync(bytes, extension, cancellationToken);
         await CommitProfileAsync(destination, bytes, profile, cancellationToken);
         return profile;
-    }
-
-    public async Task<ConfigurationProfile> ImportSubscriptionAsync(Uri subscriptionUri, string? displayName = null, CancellationToken cancellationToken = default)
-    {
-        ConfigurationImportResult result = await ImportSubscriptionWithResultAsync(subscriptionUri, displayName, cancellationToken);
-        return result.Profile;
-    }
-
-    public async Task<ConfigurationImportResult> ImportSubscriptionWithResultAsync(
-        Uri subscriptionUri,
-        string? displayName = null,
-        CancellationToken cancellationToken = default)
-    {
-        SubscriptionDownload download = await DownloadSubscriptionAsync(
-            subscriptionUri,
-            displayName,
-            cancellationToken);
-        return await CommitSubscriptionDownloadAsync(
-            download,
-            currentProfile: null,
-            cancellationToken);
     }
 
     internal async Task<ConfigurationProfile?> FindAsync(
@@ -189,106 +150,6 @@ public sealed class ConfigurationStore
         IReadOnlyList<ConfigurationProfile> profiles = await ListAsync(cancellationToken);
         return profiles.FirstOrDefault(profile =>
             string.Equals(profile.Id, id, StringComparison.OrdinalIgnoreCase));
-    }
-
-    /// <summary>
-    /// Downloads and validates subscription content without changing any
-    /// persisted profile. The caller must re-read the current profile under its
-    /// operation gate before calling <see cref="CommitSubscriptionDownloadAsync"/>.
-    /// </summary>
-    internal async Task<SubscriptionDownload> DownloadSubscriptionAsync(
-        Uri subscriptionUri,
-        string? displayName,
-        CancellationToken cancellationToken = default)
-    {
-        ArgumentNullException.ThrowIfNull(subscriptionUri);
-        if (!subscriptionUri.IsAbsoluteUri || subscriptionUri.Scheme is not ("https" or "http"))
-        {
-            throw new InvalidDataException("Subscription URL must be an absolute HTTP or HTTPS URL.");
-        }
-
-        byte[] bytes;
-        if (_subscriptionHandler is null)
-        {
-            bytes = await DownloadSubscriptionContentAsync(SharedSubscriptionClient, subscriptionUri, cancellationToken);
-        }
-        else
-        {
-            using HttpClient scopedClient = CreateSubscriptionClient(_subscriptionHandler);
-            bytes = await DownloadSubscriptionContentAsync(scopedClient, subscriptionUri, cancellationToken);
-        }
-
-        ValidateYaml(bytes);
-        byte[] contentHash = SHA256.HashData(bytes);
-        string id = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(subscriptionUri.ToString()))).ToLowerInvariant()[..16];
-        string safeName = SanitizeName(displayName ?? subscriptionUri.Host);
-        string destination = Path.Combine(_paths.ConfigurationsRoot, $"{id}.yaml");
-        byte[]? previousHash = await ComputeFileHashAsync(destination, cancellationToken);
-        bool contentChanged = previousHash is null
-            || !CryptographicOperations.FixedTimeEquals(previousHash, contentHash);
-        if (contentChanged)
-        {
-            await ValidateCandidateBytesAsync(bytes, ".yaml", cancellationToken);
-        }
-
-        return new SubscriptionDownload(
-            id,
-            safeName,
-            destination,
-            subscriptionUri,
-            bytes,
-            Convert.ToHexString(contentHash).ToLowerInvariant(),
-            contentChanged,
-            DateTimeOffset.UtcNow);
-    }
-
-    /// <summary>
-    /// Commits a previously downloaded payload. A null current profile creates a
-    /// new imported profile; otherwise the current persisted record supplies the
-    /// identity and display name so a queued download cannot resurrect a deleted
-    /// profile or overwrite a newer selection.
-    /// </summary>
-    internal async Task<ConfigurationImportResult> CommitSubscriptionDownloadAsync(
-        SubscriptionDownload download,
-        ConfigurationProfile? currentProfile,
-        CancellationToken cancellationToken = default)
-    {
-        ArgumentNullException.ThrowIfNull(download);
-        if (currentProfile is not null
-            && (!string.Equals(currentProfile.Id, download.ProfileId, StringComparison.OrdinalIgnoreCase)
-                || currentProfile.SubscriptionUri is null
-                || !currentProfile.SubscriptionUri.Equals(download.SubscriptionUri)))
-        {
-            throw new InvalidDataException("Subscription download no longer matches the persisted profile.");
-        }
-
-        ConfigurationProfile profile = currentProfile is null
-            ? new ConfigurationProfile(
-                download.ProfileId,
-                download.Name,
-                download.Destination,
-                download.SubscriptionUri,
-                download.DownloadedAt,
-                false)
-            : currentProfile with
-            {
-                Path = download.Destination,
-                SubscriptionUri = download.SubscriptionUri,
-                LastRefreshed = download.DownloadedAt
-            };
-        if (download.ContentChanged)
-        {
-            await CommitProfileAsync(download.Destination, download.Content, profile, cancellationToken);
-        }
-        else
-        {
-            await SaveMetadataAsync(profile, cancellationToken);
-        }
-
-        return new ConfigurationImportResult(
-            profile,
-            download.ContentChanged,
-            download.Sha256);
     }
 
     public async Task<ConfigurationProfile> ReloadAsync(ConfigurationProfile profile, CancellationToken cancellationToken = default)
@@ -307,7 +168,7 @@ public sealed class ConfigurationStore
 
         await using FileStream source = File.OpenRead(path);
         byte[] bytes = await ReadBytesWithLimitAsync(source, cancellationToken);
-        ValidateYaml(bytes);
+        ValidateYaml(bytes, cancellationToken);
         await ValidateCandidateBytesAsync(bytes, Path.GetExtension(path), cancellationToken);
         ConfigurationProfile refreshed = profile with { LastRefreshed = DateTimeOffset.UtcNow };
         await SaveMetadataAsync(refreshed, cancellationToken);
@@ -327,151 +188,21 @@ public sealed class ConfigurationStore
 
         await using FileStream source = File.OpenRead(path);
         byte[] bytes = await ReadBytesWithLimitAsync(source, cancellationToken);
-        ValidateYaml(bytes);
+        ValidateYaml(bytes, cancellationToken);
         await ValidateCandidateBytesAsync(bytes, Path.GetExtension(path), cancellationToken);
-    }
-
-    internal async Task<ConfigurationProfileBackup> CaptureBackupAsync(
-        ConfigurationProfile profile,
-        CancellationToken cancellationToken = default)
-    {
-        ArgumentNullException.ThrowIfNull(profile);
-        string configurationPath = ValidateConfigurationPath(profile.Path);
-        string metadataPath = MetadataPath(profile.Id);
-        return new ConfigurationProfileBackup(
-            configurationPath,
-            metadataPath,
-            await ReadExistingFileAsync(configurationPath, MaxConfigurationBytes, cancellationToken),
-            await ReadExistingFileAsync(metadataPath, MaxMetadataBytes, cancellationToken));
-    }
-
-    internal static async Task RestoreBackupAsync(
-        ConfigurationProfileBackup backup,
-        CancellationToken cancellationToken = default)
-    {
-        ArgumentNullException.ThrowIfNull(backup);
-        cancellationToken.ThrowIfCancellationRequested();
-        await RestoreFileAsync(backup.ConfigurationPath, backup.ConfigurationBytes);
-        await RestoreFileAsync(backup.MetadataPath, backup.MetadataBytes);
-    }
-
-    internal async Task SavePersistentBackupAsync(
-        Guid backupId,
-        ConfigurationProfile profile,
-        ConfigurationProfileBackup backup,
-        CancellationToken cancellationToken = default)
-    {
-        ArgumentNullException.ThrowIfNull(profile);
-        ArgumentNullException.ThrowIfNull(backup);
-        if (backupId == Guid.Empty)
-        {
-            throw new ArgumentException("Configuration backup ID is required.", nameof(backupId));
-        }
-
-        string configurationPath = ValidateConfigurationPath(profile.Path);
-        string metadataPath = MetadataPath(profile.Id);
-        if (!string.Equals(configurationPath, backup.ConfigurationPath, StringComparison.OrdinalIgnoreCase)
-            || !string.Equals(metadataPath, backup.MetadataPath, StringComparison.OrdinalIgnoreCase))
-        {
-            throw new InvalidDataException("配置备份路径与配置档案不匹配。");
-        }
-
-        PersistedConfigurationProfileBackup persisted = new(
-            BackupSchemaVersion,
-            backupId,
-            profile.Id,
-            Path.GetExtension(configurationPath).ToLowerInvariant(),
-            backup.ConfigurationBytes,
-            backup.MetadataBytes);
-        await AtomicFile.WriteJsonAsync(
-            PersistentBackupPath(backupId),
-            persisted,
-            _jsonOptions,
-            cancellationToken);
-    }
-
-    internal async Task<bool> RestorePersistentBackupAsync(
-        Guid backupId,
-        string profileId,
-        CancellationToken cancellationToken = default)
-    {
-        if (backupId == Guid.Empty)
-        {
-            throw new ArgumentException("Configuration backup ID is required.", nameof(backupId));
-        }
-
-        string backupPath = PersistentBackupPath(backupId);
-        byte[]? backupBytes = await ReadExistingFileAsync(
-            backupPath,
-            MaxBackupBytes,
-            cancellationToken);
-        if (backupBytes is null)
-        {
-            return false;
-        }
-
-        PersistedConfigurationProfileBackup? persisted;
-        try
-        {
-            persisted = JsonSerializer.Deserialize<PersistedConfigurationProfileBackup>(
-                backupBytes,
-                _jsonOptions);
-        }
-        catch (JsonException exception)
-        {
-            throw new InvalidDataException("配置切换备份格式无效。", exception);
-        }
-
-        if (persisted is null
-            || persisted.SchemaVersion != BackupSchemaVersion
-            || persisted.BackupId != backupId
-            || !string.Equals(persisted.ProfileId, profileId, StringComparison.OrdinalIgnoreCase)
-            || !SupportedExtensions.Contains(persisted.Extension, StringComparer.OrdinalIgnoreCase))
-        {
-            throw new InvalidDataException("配置切换备份内容无效。");
-        }
-
-        if (persisted.ConfigurationBytes?.Length > MaxConfigurationBytes
-            || persisted.MetadataBytes?.Length > MaxMetadataBytes)
-        {
-            throw new InvalidDataException("配置切换备份超过允许的大小限制。");
-        }
-
-        string configurationPath = ValidateConfigurationPath(Path.Combine(
-            _paths.ConfigurationsRoot,
-            $"{profileId}{persisted.Extension.ToLowerInvariant()}"));
-        string metadataPath = MetadataPath(profileId);
-        await RestoreFileAsync(configurationPath, persisted.ConfigurationBytes);
-        await RestoreFileAsync(metadataPath, persisted.MetadataBytes);
-        return true;
-    }
-
-    internal Task ClearPersistentBackupAsync(Guid backupId)
-    {
-        if (backupId == Guid.Empty)
-        {
-            throw new ArgumentException("Configuration backup ID is required.", nameof(backupId));
-        }
-
-        string path = PersistentBackupPath(backupId);
-        if (File.Exists(path))
-        {
-            File.Delete(path);
-        }
-
-        return Task.CompletedTask;
     }
 
     public async Task DeleteAsync(ConfigurationProfile profile, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(profile);
+        cancellationToken.ThrowIfCancellationRequested();
         string path = ValidateConfigurationPath(profile.Path);
+        string metadataPath = MetadataPath(profile.Id);
         if (File.Exists(path))
         {
             File.Delete(path);
         }
 
-        string metadataPath = MetadataPath(profile.Id);
         if (File.Exists(metadataPath))
         {
             File.Delete(metadataPath);
@@ -480,11 +211,22 @@ public sealed class ConfigurationStore
         await Task.CompletedTask;
     }
 
-    public static void ValidateYaml(ReadOnlySpan<byte> content)
+    public static void ValidateYaml(ReadOnlySpan<byte> content, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         if (content.Length == 0)
         {
             throw new InvalidDataException("Configuration is empty.");
+        }
+
+        if (content.Length > RuntimeConfigBuilder.MaximumInputBytes)
+        {
+            throw new InvalidDataException("Configuration exceeds the 16 MiB limit.");
+        }
+
+        if (content.StartsWith(Encoding.UTF8.Preamble))
+        {
+            content = content[Encoding.UTF8.Preamble.Length..];
         }
 
         string text;
@@ -503,10 +245,21 @@ public sealed class ConfigurationStore
             throw new InvalidDataException("Configuration contains an invalid null character.");
         }
 
-        if (!text.Contains("mixed-port:", StringComparison.OrdinalIgnoreCase)
-            && !text.Contains("port:", StringComparison.OrdinalIgnoreCase)
-            && !text.Contains("proxies:", StringComparison.OrdinalIgnoreCase)
-            && !text.Contains("proxy-groups:", StringComparison.OrdinalIgnoreCase))
+        using StringReader reader = new(text);
+        List<string> lines = [];
+        while (reader.ReadLine() is string line)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (line.Length > RuntimeConfigBuilder.MaximumLineCharacters || lines.Count >= RuntimeConfigBuilder.MaximumInputLines)
+            {
+                throw new InvalidDataException("Configuration exceeds the runtime YAML line limits.");
+            }
+            lines.Add(line);
+        }
+
+        YamlStructureDocument document = YamlStructureDocument.Read(lines, cancellationToken);
+        document.RequireMappingScope();
+        if (!document.Roots.Any(node => ProfileRootKeys.Contains(node.Key)))
         {
             throw new InvalidDataException("The file does not look like a Mihomo configuration.");
         }
@@ -579,14 +332,6 @@ public sealed class ConfigurationStore
             subscriptionUri,
             stored.LastRefreshed,
             stored.IsActive);
-    }
-
-    private static void ValidateSubscriptionUri(Uri subscriptionUri)
-    {
-        if (!subscriptionUri.IsAbsoluteUri || subscriptionUri.Scheme is not ("https" or "http"))
-        {
-            throw new InvalidDataException("Subscription URL must be an absolute HTTP or HTTPS URL.");
-        }
     }
 
     private async Task ValidateCandidateBytesAsync(
@@ -698,9 +443,6 @@ public sealed class ConfigurationStore
         return Path.Combine(_paths.ConfigurationsRoot, $"{id}.json");
     }
 
-    private string PersistentBackupPath(Guid backupId) =>
-        Path.Combine(_paths.ConfigurationSwitchBackupsRoot, $"{backupId:N}.json");
-
     private string ValidateConfigurationPath(string path)
     {
         if (!IsConfigurationPathAllowed(path))
@@ -726,37 +468,6 @@ public sealed class ConfigurationStore
     private static bool IsValidProfileId(string id) =>
         id.Length == 16 && id.All(Uri.IsHexDigit);
 
-    private static HttpClient CreateSubscriptionClient(HttpMessageHandler? handler = null)
-    {
-        HttpClient client = handler is null ? new HttpClient() : new HttpClient(handler, disposeHandler: false);
-        client.Timeout = Timeout.InfiniteTimeSpan;
-        client.DefaultRequestHeaders.UserAgent.ParseAdd(BundledMihomo.UserAgent);
-        return client;
-    }
-
-    private async Task<byte[]> DownloadSubscriptionContentAsync(
-        HttpClient httpClient,
-        Uri subscriptionUri,
-        CancellationToken cancellationToken)
-    {
-        using CancellationTokenSource deadline = new(_subscriptionTimeout, _timeProvider);
-        using CancellationTokenSource linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
-        try
-        {
-            using HttpResponseMessage response = await httpClient.GetAsync(
-                subscriptionUri,
-                HttpCompletionOption.ResponseHeadersRead,
-                linked.Token);
-            response.EnsureSuccessStatusCode();
-            await using Stream responseStream = await response.Content.ReadAsStreamAsync(linked.Token);
-            return await ReadBytesWithLimitAsync(responseStream, linked.Token);
-        }
-        catch (OperationCanceledException exception) when (!cancellationToken.IsCancellationRequested && deadline.IsCancellationRequested)
-        {
-            throw new TimeoutException("订阅下载超过 30 秒，请检查网络后重试。", exception);
-        }
-    }
-
     private static async Task<byte[]> ReadBytesWithLimitAsync(Stream source, CancellationToken cancellationToken)
     {
         using MemoryStream buffer = new MemoryStream();
@@ -775,35 +486,6 @@ public sealed class ConfigurationStore
             }
 
             await buffer.WriteAsync(chunk.AsMemory(0, count), cancellationToken);
-        }
-    }
-
-    private static async Task<byte[]?> ComputeFileHashAsync(string path, CancellationToken cancellationToken)
-    {
-        FileInfo fileInfo = new FileInfo(path);
-        if (!fileInfo.Exists || fileInfo.Length > MaxConfigurationBytes)
-        {
-            return null;
-        }
-
-        try
-        {
-            await using FileStream stream = new FileStream(
-                path,
-                FileMode.Open,
-                FileAccess.Read,
-                FileShare.Read,
-                64 * 1024,
-                FileOptions.Asynchronous | FileOptions.SequentialScan);
-            return await SHA256.HashDataAsync(stream, cancellationToken);
-        }
-        catch (FileNotFoundException)
-        {
-            return null;
-        }
-        catch (DirectoryNotFoundException)
-        {
-            return null;
         }
     }
 
@@ -830,14 +512,6 @@ public sealed class ConfigurationStore
 
         public bool IsActive { get; set; }
     }
-
-    private sealed record PersistedConfigurationProfileBackup(
-        int SchemaVersion,
-        Guid BackupId,
-        string ProfileId,
-        string Extension,
-        byte[]? ConfigurationBytes,
-        byte[]? MetadataBytes);
 
     private sealed record PersistedConfigurationProfile(
         string Id,

@@ -37,7 +37,6 @@
 4. 0.3.0 技术设计与交付计划。
 5. 本 Agent Vibe。
 
-实现与编码工作使用仓库要求的 gpt-5.6-luna、reasoning effort max。
 
 ## 绝对边界
 

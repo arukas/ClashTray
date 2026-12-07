@@ -29,7 +29,7 @@ public sealed class MihomoConfigurationCandidateValidator : IConfigurationCandid
         }
 
         await ManagedCoreVerifier.ValidateAsync(_paths, cancellationToken);
-        string runtimeDirectory = Path.Combine(_paths.RuntimeRoot, "mihomo");
+        string runtimeDirectory = _paths.MihomoWorkingDirectory;
         string runtimeCandidatePath = Path.Combine(
             runtimeDirectory,
             $"candidate-config-{Guid.NewGuid():N}.yaml");
@@ -42,17 +42,9 @@ public sealed class MihomoConfigurationCandidateValidator : IConfigurationCandid
                 externalUiPath: _paths.ExternalUiRoot,
                 cancellationToken: cancellationToken);
 
-            // The generated runtime configuration points external-ui at the managed
-            // dashboard. Mihomo 1.19.31+ rejects configured paths outside the user
-            // home unless they are explicitly listed in SAFE_PATHS; the core start
-            // path already passes this same directory.
             await using MihomoProcessManager validator = new MihomoProcessManager();
-            bool valid = await validator.ValidateAsync(
-                executablePath,
-                runtimeCandidatePath,
-                runtimeDirectory,
-                _paths.ExternalUiRoot,
-                cancellationToken);
+            MihomoProcessOptions options = new(executablePath, runtimeCandidatePath, runtimeDirectory, _paths.ExternalUiRoot);
+            bool valid = await validator.ValidateAsync(options, cancellationToken);
             if (!valid)
             {
                 throw new InvalidDataException("Mihomo 拒绝了候选配置。");

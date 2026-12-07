@@ -125,11 +125,13 @@ public sealed class LocalizationResourceTests
     [TestMethod]
     public void AppCodeContainsNoChineseIdeographsOutsideTheSmokeTest()
     {
+        string smokeDirectory = Path.Combine(RepositoryRoot, "src", "ClashTray.App", "Shell", "SmokeTests")
+            + Path.DirectorySeparatorChar;
         foreach (string file in EnumerateAppSourceFiles("*.cs"))
         {
             // The smoke test's synthetic configuration names and log samples are
             // data for rendering checks, not UI text, and stay Chinese.
-            if (string.Equals(Path.GetFileName(file), "MainWindow.SmokeTest.cs", StringComparison.OrdinalIgnoreCase))
+            if (file.StartsWith(smokeDirectory, StringComparison.OrdinalIgnoreCase))
             {
                 continue;
             }

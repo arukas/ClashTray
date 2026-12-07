@@ -1,4 +1,6 @@
 using ClashTray.Contracts;
+using ClashTray.Testing;
+using System.Text;
 using System.Text.Json;
 
 namespace ClashTray.Core.Tests;
@@ -303,6 +305,28 @@ public sealed class ConfigurationStoreTests
         }
     }
 
+    [TestMethod]
+    public async Task SubscriptionWithOnlyRulesImportsAndAnErrorResponsePreservesTheProfile()
+    {
+        string root = TestFixtureDirectory.Create();
+        await TestFixtureDirectory.RunAsync(root, async () =>
+        {
+            AppPaths paths = new(Path.Combine(root, "local"), Path.Combine(root, "program"));
+            const string ruleProfile = "\uFEFF---\n'rules':\n- MATCH,DIRECT\n";
+            using SubscriptionHandler handler = new() { ResponseBody = ruleProfile };
+            ConfigurationStore store = new(paths, handler);
+            Uri uri = new("https://subscription.invalid/rules");
+            ConfigurationProfile imported = await store.ImportSubscriptionAsync(uri);
+            byte[] saved = await File.ReadAllBytesAsync(imported.Path);
+            CollectionAssert.AreEqual(Encoding.UTF8.GetBytes(ruleProfile), saved);
+
+            handler.ResponseBody = "error: 'mixed-port: unavailable'\n# proxies: []\n";
+            await Assert.ThrowsExactlyAsync<InvalidDataException>(() => store.ImportSubscriptionAsync(uri));
+            CollectionAssert.AreEqual(saved, await File.ReadAllBytesAsync(imported.Path));
+            Assert.AreEqual(imported.LastRefreshed, (await store.ListAsync()).Single().LastRefreshed);
+        });
+    }
+
     private sealed class CandidateValidator : IConfigurationCandidateValidator
     {
         public bool Reject { get; set; }
@@ -322,6 +346,38 @@ public sealed class ConfigurationStoreTests
     public void ValidateYamlAcceptsMihomoConfiguration()
     {
         ConfigurationStore.ValidateYaml("mixed-port: 7890\nmode: rule\n"u8);
+    }
+
+    [TestMethod]
+    public async Task UnchangedSubscriptionRestoresDownloadedBytesIfFileChangesBeforeCommit()
+    {
+        string root = TestFixtureDirectory.Create();
+        await TestFixtureDirectory.RunAsync(root, async () =>
+        {
+            AppPaths paths = new(Path.Combine(root, "local"), Path.Combine(root, "program"));
+            using SubscriptionHandler handler = new();
+            ConfigurationStore store = new(paths, handler);
+            Uri uri = new("https://subscription.invalid/rules");
+            ConfigurationProfile profile = await store.ImportSubscriptionAsync(uri);
+            SubscriptionDownload pending = await store.DownloadSubscriptionAsync(uri, profile.Name);
+            Assert.IsFalse(pending.ContentChanged);
+            await File.WriteAllTextAsync(profile.Path, "rules: []\n");
+
+            ConfigurationImportResult result = await store.CommitSubscriptionDownloadAsync(pending, profile);
+
+            Assert.IsTrue(result.ContentChanged);
+            Assert.AreEqual(handler.ResponseBody, await File.ReadAllTextAsync(profile.Path));
+        });
+    }
+
+    [TestMethod]
+    [DataRow("https://example.invalid/profile")]
+    [DataRow("# mixed-port: 7890\n")]
+    [DataRow("error:\n  rules: []\n")]
+    [DataRow("rules: []\n- MATCH,DIRECT\n")]
+    public void ImportRejectsTextWithoutAMihomoRootOrWithAnInvalidSequence(string text)
+    {
+        Assert.ThrowsExactly<InvalidDataException>(() => ConfigurationStore.ValidateYaml(Encoding.UTF8.GetBytes(text)));
     }
 
     [TestMethod]
@@ -420,6 +476,7 @@ public sealed class ConfigurationStoreTests
                 false);
 
             await Assert.ThrowsExactlyAsync<InvalidDataException>(() => store.DeleteAsync(profile));
+            Assert.AreEqual("mixed-port: 7890\n", await File.ReadAllTextAsync(configurationPath));
             Assert.AreEqual("keep", await File.ReadAllTextAsync(outsidePath));
         }
         finally

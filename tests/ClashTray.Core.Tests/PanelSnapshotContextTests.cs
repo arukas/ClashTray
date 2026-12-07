@@ -58,4 +58,33 @@ public sealed class PanelSnapshotContextTests
         Assert.AreEqual(EndpointId.Local, previous.CommandTarget.EndpointId);
         Assert.AreSame(app.LocalDevice, current.Device);
     }
+
+    [TestMethod]
+    [DataRow(EndpointKind.Local, CoreState.Starting, EndpointSessionState.Connecting, true, false, false)]
+    [DataRow(EndpointKind.Local, CoreState.Running, EndpointSessionState.Connected, true, true, true)]
+    [DataRow(EndpointKind.Remote, CoreState.Running, EndpointSessionState.Connected, true, false, true)]
+    [DataRow(EndpointKind.Remote, CoreState.Running, EndpointSessionState.Connected, false, false, false)]
+    [DataRow(EndpointKind.Remote, CoreState.Running, EndpointSessionState.Reconnecting, true, false, false)]
+    public void HeaderActionsUseTheDisplayedControllerAndItsConfirmedCapabilities(
+        EndpointKind kind, CoreState state, EndpointSessionState session, bool grantsMode, bool canManageCore, bool canSwitch)
+    {
+        RuntimeSnapshot local = new(new(state, null, null, ProxyMode.Global, 0, 0, 0, 0, 0, 0, null),
+            SystemProxyState.Off, TunState.Off, SubscriptionState.Idle, [], [], [], [], [], [], [], [], null);
+        AppSnapshot snapshot = RuntimeSnapshotAdapter.ToAppSnapshot(local, new());
+        ControllerSessionSnapshot controller = snapshot.ActiveController with
+        {
+            Endpoint = snapshot.ActiveController.Endpoint with { Kind = kind, Id = kind == EndpointKind.Local ? EndpointId.Local : new("remote") },
+            Capabilities = grantsMode ? EndpointCapability.SwitchMode : EndpointCapability.None,
+            State = session,
+            Generation = 17
+        };
+        PanelSnapshotContext context = PanelSnapshotContext.Create(snapshot with { ActiveController = controller });
+        PanelHeaderPresentation header = new(context, 9001, hasDashboard: true);
+
+        Assert.AreEqual(canManageCore, header.CanManageCore);
+        Assert.AreEqual(canSwitch, header.CanSwitchMode);
+        Assert.AreEqual(canSwitch ? context.CommandTarget : (EndpointCommandTarget?)null, context.ModeSwitchTarget);
+        Assert.AreEqual(state == CoreState.Running ? ProxyMode.Global : (ProxyMode?)null, header.SelectedMode);
+        Assert.AreEqual(kind == EndpointKind.Local && state == CoreState.Running ? 9001 : (int?)null, header.DashboardPort);
+    }
 }

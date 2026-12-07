@@ -58,17 +58,14 @@ internal sealed class SubscriptionRefreshCoordinator
     }
 
     [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Subscription refresh runs unattended; every failure is converted into a typed per-profile result and state update.")]
-    public async Task CommitCoreLockedAsync(
+    public async Task<ConfigurationProfile> CommitCoreLockedAsync(
         ConfigurationProfile profile,
         SubscriptionDownload download,
         OperationGate.Lease operationLease,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(download);
-        if (profile.SubscriptionUri is null)
-        {
-            return;
-        }
+        ArgumentNullException.ThrowIfNull(profile);
 
         // The persisted settings selection is authoritative. Legacy IsActive
         // metadata on a profile must not cause an inactive subscription to be
@@ -175,6 +172,7 @@ internal sealed class SubscriptionRefreshCoordinator
             }
 
             _updateSubscriptionState(SubscriptionState.Succeeded, null);
+            return update.Profile;
         }
         catch (Exception exception)
         {
