@@ -38,6 +38,8 @@ Get-FileHash .\packaging\out\0.3.6\full\ClashTray-0.3.6-win-x64-Full.exe -Algori
 
 0.3.11 发布时，用户明确要求将当前改动合并到 master 并发布正式版；本次以自动化门禁及正式 tag 的 Release 流水线为发布依据。该例外仅适用于 0.3.11，仓库未执行实机验收；未执行的场景见 [0.3.11 发布验收记录](0.3.11-release-acceptance-2026-12-05.md)。
 
+0.3.12 正式版经维护者确认，以本地自动化验收和标签触发的 Release 流水线为发布依据。本轮验证结果和待实测场景见 [0.3.12 发布说明](releases/0.3.12.md)。
+
 交互式卸载提供保留数据、删除数据和取消三个选项。静默卸载默认保留配置、订阅和日志。无人值守调用可使用 `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG="绝对日志路径"`，并检查退出代码和日志。用户确认且桌面应用退出后，卸载阶段 `usUninstall` 通过运行中的服务确认 Mihomo 已停止、TUN 已关闭，随后停止服务并等待 SCM 确认。`--restore-owned-proxy` 在删除服务注册与文件前恢复 ClashTray 写入的系统代理。返回 1 表示恢复失败，卸载中止并保留恢复记录。返回 2 表示其他客户端已接管，保留当前代理值。 [Inno Setup 卸载参数](https://jrsoftware.org/ishelp/topic_uninstcmdline.htm)
 
 升级安装在停止服务前检查既有备份。确认停止后暂存旧 `App`、`Service`、`core` 和 `ui` 目录。升级沿用原服务注册，更新映像路径与参数，并在 Inno Setup 提交安装前运行 `--verify-service`。校验失败时先由 Inno 回滚本次写入，再恢复原目录、映像路径和服务运行状态。
