@@ -25,6 +25,7 @@ public sealed partial class SettingsPage : UserControl
         _runtime = runtime;
         _commands = new(runtime);
         InitializeComponent();
+        RestoreSystemProxyButton.Content = LocalizationService.Get("MenuRestoreSystemProxy");
         EndpointSection.Initialize(runtime, _commands);
         ProviderSection.Initialize(_commands);
         CoreUpdateSection.Initialize(_commands);
@@ -39,7 +40,7 @@ public sealed partial class SettingsPage : UserControl
         Loaded += (_, _) => _commands.Activate();
         Unloaded += (_, _) => _commands.Deactivate();
         LoadSettings(runtime.Settings);
-        EndpointSection.UpdateEndpointList(runtime.Endpoints);
+        EndpointSection.RefreshEndpointList();
         UpdateNetworkConfigurationState(runtime.Snapshot);
     }
 
@@ -53,7 +54,7 @@ public sealed partial class SettingsPage : UserControl
         UpdateNetworkConfigurationState(snapshot);
         ProviderSection.UpdateSnapshot(context);
         NetworkRuleSection.UpdateSnapshot(snapshot);
-        EndpointSection.UpdateEndpointList(_runtime.Endpoints);
+        EndpointSection.UpdateEndpointList(context.Endpoints, context.Controller.Endpoint.Id, context.Controller.State);
     }
 
     private void PresentSectionStatus(string? message) => StatusText.Text = message;
@@ -100,9 +101,14 @@ public sealed partial class SettingsPage : UserControl
                     : $"{LocalizationService.Get("SettingsSaved")} {LocalizationService.Get("LanguageRestartPrompt")}";
             }
         }
-        else if (result.CanPresent)
+        else
         {
-            StatusText.Text = LocalizationService.Format("SettingsSaveFailedFormat", result.Error ?? string.Empty);
+            _edit.RejectSave(_runtime.Settings, submission.Checkpoint);
+            if (result.CanPresent)
+            {
+                PresentDraft();
+                StatusText.Text = LocalizationService.Format("SettingsSaveFailedFormat", result.Error ?? string.Empty);
+            }
         }
         SaveSettingsButton.IsEnabled = !_saving;
         SaveNetworkSettingsButton.IsEnabled = !_saving;
@@ -168,11 +174,26 @@ public sealed partial class SettingsPage : UserControl
         }
 
         bool enabled = SystemProxySwitch.IsOn;
-        if (enabled == (_runtime.Snapshot.SystemProxy == SystemProxyState.On))
+        SystemProxyState observed = _runtime.Snapshot.SystemProxy;
+        if (observed == SystemProxyState.RestoreRequired || enabled == (observed == SystemProxyState.On))
         {
             return;
         }
 
+        await ApplySystemProxyFromSettingsAsync(enabled);
+    }
+
+    private async void RestoreSystemProxyButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_applyingNetworkControl && _runtime.Snapshot.SystemProxy == SystemProxyState.RestoreRequired
+            && _runtime.AppSnapshot.ActiveController.Endpoint.Kind == EndpointKind.Local)
+        {
+            await ApplySystemProxyFromSettingsAsync(false);
+        }
+    }
+
+    private async Task ApplySystemProxyFromSettingsAsync(bool enabled)
+    {
         UpdateNetworkConfigurationState(_runtime.Snapshot);
         Task<PageCommandResult> pending = _commands.SetSystemProxyAsync(enabled);
         UpdateNetworkConfigurationState(_runtime.Snapshot);
@@ -225,11 +246,11 @@ public sealed partial class SettingsPage : UserControl
             TcpConcurrent = TcpConcurrentSwitch.IsOn,
             DisconnectConnectionsAfterProxySwitch = DisconnectAfterProxySwitch.IsOn,
             ControllerPortConflictPolicy = ParseControllerPortConflictPolicy((ControllerPortPolicyBox.SelectedItem as ComboBoxItem)?.Tag?.ToString()),
-            LogLevel = (LogLevelBox.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? _edit.Values.LogLevel,
-            Theme = (ThemeBox.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? _edit.Values.Theme,
-            Language = (LanguageBox.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? _edit.Values.Language,
-            TunStack = (TunStackBox.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? _edit.Values.TunStack,
-            BypassList = BypassListBox.Text.Trim()
+            LogLevel = ReadChoice(LogLevelBox, _edit.Values.LogLevel),
+            Theme = ReadChoice(ThemeBox, _edit.Values.Theme),
+            Language = ReadChoice(LanguageBox, _edit.Values.Language),
+            TunStack = ReadChoice(TunStackBox, _edit.Values.TunStack),
+            BypassList = BypassListBox.Text == _edit.Values.BypassList ? _edit.Values.BypassList : BypassListBox.Text.Trim()
         };
         _edit.Capture(values, NumberControls().ToDictionary(pair => pair.Field, pair => ReadNumberInput(pair.Control)));
     }
@@ -248,9 +269,7 @@ public sealed partial class SettingsPage : UserControl
         // NumberBox.Value may lag the focused input. Read the visible template
         // TextBox before merging snapshots or saving; never force a focus change.
         string text = FindNumberTextBox(control)?.Text ?? control.Text;
-        bool pending = !double.TryParse(text, NumberStyles.Number, CultureInfo.CurrentCulture, out double parsed)
-            || parsed != control.Value;
-        return new(control.Value, text, pending);
+        return SettingsNumberInput.FromControl(control.Value, text, CultureInfo.CurrentCulture);
     }
 
     private static TextBox? FindNumberTextBox(DependencyObject parent, int depth = 0)
@@ -281,7 +300,7 @@ public sealed partial class SettingsPage : UserControl
             if (!number.IsModified && control.Value != number.Input.Value) { control.Value = number.Input.Value; }
         }
         SetChoice(ControllerPortPolicyBox, settings.ControllerPortConflictPolicy == ControllerPortConflictPolicy.Fixed ? "fixed" : "automatic");
-        if (BypassListBox.Text.Trim() != settings.BypassList) { BypassListBox.Text = settings.BypassList; }
+        if (BypassListBox.Text != settings.BypassList && BypassListBox.Text.Trim() != settings.BypassList) { BypassListBox.Text = settings.BypassList; }
         SetChoice(TunStackBox, settings.TunStack);
         SetChoice(LogLevelBox, settings.LogLevel);
         SetChoice(LanguageBox, settings.Language);
@@ -296,11 +315,20 @@ public sealed partial class SettingsPage : UserControl
         if (control.IsOn != value) { control.IsOn = value; }
     }
 
+    private static bool ChoiceMatches(string? tag, string value) =>
+        string.Equals(tag, value.Trim(), StringComparison.OrdinalIgnoreCase);
+
+    private static string ReadChoice(ComboBox control, string current)
+    {
+        string? tag = (control.SelectedItem as ComboBoxItem)?.Tag?.ToString();
+        return tag is null || ChoiceMatches(tag, current) ? current : tag;
+    }
+
     private static void SetChoice(ComboBox control, string value)
     {
-        if ((control.SelectedItem as ComboBoxItem)?.Tag?.ToString() != value)
+        if (!ChoiceMatches((control.SelectedItem as ComboBoxItem)?.Tag?.ToString(), value))
         {
-            control.SelectedItem = control.Items.OfType<ComboBoxItem>().FirstOrDefault(item => item.Tag?.ToString() == value)
+            control.SelectedItem = control.Items.OfType<ComboBoxItem>().FirstOrDefault(item => ChoiceMatches(item.Tag?.ToString(), value))
                 ?? control.Items.FirstOrDefault();
         }
     }
@@ -326,6 +354,8 @@ public sealed partial class SettingsPage : UserControl
             SystemProxyStateText.Text = LocalizationService.Get(presentation.SystemProxy.StateKey);
             SystemProxySwitch.IsOn = presentation.SystemProxy.IsOn;
             SystemProxySwitch.IsEnabled = presentation.SystemProxy.IsEnabled;
+            RestoreSystemProxyButton.Visibility = presentation.ShowSystemProxyRestore ? Visibility.Visible : Visibility.Collapsed;
+            RestoreSystemProxyButton.IsEnabled = presentation.ShowSystemProxyRestore && !_applyingNetworkControl;
             TunStateText.Text = LocalizationService.Get(presentation.Tun.StateKey);
             TunSwitch.IsOn = presentation.Tun.IsOn;
             TunSwitch.IsEnabled = presentation.Tun.IsEnabled;

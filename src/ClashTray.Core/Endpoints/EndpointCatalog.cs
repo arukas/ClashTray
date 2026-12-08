@@ -15,8 +15,8 @@ public sealed class EndpointCatalog
     public EndpointCatalog(EndpointStore store, EndpointDescriptor localEndpoint)
     {
         _store = store ?? throw new ArgumentNullException(nameof(store));
-        _localEndpoint = localEndpoint ?? throw new ArgumentNullException(nameof(localEndpoint));
-        ValidateLocalEndpoint(localEndpoint);
+        EndpointDescriptorValidator.ValidatePermanentLocal(localEndpoint);
+        _localEndpoint = localEndpoint;
     }
 
     public EndpointDescriptor LocalEndpoint => _localEndpoint;
@@ -28,18 +28,5 @@ public sealed class EndpointCatalog
         List<EndpointDescriptor> endpoints = [_localEndpoint];
         endpoints.AddRange(remote.Endpoints.Select(record => record.Descriptor));
         return new EndpointCatalogLoadResult(endpoints, remote.Status, remote.Message);
-    }
-
-    private static void ValidateLocalEndpoint(EndpointDescriptor endpoint)
-    {
-        if (endpoint.Id != EndpointId.Local
-            || endpoint.Kind != EndpointKind.Local)
-        {
-            throw new ArgumentException(
-                "Endpoint catalog requires the permanent local endpoint.",
-                nameof(endpoint));
-        }
-
-        EndpointDescriptorValidator.ValidateForActiveSession(endpoint);
     }
 }

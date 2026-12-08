@@ -41,6 +41,8 @@ public sealed record AppSettingsPatch(
     SettingPatchValue<string> Language = default,
     SettingPatchValue<string> TunStack = default)
 {
+    private static readonly AppSettingsPatch Empty = new();
+
     public bool IsEmpty =>
         !ActiveConfigurationId.IsSpecified
         && !StartWithWindows.IsSpecified
@@ -93,39 +95,43 @@ public sealed record AppSettingsPatch(
         };
     }
 
-    public static AppSettingsPatch Diff(AppSettings baseline, AppSettings proposed)
+    public static AppSettingsPatch Diff(AppSettings baseline, AppSettings proposed) =>
+        Empty.WithChanges(baseline, proposed);
+
+    // Preserve previously captured fields when this observation changes a different control.
+    internal AppSettingsPatch WithChanges(AppSettings baseline, AppSettings proposed)
     {
         ArgumentNullException.ThrowIfNull(baseline);
         ArgumentNullException.ThrowIfNull(proposed);
 
         return new AppSettingsPatch(
-            Changed(baseline.ActiveConfigurationId, proposed.ActiveConfigurationId),
-            Changed(baseline.StartWithWindows, proposed.StartWithWindows),
-            Changed(baseline.StartCoreAutomatically, proposed.StartCoreAutomatically),
-            Changed(baseline.HttpPort, proposed.HttpPort),
-            Changed(baseline.SocksPort, proposed.SocksPort),
-            Changed(baseline.MixedPort, proposed.MixedPort),
-            Changed(baseline.ControllerPort, proposed.ControllerPort),
-            Changed(baseline.ControllerPortConflictPolicy, proposed.ControllerPortConflictPolicy),
-            Changed(baseline.AllowLan, proposed.AllowLan),
-            Changed(baseline.Ipv6, proposed.Ipv6),
-            Changed(baseline.TcpConcurrent, proposed.TcpConcurrent),
-            Changed(baseline.LogLevel, proposed.LogLevel),
-            Changed(baseline.BypassList, proposed.BypassList),
-            Changed(baseline.SubscriptionRefreshHours, proposed.SubscriptionRefreshHours),
-            Changed(baseline.Theme, proposed.Theme),
-            Changed(baseline.SystemProxyEnabled, proposed.SystemProxyEnabled),
-            Changed(baseline.TunEnabled, proposed.TunEnabled),
+            Changed(baseline.ActiveConfigurationId, proposed.ActiveConfigurationId, ActiveConfigurationId),
+            Changed(baseline.StartWithWindows, proposed.StartWithWindows, StartWithWindows),
+            Changed(baseline.StartCoreAutomatically, proposed.StartCoreAutomatically, StartCoreAutomatically),
+            Changed(baseline.HttpPort, proposed.HttpPort, HttpPort),
+            Changed(baseline.SocksPort, proposed.SocksPort, SocksPort),
+            Changed(baseline.MixedPort, proposed.MixedPort, MixedPort),
+            Changed(baseline.ControllerPort, proposed.ControllerPort, ControllerPort),
+            Changed(baseline.ControllerPortConflictPolicy, proposed.ControllerPortConflictPolicy, ControllerPortConflictPolicy),
+            Changed(baseline.AllowLan, proposed.AllowLan, AllowLan),
+            Changed(baseline.Ipv6, proposed.Ipv6, Ipv6),
+            Changed(baseline.TcpConcurrent, proposed.TcpConcurrent, TcpConcurrent),
+            Changed(baseline.LogLevel, proposed.LogLevel, LogLevel),
+            Changed(baseline.BypassList, proposed.BypassList, BypassList),
+            Changed(baseline.SubscriptionRefreshHours, proposed.SubscriptionRefreshHours, SubscriptionRefreshHours),
+            Changed(baseline.Theme, proposed.Theme, Theme),
+            Changed(baseline.SystemProxyEnabled, proposed.SystemProxyEnabled, SystemProxyEnabled),
+            Changed(baseline.TunEnabled, proposed.TunEnabled, TunEnabled),
             Changed(
                 baseline.DisconnectConnectionsAfterProxySwitch,
-                proposed.DisconnectConnectionsAfterProxySwitch),
-            Changed(baseline.NakhimovUnlocked, proposed.NakhimovUnlocked),
-            Changed(baseline.Language, proposed.Language),
-            Changed(baseline.TunStack, proposed.TunStack));
+                proposed.DisconnectConnectionsAfterProxySwitch, DisconnectConnectionsAfterProxySwitch),
+            Changed(baseline.NakhimovUnlocked, proposed.NakhimovUnlocked, NakhimovUnlocked),
+            Changed(baseline.Language, proposed.Language, Language),
+            Changed(baseline.TunStack, proposed.TunStack, TunStack));
     }
 
-    private static SettingPatchValue<T> Changed<T>(T baseline, T proposed) =>
+    private static SettingPatchValue<T> Changed<T>(T baseline, T proposed, SettingPatchValue<T> previous) =>
         EqualityComparer<T>.Default.Equals(baseline, proposed)
-            ? default
+            ? previous
             : SettingPatchValue.Set(proposed);
 }

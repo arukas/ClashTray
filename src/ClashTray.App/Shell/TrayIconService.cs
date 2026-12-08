@@ -6,6 +6,8 @@ namespace ClashTray.App;
 
 internal sealed class TrayIconService : IDisposable
 {
+    internal delegate bool NotifyIcon(uint message, ref NativeMethods.NotifyIconData data);
+    private readonly NotifyIcon _notifyIcon;
     private const uint CallbackMessage = NativeMethods.WM_USER + 0x2A1;
     private readonly IntPtr _windowHandle;
     private readonly NativeMethods.WindowProc _windowProc;
@@ -24,8 +26,10 @@ internal sealed class TrayIconService : IDisposable
     public TrayIconService(
         Microsoft.UI.Xaml.Window window,
         Action<TrayInteraction> interactionHandler,
-        Action deactivationHandler)
+        Action deactivationHandler,
+        NotifyIcon? notifyIcon = null)
     {
+        _notifyIcon = notifyIcon ?? NativeMethods.Shell_NotifyIcon;
         _windowHandle = WindowNative.GetWindowHandle(window);
         _interactionHandler = interactionHandler;
         _deactivationHandler = deactivationHandler;
@@ -63,16 +67,20 @@ internal sealed class TrayIconService : IDisposable
             GuidItem = IconIdentity,
             CallbackMessage = CallbackMessage,
             IconHandle = LoadTrayIcon(),
-            Tip = string.Empty,
+            Tip = Tooltip(State),
             Info = string.Empty,
             InfoTitle = string.Empty
         };
-        _installed = NativeMethods.Shell_NotifyIcon(NativeMethods.NIM_ADD, ref _data);
+        _installed = _notifyIcon(NativeMethods.NIM_ADD, ref _data);
         if (_installed)
         {
             _data.TimeoutOrVersion = NativeMethods.NOTIFYICON_VERSION_4;
-            _version4 = NativeMethods.Shell_NotifyIcon(NativeMethods.NIM_SETVERSION, ref _data);
-            SetState(TrayState.Stopped);
+            _version4 = _notifyIcon(NativeMethods.NIM_SETVERSION, ref _data);
+        }
+        else
+        {
+            _version4 = false;
+            ReleaseIcon();
         }
     }
 
@@ -96,7 +104,7 @@ internal sealed class TrayIconService : IDisposable
 
         ReleaseIcon();
         _data.IconHandle = LoadTrayIcon();
-        NativeMethods.Shell_NotifyIcon(NativeMethods.NIM_MODIFY, ref _data);
+        _notifyIcon(NativeMethods.NIM_MODIFY, ref _data);
     }
 
     public void SetState(TrayState state)
@@ -114,18 +122,20 @@ internal sealed class TrayIconService : IDisposable
             _data.IconHandle = LoadTrayIcon();
         }
 
-        _data.Tip = state switch
-        {
-            TrayState.Connecting => LocalizationService.Get("TrayTooltipConnecting"),
-            TrayState.Running => LocalizationService.Get("TrayTooltipRunning"),
-            TrayState.SystemProxy => LocalizationService.Get("TrayTooltipSystemProxy"),
-            TrayState.Tun => LocalizationService.Get("TrayTooltipTun"),
-            TrayState.Paused => LocalizationService.Get("TrayTooltipPaused"),
-            TrayState.Error => LocalizationService.Get("TrayTooltipError"),
-            _ => LocalizationService.Get("TrayTooltipStopped")
-        };
-        NativeMethods.Shell_NotifyIcon(NativeMethods.NIM_MODIFY, ref _data);
+        _data.Tip = Tooltip(state);
+        _notifyIcon(NativeMethods.NIM_MODIFY, ref _data);
     }
+
+    private static string Tooltip(TrayState state) => state switch
+    {
+        TrayState.Connecting => LocalizationService.Get("TrayTooltipConnecting"),
+        TrayState.Running => LocalizationService.Get("TrayTooltipRunning"),
+        TrayState.SystemProxy => LocalizationService.Get("TrayTooltipSystemProxy"),
+        TrayState.Tun => LocalizationService.Get("TrayTooltipTun"),
+        TrayState.Paused => LocalizationService.Get("TrayTooltipPaused"),
+        TrayState.Error => LocalizationService.Get("TrayTooltipError"),
+        _ => LocalizationService.Get("TrayTooltipStopped")
+    };
 
     public bool TryGetIconRect(out NativeMethods.Rect rect)
     {
@@ -151,32 +161,33 @@ internal sealed class TrayIconService : IDisposable
         _data.InfoFlags = NativeMethods.NIIF_INFO | NativeMethods.NIIF_RESPECT_QUIET_TIME;
         uint flags = _data.Flags;
         _data.Flags |= NativeMethods.NIF_INFO;
-        _ = NativeMethods.Shell_NotifyIcon(NativeMethods.NIM_MODIFY, ref _data);
+        _ = _notifyIcon(NativeMethods.NIM_MODIFY, ref _data);
         _data.Flags = flags;
         _data.InfoTitle = string.Empty;
         _data.Info = string.Empty;
         _data.InfoFlags = 0;
     }
 
-    public void ShowContextMenu(IReadOnlyList<(uint Id, string Text)> items)
+    public TrayCommand ShowContextMenu(IReadOnlyList<TrayMenuItem> items)
     {
         nint menu = NativeMethods.CreatePopupMenu();
         if (menu == IntPtr.Zero)
         {
-            return;
+            return TrayCommand.Separator;
         }
 
         try
         {
-            foreach ((uint Id, string Text) item in items)
+            foreach (TrayMenuItem item in items)
             {
-                if (item.Id == 0)
+                if (item.Command == TrayCommand.Separator)
                 {
                     NativeMethods.AppendMenu(menu, NativeMethods.MF_SEPARATOR, 0, null);
                 }
                 else
                 {
-                    NativeMethods.AppendMenu(menu, NativeMethods.MF_STRING, item.Id, item.Text);
+                    NativeMethods.AppendMenu(menu, item.Enabled ? NativeMethods.MF_STRING : NativeMethods.MF_GRAYED,
+                        (uint)item.Command, LocalizationService.Get(item.ResourceKey));
                 }
             }
 
@@ -191,18 +202,13 @@ internal sealed class TrayIconService : IDisposable
                 _windowHandle,
                 IntPtr.Zero);
             NativeMethods.PostMessage(_windowHandle, NativeMethods.WM_NULL, IntPtr.Zero, IntPtr.Zero);
-            if (selected != 0)
-            {
-                MenuItemSelected?.Invoke(selected);
-            }
+            return (TrayCommand)selected;
         }
         finally
         {
             NativeMethods.DestroyMenu(menu);
         }
     }
-
-    public event Action<uint>? MenuItemSelected;
 
     public void Dispose()
     {
@@ -214,7 +220,7 @@ internal sealed class TrayIconService : IDisposable
         _disposed = true;
         if (_installed)
         {
-            NativeMethods.Shell_NotifyIcon(NativeMethods.NIM_DELETE, ref _data);
+            _notifyIcon(NativeMethods.NIM_DELETE, ref _data);
             _installed = false;
         }
 
@@ -257,7 +263,14 @@ internal sealed class TrayIconService : IDisposable
 
     private IntPtr LoadTrayIcon()
     {
-        string assetName = State switch
+        nint handle = LoadTrayAsset(State, _assetTheme, NativeMethods.GetDpiForWindow(_windowHandle));
+        _ownsIcon = handle != IntPtr.Zero;
+        return _ownsIcon ? handle : NativeMethods.LoadIcon(IntPtr.Zero, new IntPtr(NativeMethods.IDI_APPLICATION));
+    }
+
+    internal static nint LoadTrayAsset(TrayState state, string theme, uint dpi)
+    {
+        string assetName = state switch
         {
             TrayState.Connecting => "Connecting",
             TrayState.Error => "Error",
@@ -269,34 +282,21 @@ internal sealed class TrayIconService : IDisposable
             AppContext.BaseDirectory,
             "Assets",
             "Themes",
-            _assetTheme,
+            theme,
             "Tray",
             "ico",
             $"ClashTray-Tray-{assetName}.ico");
-        nint handle = NativeMethods.LoadImage(
+        return NativeMethods.LoadImage(
             IntPtr.Zero,
             path,
             NativeMethods.IMAGE_ICON,
-            GetSmallIconWidth(),
-            GetSmallIconHeight(),
+            GetSmallIconMetric(NativeMethods.SM_CXSMICON, dpi),
+            GetSmallIconMetric(NativeMethods.SM_CYSMICON, dpi),
             NativeMethods.LR_LOADFROMFILE);
-        if (handle != IntPtr.Zero)
-        {
-            _ownsIcon = true;
-            return handle;
-        }
-
-        _ownsIcon = false;
-        return NativeMethods.LoadIcon(IntPtr.Zero, new IntPtr(NativeMethods.IDI_APPLICATION));
     }
 
-    private int GetSmallIconWidth() => GetSmallIconMetric(NativeMethods.SM_CXSMICON);
-
-    private int GetSmallIconHeight() => GetSmallIconMetric(NativeMethods.SM_CYSMICON);
-
-    private int GetSmallIconMetric(int metric)
+    private static int GetSmallIconMetric(int metric, uint dpi)
     {
-        uint dpi = NativeMethods.GetDpiForWindow(_windowHandle);
         int value = dpi == 0
             ? NativeMethods.GetSystemMetrics(metric)
             : NativeMethods.GetSystemMetricsForDpi(metric, dpi);

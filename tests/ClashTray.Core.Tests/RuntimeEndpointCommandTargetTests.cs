@@ -110,6 +110,7 @@ public sealed class RuntimeEndpointCommandTargetTests
     private static EndpointCommandTarget CaptureTarget(ClashTrayRuntime runtime)
     {
         ControllerSessionSnapshot snapshot = runtime.AppSnapshot.ActiveController;
+        Assert.AreEqual(EndpointSessionState.Connected, snapshot.State, snapshot.ErrorMessage);
         return new EndpointCommandTarget(snapshot.Endpoint.Id, snapshot.Generation);
     }
 
@@ -263,8 +264,8 @@ public sealed class RuntimeEndpointCommandTargetTests
                 {
                     "/configs" => """{"mode":"rule","tun":{"enable":false}}""",
                     "/proxies" => """{"proxies":{}}""",
-                    "/traffic" => """{"upTotal":0,"downTotal":0,"up":0,"down":0}""",
-                    "/memory" => """{"inuse":0}""",
+                    "/traffic" => """{"upTotal":0,"downTotal":0,"up":0,"down":0}""" + "\n",
+                    "/memory" => """{"inuse":0}""" + "\n",
                     "/connections" => """{"connections":[]}""",
                     "/rules" => """{"rules":[]}""",
                     "/providers/proxies" or "/providers/rules" => """{"providers":{}}""",

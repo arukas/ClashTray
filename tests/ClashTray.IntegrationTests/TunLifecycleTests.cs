@@ -19,6 +19,7 @@ public sealed class TunLifecycleTests
 
         TunShutdownResult result = await TunShutdownGuard.EnsureDisabledAsync(
             api,
+            new ScriptedTunProbe(true),
             CancellationToken.None);
 
         Assert.IsTrue(result.Succeeded);
@@ -38,6 +39,7 @@ public sealed class TunLifecycleTests
 
         TunShutdownResult result = await TunShutdownGuard.EnsureDisabledAsync(
             api,
+            new ScriptedTunProbe(true),
             CancellationToken.None);
 
         Assert.IsFalse(result.Succeeded);
@@ -88,6 +90,37 @@ public sealed class TunLifecycleTests
             {
                 Directory.Delete(root, recursive: true);
             }
+        }
+    }
+
+    [TestMethod]
+    [DataRow(0)]
+    [DataRow(1)]
+    [DataRow(2)]
+    public async Task StoppingWaitsForTwoConsecutiveConfirmedCleanSamples(int interruptions)
+    {
+        bool[] samples = Enumerable.Range(0, interruptions * 2).Select(i => i % 2 == 0).Append(true).Append(true).ToArray();
+        ScriptedTunProbe probe = new(samples);
+        using TunControllerHandler handler = new(initialTunEnabled: true);
+        using HttpClient client = new(handler);
+        MihomoApiClient api = new(client, new Uri("http://127.0.0.1:9090/"), string.Empty);
+        TunShutdownResult result = await TunShutdownGuard.EnsureDisabledAsync(api, probe, CancellationToken.None);
+        Assert.IsTrue(result.Succeeded);
+        Assert.AreEqual(samples.Length, probe.Count);
+        Assert.AreEqual(1, handler.PatchCount);
+    }
+
+    private sealed class ScriptedTunProbe(params bool[] routeKnown) : ITunNetworkHealthProbe
+    {
+        public int Count { get; private set; }
+
+        public Task<TunNetworkHealth> ProbeAsync(MihomoTunConfiguration configuration, TunNetworkExpectation expectation,
+            CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            Assert.AreEqual(TunNetworkExpectation.Disabled, expectation);
+            bool known = routeKnown[Math.Min(Count++, routeKnown.Length - 1)];
+            return Task.FromResult(new TunNetworkHealth(false, false, false, false, null, null, RouteStateKnown: known));
         }
     }
 

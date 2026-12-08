@@ -2,7 +2,6 @@ using System.Text.Json;
 using ClashTray.Contracts;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Automation.Provider;
@@ -31,7 +30,7 @@ public sealed partial class MainWindow
         EndpointDescriptor local = _runtime!.AppSnapshot.ActiveController.Endpoint;
         EndpointDescriptor remote = new(new("smoke-settings"), EndpointKind.Remote, "Settings endpoint",
             new Uri("https://settings.example.test/"), EndpointTransportSecurity.HttpsSystemTrust);
-        endpoints.UpdateEndpointList([local, remote]);
+        endpoints.UpdateEndpointList([local, remote], local.Id, EndpointSessionState.Disconnected);
         ListView endpointList = (ListView)FindSettingsControl(page, "EndpointListView");
         endpointList.SelectedIndex = 1;
         if (endpointList.SelectedItem is not EndpointSettingsRow { Endpoint.Kind: EndpointKind.Remote }
@@ -44,6 +43,7 @@ public sealed partial class MainWindow
         if (!VisualDescendants<Button>(endpoints).Any(button => button.Tag is EndpointDescriptor))
         { throw new InvalidOperationException("Endpoint data template buttons were not realized."); }
         await SaveDiagnosticFrameAsync(directory, "settings-endpoints");
+        await VerifyEndpointEditorTransitionsAsync(directory, page, endpoints, local, remote);
 
         ProviderStatus provider = new("same-name", "Proxy", "HTTP", null, null, 3);
         RuntimeSnapshot providers = sample with { Providers = [provider], RuleProviders = [provider with { Count = 7 }] };
@@ -56,6 +56,20 @@ public sealed partial class MainWindow
         page.UpdateSnapshot(CreateReadOnlySmokeContext(providers, "replacement", 2));
         if (list.SelectedItem is not null || ((Button)FindSettingsControl(page, "RefreshProviderButton")).IsEnabled)
         { throw new InvalidOperationException("Provider selection survived a controller replacement."); }
+
+        Button restore = (Button)FindSettingsControl(page, "RestoreSystemProxyButton");
+        ToggleSwitch proxy = (ToggleSwitch)FindSettingsControl(page, "SystemProxySwitch");
+        foreach (CoreState core in new[] { CoreState.Stopped, CoreState.Running })
+        {
+            RuntimeSnapshot recover = sample with { Core = sample.Core with { State = core }, SystemProxy = SystemProxyState.RestoreRequired };
+            page.UpdateSnapshot(CreateLocalSmokeContext(recover));
+            if (restore.Visibility != Visibility.Visible || !restore.IsEnabled || proxy.IsEnabled
+                || new ButtonAutomationPeer(restore).GetName() != LocalizationService.Get("MenuRestoreSystemProxy"))
+            { throw new InvalidOperationException($"The settings page did not expose the system proxy restore action for {core}."); }
+            page.UpdateSnapshot(CreateReadOnlySmokeContext(recover, "read-only", 3));
+            if (restore.Visibility != Visibility.Collapsed || restore.IsEnabled)
+            { throw new InvalidOperationException("A read-only controller exposed the local system proxy restore action."); }
+        }
 
         TextBox version = (TextBox)FindSettingsControl(page, "CoreVersionBox");
         version.Text = "v9.8.7";
@@ -82,8 +96,113 @@ public sealed partial class MainWindow
         {
             EndpointTemplateButtonsRealized = true, EndpointSelectionPopulatesEditor = true,
             ProviderKindSelectionRetained = true, ControllerReplacementClearsSelection = true,
-            CoreUpdateDraftRetained = true, CoreUpdateResultApplied = true, NetworkStateChanged = false
+            CoreUpdateDraftRetained = true, CoreUpdateResultApplied = true, LocalProxyRecoveryStates = 2,
+            ReadOnlyProxyRecoveryHidden = true, NetworkStateChanged = false
         }, DiagnosticJsonOptions));
+    }
+
+    private async Task VerifyEndpointEditorTransitionsAsync(string directory, SettingsPage page, EndpointSettingsSection section,
+        EndpointDescriptor local, EndpointDescriptor remote)
+    {
+        ListView list = (ListView)FindSettingsControl(page, "EndpointListView");
+        TextBox name = (TextBox)FindSettingsControl(page, "EndpointNameBox");
+        PasswordBox secret = (PasswordBox)FindSettingsControl(page, "EndpointSecretBox");
+        TextBox ca = (TextBox)FindSettingsControl(page, "EndpointCustomCaBox");
+        Button remove = (Button)FindSettingsControl(page, "RemoveEndpointButton");
+        Dictionary<string, bool> checks = [];
+        async Task<bool> ReadActionsAsync(bool canSelect, bool canTest)
+        {
+            if (list.Items.Count < 2 || list.Items[1] is not EndpointSettingsRow row) { return false; }
+            list.ScrollIntoView(row);
+            for (int attempt = 0; attempt < 12; attempt++)
+            {
+                RootGrid.UpdateLayout();
+                Button[] buttons = VisualDescendants<Button>(list)
+                    .Where(button => button.Tag is EndpointDescriptor endpoint && endpoint == row.Endpoint).ToArray();
+                if (buttons.Any(button => Equals(button.Content, row.SelectLabel) && button.IsEnabled == canSelect)
+                    && buttons.Any(button => Equals(button.Content, row.TestLabel) && button.IsEnabled == canTest))
+                {
+                    return true;
+                }
+                await Task.Delay(15);
+            }
+            return false;
+        }
+        foreach (bool removeSelected in new[] { false, true })
+        {
+            section.UpdateEndpointList([local, remote], local.Id, EndpointSessionState.Disconnected);
+            list.SelectedIndex = 1;
+            secret.Password = "unsaved-test-value";
+            ca.Text = "unsaved-test-ca";
+            if (removeSelected) { section.UpdateEndpointList([local], local.Id, EndpointSessionState.Disconnected); }
+            else { list.SelectedIndex = 0; }
+            checks[removeSelected ? "RemovedRowClearsEditor" : "LocalRowClearsEditor"] =
+                name.Text.Length == 0 && secret.Password.Length == 0 && ca.Text.Length == 0 && !remove.IsEnabled;
+        }
+        EndpointDescriptor disabled = remote with { IsEnabled = false };
+        section.UpdateEndpointList([local, disabled], local.Id, EndpointSessionState.Disconnected);
+        checks["DisabledRowsRejectConnectAndTest"] = await ReadActionsAsync(canSelect: false, canTest: false);
+        EndpointDescriptor[] catalog = [local, remote];
+        AppSnapshot pageSnapshot = _runtime!.AppSnapshot with { Endpoints = catalog };
+        page.UpdateSnapshot(PanelSnapshotContext.Create(pageSnapshot with
+        {
+            ActiveController = pageSnapshot.ActiveController with { Endpoint = remote, State = EndpointSessionState.Connected }
+        }));
+        checks["SelectionFollowsDisplayedSnapshot"] = list.Items.Count == 2
+            && list.Items[1] is EndpointSettingsRow active && active.Endpoint == remote
+            && await ReadActionsAsync(canSelect: false, canTest: true);
+        foreach (EndpointSessionState state in Enum.GetValues<EndpointSessionState>())
+        {
+            page.UpdateSnapshot(PanelSnapshotContext.Create(pageSnapshot with
+            {
+                ActiveController = pageSnapshot.ActiveController with { Endpoint = remote, State = state }
+            }));
+            bool canRetry = state is not (EndpointSessionState.Connecting or EndpointSessionState.Connected or EndpointSessionState.Reconnecting);
+            checks[$"Retry_{state}"] = await ReadActionsAsync(canRetry, canTest: true);
+        }
+        // Use the real save button. A second Click subscriber edits the form after the submitted command yields.
+        section.RefreshEndpointList();
+        list.SelectedIndex = -1;
+        TextBox address = (TextBox)FindSettingsControl(page, "EndpointUriBox");
+        Button save = (Button)FindSettingsControl(page, "SaveEndpointButton");
+        IInvokeProvider invoke = (IInvokeProvider)new ButtonAutomationPeer(save).GetPattern(PatternInterface.Invoke);
+        async Task SaveAsync(Action? whileSaving = null)
+        {
+            TaskCompletionSource<string?> status = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            void Changed(string? message) => status.TrySetResult(message);
+            void Edit(object sender, RoutedEventArgs args) => whileSaving?.Invoke();
+            section.StatusChanged += Changed;
+            save.Click += Edit;
+            try
+            {
+                invoke.Invoke();
+                string? message = await status.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                if (message != LocalizationService.Get("EndpointSaved")) { throw new InvalidOperationException("Endpoint save failed: " + message); }
+            }
+            finally { save.Click -= Edit; section.StatusChanged -= Changed; }
+        }
+        name.Text = "First draft";
+        address.Text = "https://draft.example.test/";
+        await SaveAsync(() => name.Text = "Second draft");
+        EndpointDescriptor first = _runtime.Endpoints.Single(item => item.DisplayName == "First draft");
+        checks["TypingDuringCreateKeepsTheNewRecordSelected"] = name.Text == "Second draft"
+            && list.SelectedItem is EndpointSettingsRow edited && edited.Endpoint.Id == first.Id;
+        if (checks["TypingDuringCreateKeepsTheNewRecordSelected"])
+        {
+            await SaveAsync();
+            checks["NextSaveUpdatesTheSameRecord"] = _runtime.Endpoints.Single(item => item.BaseUri == first.BaseUri)
+                is EndpointDescriptor updated && updated.Id == first.Id && updated.DisplayName == "Second draft";
+            list.SelectedItem = list.Items.OfType<EndpointSettingsRow>().Single(item => item.Endpoint.Id == first.Id);
+            name.Text = "Third draft";
+            await SaveAsync(() => { list.SelectedIndex = 0; name.Text = "Other draft"; });
+            checks["CompletionPreservesAnotherDraft"] = name.Text == "Other draft";
+        }
+        await _runtime.RemoveRemoteEndpointAsync(first.Id);
+        await File.WriteAllTextAsync(Path.Combine(directory, "endpoint-editor-checks.json"), JsonSerializer.Serialize(checks, DiagnosticJsonOptions));
+        if (checks.Any(entry => !entry.Value))
+        {
+            throw new InvalidOperationException("Endpoint editor regressions: " + string.Join(", ", checks.Where(entry => !entry.Value).Select(entry => entry.Key)));
+        }
     }
 
     private async Task VerifySettingsDraftAsync(string directory)
@@ -117,7 +236,7 @@ public sealed partial class MainWindow
         }
 
         port.ApplyTemplate();
-        TextBox input = FindSettingsNumberInput(port) ?? throw new InvalidOperationException("NumberBox template input is unavailable.");
+        TextBox input = VisualDescendants<TextBox>(port).FirstOrDefault() ?? throw new InvalidOperationException("NumberBox template input is unavailable.");
         input.Focus(FocusState.Programmatic);
         string pendingText = (draftPort + 1).ToString(System.Globalization.CultureInfo.CurrentCulture);
         input.Text = pendingText;
@@ -138,6 +257,14 @@ public sealed partial class MainWindow
         await Task.Delay(100);
         if (input.Text != "not-a-port" || !windows.IsOn || !core.IsOn || _runtime.Settings.StartCoreAutomatically)
         { throw new InvalidOperationException("Invalid pending numeric text was discarded or saved as the old Value."); }
+
+        string fractional = draftPort + System.Globalization.CultureInfo.CurrentCulture.NumberFormat.NumberDecimalSeparator + "00000000000000001";
+        input.Text = fractional;
+        invokeSave.Invoke();
+        await Task.Delay(100);
+        if (input.Text != fractional || _runtime.Settings.StartCoreAutomatically
+            || status.Text != LocalizationService.Format("ErrorPortRangeFormat", LocalizationService.Get("HttpPortLabel")))
+        { throw new InvalidOperationException("The visible fractional port was rounded into an integer during save."); }
 
         port.Value = _runtime.Settings.MixedPort;
         invokeSave.Invoke();
@@ -160,8 +287,8 @@ public sealed partial class MainWindow
                 break;
             }
         }
-        SettingsStore store = new ClashTray.Core.SettingsStore(new ClashTray.Core.AppPaths(
-            Path.Combine(directory, "user"), Path.Combine(directory, "service")));
+        AppPaths paths = new(Path.Combine(directory, "user"), Path.Combine(directory, "service"));
+        SettingsStore store = new(paths);
         AppSettings persisted = await store.LoadAsync();
         if (!persisted.StartCoreAutomatically || persisted.StartWithWindows || persisted.HttpPort != draftPort
             || persisted.BypassList != "localhost;127.*;example.test")
@@ -181,6 +308,49 @@ public sealed partial class MainWindow
             throw new InvalidOperationException("A recreated settings page lost the saved core startup preference.");
         }
 
+        AppSettings formatted = persisted with
+        {
+            Theme = " DaRk ", Language = " EN-us ", TunStack = " GVIsor ", LogLevel = " DeBug ",
+            BypassList = " localhost;example.test "
+        };
+        await _runtime.UpdateSettingsAsync(AppSettingsPatch.Diff(persisted, formatted));
+        page.UpdateSnapshot(CreateLocalSmokeContext(_runtime.Snapshot));
+        (string Control, string Tag)[] choices = [("ThemeBox", "dark"), ("LanguageBox", "en-US"), ("TunStackBox", "gvisor"), ("LogLevelBox", "debug")];
+        foreach ((string control, string tag) in choices)
+        {
+            ComboBox choice = (ComboBox)page.FindName(control);
+            if ((choice.SelectedItem as ComboBoxItem)?.Tag?.ToString() != tag)
+            { throw new InvalidOperationException($"An accepted settings value displayed the wrong choice in {control}."); }
+        }
+        core.IsOn = !persisted.StartCoreAutomatically;
+        port.Value = persisted.HttpPort + 1;
+        // Hold only the isolated settings file so the first save cannot finish until the next edits are visible.
+        using (File.OpenRead(paths.SettingsFile))
+        {
+            invokeSave.Invoke();
+            for (int attempt = 0; attempt < 10 && save.IsEnabled; attempt++) { await Task.Delay(5); }
+            if (save.IsEnabled) { throw new InvalidOperationException("The desktop did not admit the pending settings save."); }
+            core.IsOn = persisted.StartCoreAutomatically;
+            port.Value = persisted.HttpPort;
+            page.UpdateSnapshot(CreateLocalSmokeContext(_runtime.Snapshot));
+        }
+        await WaitForSettingsSaveAsync(save);
+        AppSettings firstSave = await store.LoadAsync();
+        if (firstSave.StartCoreAutomatically == persisted.StartCoreAutomatically || firstSave.HttpPort != persisted.HttpPort + 1
+            || core.IsOn != persisted.StartCoreAutomatically || port.Value != persisted.HttpPort)
+        { throw new InvalidOperationException("Completing a save discarded an edit made while the file was locked."); }
+        invokeSave.Invoke();
+        for (int attempt = 0; attempt < 100 && _runtime.Settings.HttpPort != persisted.HttpPort; attempt++) { await Task.Delay(20); }
+        await WaitForSettingsSaveAsync(save);
+        AppSettings secondSave = await store.LoadAsync();
+        if (secondSave.StartCoreAutomatically != persisted.StartCoreAutomatically || secondSave.HttpPort != persisted.HttpPort)
+        { throw new InvalidOperationException("The second settings save did not persist both later edits."); }
+
+        if (secondSave != formatted)
+        { throw new InvalidOperationException("Saving another field rewrote an untouched formatted setting."); }
+        await _runtime.UpdateSettingsAsync(AppSettingsPatch.Diff(formatted, persisted));
+        page.UpdateSnapshot(CreateLocalSmokeContext(_runtime.Snapshot));
+
         OtherPageScrollViewer.ChangeView(null, 0, null, true);
         await SaveDiagnosticFrameAsync(directory, "settings-startup");
         await File.WriteAllTextAsync(Path.Combine(directory, "settings-draft-checks.json"), JsonSerializer.Serialize(new
@@ -191,6 +361,10 @@ public sealed partial class MainWindow
             FocusedUncommittedNumberTextPreserved = true,
             InvalidUncommittedTextPreservedAndRejected = true,
             InvalidSavePreservesDrafts = true,
+            FractionalTailRejected = true,
+            FormattedChoicesDisplayedAndRetained = true,
+            EditsDuringSaveSurviveCompletion = true,
+            NextSaveCommitsLaterEdits = true,
             SavedCoreStartupSurvivesReload = true,
             RecreatedPageLoadsSavedValues = true,
             WindowsStartupRegistryChanged = false,
@@ -199,21 +373,16 @@ public sealed partial class MainWindow
         NavigateTo(ControllerPanelPage.Proxy);
     }
 
-    private static TextBox? FindSettingsNumberInput(DependencyObject parent, int depth = 0)
+    private static async Task WaitForSettingsSaveAsync(Button save)
     {
-        if (parent is TextBox input) { return input; }
-        if (depth >= 16) { return null; }
-        for (int index = 0; index < VisualTreeHelper.GetChildrenCount(parent); index++)
-        {
-            TextBox? child = FindSettingsNumberInput(VisualTreeHelper.GetChild(parent, index), depth + 1);
-            if (child is not null) { return child; }
-        }
-        return null;
+        for (int attempt = 0; attempt < 150 && !save.IsEnabled; attempt++) { await Task.Delay(20); }
+        if (!save.IsEnabled) { throw new TimeoutException("The settings save did not complete."); }
     }
 
     private async Task VerifyNetworkSwitchErrorPresentationAsync(string directory)
     {
         RuntimeSnapshot local = _runtime!.Snapshot;
+        string? originalSelection = _runtime.Settings.ActiveConfigurationId;
         NetworkContextSnapshot context = new(
             7,
             DateTimeOffset.UtcNow,
@@ -262,21 +431,33 @@ public sealed partial class MainWindow
             "NetworkSwitchStatusErrorFormat",
             LocalizationService.Format("NetworkSwitchStatusFormat", LocalizationService.Get("NetworkSwitchStateFailed"), "Office Wi-Fi"),
             LocalizationService.Get("NetworkSwitchErrorExecution"));
-        if (((TextBlock)FindSettingsControl(_settingsPage!, "NetworkSwitchStateText")).Text != expectedExecutionFailure)
+        string failureText = ((TextBlock)FindSettingsControl(_settingsPage!, "NetworkSwitchStateText")).Text;
+        if (failureText != expectedExecutionFailure)
         {
             throw new InvalidOperationException("Network-switch execution error was not localized in the settings page.");
         }
 
+        RuntimeSnapshot after = _runtime.Snapshot;
+        bool selectionPreserved = string.Equals(originalSelection, _runtime.Settings.ActiveConfigurationId, StringComparison.OrdinalIgnoreCase)
+            && after.Configurations.Where(profile => profile.IsActive).Select(profile => profile.Id)
+                .SequenceEqual(local.Configurations.Where(profile => profile.IsActive).Select(profile => profile.Id), StringComparer.OrdinalIgnoreCase);
+        bool proxyChanged = after.SystemProxy != local.SystemProxy;
+        bool tunChanged = after.Tun != local.Tun;
+        if (!selectionPreserved || proxyChanged || tunChanged)
+        {
+            throw new InvalidOperationException("Rendering a network-switch error changed the runtime selection or capture state.");
+        }
         await File.WriteAllTextAsync(
             Path.Combine(directory, "network-switch-error-checks.json"),
             JsonSerializer.Serialize(new
             {
                 MissingTargetErrorCode = ErrorCode.NetworkRuleTargetMissing.ToString(),
                 ExecutionFailureErrorCode = ErrorCode.ConfigurationSwitchFailed.ToString(),
-                ErrorDetailsVisible = true,
-                CurrentConfigurationPreserved = true,
-                NetworkStateChanged = false,
-                TunTouched = false
+                ExecutionFailureText = failureText,
+                ErrorTextMatched = failureText == expectedExecutionFailure,
+                CurrentConfigurationPreserved = selectionPreserved,
+                NetworkStateChanged = proxyChanged || tunChanged,
+                TunStateChanged = tunChanged
             }, DiagnosticJsonOptions));
         UpdateSnapshot(local);
     }
@@ -291,19 +472,18 @@ public sealed partial class MainWindow
             || FindSettingsControl(_settingsPage!, "NetworkSwitchRulesCard") is not Border networkSwitchRulesCard
             || networkSwitchRulesCard.Visibility != Visibility.Collapsed)
         {
-            throw new InvalidOperationException("SSID/Wi-Fi switching must remain hidden in the 0.3.0 Beta.");
+            throw new InvalidOperationException("The desktop settings page unexpectedly exposes Wi-Fi configuration switching.");
         }
 
         await File.WriteAllTextAsync(
             Path.Combine(directory, "ssid-feature-checks.json"),
             JsonSerializer.Serialize(new
             {
-                IncludedInBeta = false,
-                SettingsCardsVisible = false,
-                NetworkContextSourceCreated = false,
-                SsidReadOrMonitored = false,
-                NetworkStateChanged = false,
-                TunTouched = false
+                SettingsCardsVisible = networkSwitchCard.Visibility == Visibility.Visible
+                    || networkSwitchRulesCard.Visibility == Visibility.Visible,
+                SwitchCardVisibility = networkSwitchCard.Visibility.ToString(),
+                RulesCardVisibility = networkSwitchRulesCard.Visibility.ToString(),
+                ReportedNetworkSourceAvailable = _runtime!.Snapshot.NetworkSwitch?.Available
             }, DiagnosticJsonOptions));
     }
 }

@@ -75,58 +75,34 @@ internal sealed class SubscriptionRefreshCoordinator
             _settingsAccessor().ActiveConfigurationId,
             StringComparison.OrdinalIgnoreCase);
         ConfigurationSwitchJournalLoadResult pending =
-            await _configurationSwitchJournalStore.LoadAsync(cancellationToken);
+            await _configurationSwitchJournalStore.LoadPendingAsync(cancellationToken);
         if (pending.Journal is not null || (pending.Message is not null && !pending.WasQuarantined))
         {
             throw new InvalidOperationException("仍有未完成的配置切换恢复，本次订阅更新未写入。");
         }
 
         ConfigurationProfileBackup? contentBackup = null;
-        ConfigurationSwitchRuntimeState? previousState = null;
         Guid operationId = Guid.NewGuid();
-        Guid? persistentBackupId = null;
-        bool contentCommitted = false;
-        bool switchCommitted = false;
         try
         {
             if (shouldRemainActive)
             {
-                previousState = await _captureSwitchState(cancellationToken);
+                ConfigurationSwitchRuntimeState previousState = await _captureSwitchState(cancellationToken);
                 contentBackup = await _configurationStore.CaptureBackupAsync(profile, cancellationToken);
-                persistentBackupId = Guid.NewGuid();
-                await _configurationStore.SavePersistentBackupAsync(
-                    persistentBackupId.Value,
-                    profile,
-                    contentBackup,
-                    cancellationToken);
+                Guid backupId = Guid.NewGuid();
                 ConfigurationSwitchJournal preparedJournal = ConfigurationSwitchJournal.Create(
-                    operationId,
-                    ConfigurationSwitchSource.SubscriptionRefresh,
-                    previousState.ActiveConfigurationId,
-                    profile.Id,
-                    previousState.CoreWasRunning,
-                    previousState.SystemProxyPreference,
-                    previousState.SystemProxyState,
-                    previousState.TunPreference,
-                    previousState.TunState,
-                    previousState.ControllerGeneration)
-                    .WithContentBackup(persistentBackupId);
+                    operationId, ConfigurationSwitchSource.SubscriptionRefresh, profile.Id, previousState)
+                    .WithContentBackup(backupId);
+                await _configurationSwitchJournalStore.SaveAsync(preparedJournal.WithStage(ConfigurationSwitchStage.PreparingBackup), cancellationToken);
+                await _configurationStore.SavePersistentBackupAsync(backupId, profile, contentBackup, cancellationToken);
                 await _configurationSwitchJournalStore.SaveAsync(preparedJournal, cancellationToken);
             }
 
             _updateSubscriptionState(SubscriptionState.Validating, null);
-            if (profile.SubscriptionUri is null
-                || !profile.SubscriptionUri.Equals(download.SubscriptionUri)
-                || !string.Equals(profile.Id, download.ProfileId, StringComparison.OrdinalIgnoreCase))
-            {
-                throw new InvalidDataException("订阅下载内容与当前配置不匹配。");
-            }
-
             ConfigurationImportResult update = await _configurationStore.CommitSubscriptionDownloadAsync(
                 download,
                 profile,
                 cancellationToken);
-            contentCommitted = true;
             _updateSubscriptionState(SubscriptionState.Applying, null);
             if (shouldRemainActive)
             {
@@ -140,16 +116,6 @@ internal sealed class SubscriptionRefreshCoordinator
                     request,
                     operationLease,
                     cancellationToken);
-                switchCommitted = result.Outcome is
-                    ConfigurationSwitchOutcome.NoOp
-                    or ConfigurationSwitchOutcome.Committed;
-                if (switchCommitted)
-                {
-                    Guid backupId = persistentBackupId
-                        ?? throw new InvalidOperationException("订阅备份标识丢失。");
-                    await ClearConfigurationSwitchArtifactsAsync(operationId, backupId);
-                    persistentBackupId = null;
-                }
                 if (result.Outcome == ConfigurationSwitchOutcome.NoOp)
                 {
                     await _refreshConfigurationSnapshot(cancellationToken);
@@ -174,103 +140,44 @@ internal sealed class SubscriptionRefreshCoordinator
             _updateSubscriptionState(SubscriptionState.Succeeded, null);
             return update.Profile;
         }
-        catch (Exception exception)
+        catch (Exception failure) when (contentBackup is not null)
         {
-            Exception finalException = exception;
-            if (persistentBackupId is Guid backupId && !switchCommitted)
+            try
             {
-                try
-                {
-                    if (contentBackup is not null && contentCommitted)
-                    {
-                        await ConfigurationStore.RestoreBackupAsync(contentBackup, CancellationToken.None);
-                        await _refreshConfigurationSnapshot(CancellationToken.None);
-                    }
-
-                    ConfigurationSwitchJournalLoadResult currentJournal =
-                        await _configurationSwitchJournalStore.LoadAsync(CancellationToken.None);
-                    bool keepRecoveryJournal = currentJournal.Journal is { } journal
-                        && journal.OperationId == operationId
-                        && journal.Stage == ConfigurationSwitchStage.RollbackFailed;
-                    if (!keepRecoveryJournal)
-                    {
-                        await ClearConfigurationSwitchArtifactsAsync(operationId, backupId);
-                        persistentBackupId = null;
-                    }
-                }
-                catch (Exception restoreException)
-                {
-                    Exception recoveryException = restoreException;
-                    try
-                    {
-                        await EnsureRecoveryJournalAsync(
-                            operationId,
-                            profile,
-                            previousState,
-                            backupId);
-                    }
-                    catch (Exception journalException)
-                    {
-                        recoveryException = new AggregateException(
-                            restoreException,
-                            journalException);
-                    }
-                    finalException = new InvalidOperationException(
-                        "订阅切换失败，且旧配置文件恢复失败。",
-                        new AggregateException(exception, recoveryException));
-                }
+                await RecoverPreparedRefreshAsync(operationId, contentBackup);
+            }
+            catch (Exception recoveryFailure)
+            {
+                throw new InvalidOperationException("订阅更新失败，旧配置恢复尚未完成。",
+                    new AggregateException(failure, recoveryFailure));
             }
 
-            throw finalException;
+            throw;
         }
     }
 
-    private async Task ClearConfigurationSwitchArtifactsAsync(
-        Guid operationId,
-        Guid backupId)
+    private async Task RecoverPreparedRefreshAsync(Guid operationId, ConfigurationProfileBackup backup)
     {
-        ConfigurationSwitchJournalLoadResult currentJournal =
-            await _configurationSwitchJournalStore.LoadAsync(CancellationToken.None);
-        if (currentJournal.Journal is null || currentJournal.Journal.OperationId == operationId)
-        {
-            await _configurationSwitchJournalStore.ClearAsync();
-        }
-
-        await _configurationStore.ClearPersistentBackupAsync(backupId);
-    }
-
-    private async Task EnsureRecoveryJournalAsync(
-        Guid operationId,
-        ConfigurationProfile profile,
-        ConfigurationSwitchRuntimeState? previousState,
-        Guid backupId)
-    {
-        if (previousState is null)
+        ConfigurationSwitchJournalLoadResult current = await _configurationSwitchJournalStore.LoadAsync(CancellationToken.None);
+        if (current.Journal is not { } journal || journal.OperationId != operationId)
         {
             return;
         }
 
-        ConfigurationSwitchJournalLoadResult currentJournal =
-            await _configurationSwitchJournalStore.LoadAsync(CancellationToken.None);
-        if (currentJournal.Journal is { } existingJournal
-            && existingJournal.OperationId != operationId)
+        // The switch coordinator owns rollback once it advances past Prepared.
+        // A Prepared record can also mean a two-file content write failed halfway through.
+        if (journal.Stage == ConfigurationSwitchStage.Prepared)
         {
-            return;
+            await ConfigurationStore.RestoreBackupAsync(backup, CancellationToken.None);
+            await _refreshConfigurationSnapshot(CancellationToken.None);
+            journal = journal.WithStage(ConfigurationSwitchStage.RolledBack);
+            await _configurationSwitchJournalStore.SaveAsync(journal, CancellationToken.None);
         }
 
-        ConfigurationSwitchJournal journal = currentJournal.Journal ?? ConfigurationSwitchJournal.Create(
-            operationId,
-            ConfigurationSwitchSource.SubscriptionRefresh,
-            previousState.ActiveConfigurationId,
-            profile.Id,
-            previousState.CoreWasRunning,
-            previousState.SystemProxyPreference,
-            previousState.SystemProxyState,
-            previousState.TunPreference,
-            previousState.TunState,
-            previousState.ControllerGeneration);
-        await _configurationSwitchJournalStore.SaveAsync(
-            journal.WithContentBackup(backupId).WithStage(ConfigurationSwitchStage.RollbackFailed),
-            CancellationToken.None);
+        if (journal.OnlyCleanupRemains
+            && await _configurationSwitchJournalStore.TryClearCompletedAsync(journal) is { } warning)
+        {
+            _logs.AddApplicationLog(new LogEntry(DateTimeOffset.UtcNow, "ClashTray", "warning", warning));
+        }
     }
 }

@@ -6,11 +6,10 @@ using ClashTray.Contracts;
 
 namespace ClashTray.Core;
 
-internal enum MutationRefreshScope
+internal abstract record MutationRefreshScope
 {
-    Full,
-    Mode,
-    ProxySelection
+    private sealed record FullSnapshot : MutationRefreshScope;
+    internal static MutationRefreshScope Full { get; } = new FullSnapshot();
 }
 
 /// <summary>
@@ -39,11 +38,12 @@ internal sealed class RemoteControllerRefreshCoordinator : IDisposable
     private readonly object _gate = new();
     private readonly SemaphoreSlim _lifecycleLock = new(1, 1);
     private readonly SemaphoreSlim _readLock = new(1, 1);
-    private BoundedLogBuffer _logBuffer = new(500);
+    private BoundedLogBuffer _logBuffer = BoundedLogBuffer.WithInitialHistory(500);
     private CancellationTokenSource? _refreshCts;
     private Task? _refreshTask;
     private RemoteControllerData? _controllerData;
     private RemoteRefreshCompletion? _refreshCompletion;
+    private EndpointSessionStatusEventArgs? _handledStatus;
 
     public RemoteControllerRefreshCoordinator(
         EndpointSessionManager sessions,
@@ -72,49 +72,40 @@ internal sealed class RemoteControllerRefreshCoordinator : IDisposable
         _pollingDemand = pollingDemand ?? (() => ControllerDataDemand.All);
     }
 
-    internal void HandleSessionStatusChanged(object? sender, EndpointSessionStatusEventArgs status)
+    internal void HandleSessionStatusChanged(object? sender, EndpointSessionStatusEventArgs status) =>
+        ApplySessionStatus(status);
+
+    private Task? ApplySessionStatus(EndpointSessionStatusEventArgs status)
     {
-        CancellationTokenSource? previousRefresh;
-        RemoteRefreshCompletion? previousCompletion;
+        Task? firstRefresh;
         lock (_gate)
         {
-            previousRefresh = _refreshCts;
-            previousCompletion = _refreshCompletion;
-            _refreshCts = null;
+            if (_runtimeCancellation.IsCancellationRequested || !ReferenceEquals(status, _sessions.Status)) { return null; }
+            if (ReferenceEquals(status, _handledStatus)) { return _refreshCompletion?.Completion.Task; }
+
+            _handledStatus = status;
             _controllerData = null;
-            _logBuffer = new BoundedLogBuffer(500);
+            _logBuffer = BoundedLogBuffer.WithInitialHistory(500);
+            _refreshCompletion?.Completion.TrySetCanceled();
             _refreshCompletion = status.State == EndpointSessionState.Connected
-                ? new RemoteRefreshCompletion(
-                    status.Generation,
-                    status.SelectionRevision,
-                    new TaskCompletionSource<bool>(
-                        TaskCreationOptions.RunContinuationsAsynchronously))
+                ? new RemoteRefreshCompletion(status.Generation, status.SelectionRevision,
+                    new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously))
                 : null;
+            firstRefresh = _refreshCompletion?.Completion.Task;
         }
 
-        if (previousCompletion is not null)
-        {
-            previousCompletion.Completion.TrySetCanceled();
-        }
-
-        if (previousRefresh is not null)
-        {
-            _ = CancelRefreshAsync(previousRefresh);
-        }
-
-        _publishAppSnapshot();
         _ = RestartRefreshAsync(status);
+        _publishAppSnapshot();
+        return firstRefresh;
     }
 
-    internal ControllerSessionSnapshot? BuildActiveControllerSnapshot()
+    internal ControllerSessionSnapshot? BuildActiveControllerSnapshot(EndpointSessionStatusEventArgs status, EndpointSession? session)
     {
-        EndpointSessionStatusEventArgs status = _sessions.Status;
         if (status.Endpoint.Kind != EndpointKind.Remote)
         {
             return null;
         }
 
-        EndpointSession? session = _sessions.Current;
         ControllerSessionSnapshot snapshot = EndpointSessionSnapshotFactory.Create(
             status.Endpoint,
             status,
@@ -134,31 +125,36 @@ internal sealed class RemoteControllerRefreshCoordinator : IDisposable
             }
         }
 
-        return remoteData is null
-            ? snapshot
-            : snapshot with
-            {
-                State = remoteData.ErrorMessage is null
-                    ? snapshot.State
-                    : snapshot.State == EndpointSessionState.Connected
-                        ? EndpointSessionState.Reconnecting
-                        : snapshot.State,
-                LastConfirmedAt = remoteData.LastConfirmedAt ?? snapshot.LastConfirmedAt,
-                Status = remoteData.Status,
-                ProxyGroups = remoteData.ProxyGroups,
-                ProxyNodes = remoteData.ProxyNodes,
-                Connections = remoteData.Connections,
-                Rules = remoteData.Rules,
-                ConnectionsSummary = remoteData.ConnectionsSummary,
-                RulesSummary = remoteData.RulesSummary,
-                Providers = remoteData.Providers,
-                RuleProviders = remoteData.RuleProviders,
-                Logs = remoteData.Logs,
-                ErrorMessage = remoteData.ErrorMessage ?? snapshot.ErrorMessage,
-                ErrorCode = remoteData.ErrorMessage is null
-                    ? snapshot.ErrorCode
-                    : ErrorCode.EndpointStaleResult
-            };
+        if (remoteData is null)
+        {
+            return snapshot.State == EndpointSessionState.Connected
+                ? snapshot with { State = EndpointSessionState.Connecting }
+                : snapshot;
+        }
+
+        return snapshot with
+        {
+            State = remoteData.ErrorMessage is null
+                ? snapshot.State
+                : snapshot.State == EndpointSessionState.Connected
+                    ? EndpointSessionState.Reconnecting
+                    : snapshot.State,
+            LastConfirmedAt = remoteData.LastConfirmedAt ?? snapshot.LastConfirmedAt,
+            Status = remoteData.Status,
+            ProxyGroups = remoteData.ProxyGroups,
+            ProxyNodes = remoteData.ProxyNodes,
+            Connections = remoteData.Connections,
+            Rules = remoteData.Rules,
+            ConnectionsSummary = remoteData.ConnectionsSummary,
+            RulesSummary = remoteData.RulesSummary,
+            Providers = remoteData.Providers,
+            RuleProviders = remoteData.RuleProviders,
+            Logs = remoteData.Logs,
+            ErrorMessage = remoteData.ErrorMessage ?? snapshot.ErrorMessage,
+            ErrorCode = remoteData.ErrorMessage is null
+                ? snapshot.ErrorCode
+                : ErrorCode.EndpointStaleResult
+        };
     }
 
     internal EndpointSession? CaptureActiveRemoteSession(
@@ -177,19 +173,45 @@ internal sealed class RemoteControllerRefreshCoordinator : IDisposable
             throw new InvalidOperationException(staleSessionMessage);
         }
 
-        EndpointCommandPolicy.EnsureAllowed(
-            session.Endpoint.Kind,
-            session.Capabilities,
-            command);
+        EndpointCommandPolicy.EnsureAllowed(session.Endpoint.Kind, session.Capabilities, command);
+        if ((EndpointCommandPolicy.GetRequiredCapability(command) & EndpointCapabilityDefaults.ControllerOperations) != 0)
+        {
+            lock (_gate)
+            {
+                if (!HasConfirmedSnapshot(session))
+                {
+                    throw new InvalidOperationException("远程 Controller 数据尚未确认，请等待刷新完成。");
+                }
+            }
+        }
         return session;
+    }
+
+    private bool HasConfirmedSnapshot(EndpointSession session) =>
+        _controllerData is { Snapshot.ErrorMessage: null } data
+        && data.Generation == session.Generation
+        && data.SelectionRevision == session.SelectionRevision;
+
+    internal void ClearLogs(EndpointCommandTarget target)
+    {
+        lock (_gate)
+        {
+            EndpointSession? session = _sessions.Current;
+            if (session is null || session.Endpoint.Id != target.EndpointId || session.Generation != target.Generation
+                || !IsCurrentRemoteSession(session, _sessions.Status) || !HasConfirmedSnapshot(session))
+            {
+                return;
+            }
+            _logBuffer.Clear();
+        }
+        _publishAppSnapshot();
     }
 
     internal bool IsCurrentRemoteSession(
         EndpointSession session,
         EndpointSessionStatusEventArgs status)
     {
-        EndpointSession? current = _sessions.Current;
-        EndpointSessionStatusEventArgs currentStatus = _sessions.Status;
+        (EndpointSessionStatusEventArgs currentStatus, EndpointSession? current) = _sessions.CaptureSelection();
         return ReferenceEquals(current, session)
             && current.Generation == status.Generation
             && current.SelectionRevision == status.SelectionRevision
@@ -199,32 +221,26 @@ internal sealed class RemoteControllerRefreshCoordinator : IDisposable
             && currentStatus.State == EndpointSessionState.Connected;
     }
 
-    internal async Task WaitForRefreshAsync(
-        EndpointSession session,
-        CancellationToken cancellationToken)
+    internal async Task<bool> WaitForRefreshAsync(EndpointSession session, CancellationToken cancellationToken)
     {
-        Task? completion = null;
-        lock (_gate)
-        {
-            if (_refreshCompletion is { } current
-                && current.Generation == session.Generation
-                && current.SelectionRevision == session.SelectionRevision)
-            {
-                completion = current.Completion.Task;
-            }
-        }
+        cancellationToken.ThrowIfCancellationRequested();
+        (EndpointSessionStatusEventArgs status, EndpointSession? current) = _sessions.CaptureSelection();
+        if (!ReferenceEquals(current, session)) { return false; }
 
-        if (completion is not null)
-        {
-            await completion.WaitAsync(cancellationToken).ConfigureAwait(false);
-        }
+        // The status notification may still be queued behind a page callback.
+        Task? completion = ApplySessionStatus(status);
+        if (completion is null) { return false; }
+        try { await completion.WaitAsync(cancellationToken).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) { return false; }
+        return ReferenceEquals(session, _sessions.Current);
     }
 
     internal async Task<bool> RefreshSnapshotAsync(
         EndpointSession session,
         EndpointSessionStatusEventArgs status,
         CancellationToken cancellationToken,
-        ControllerDataDemand demand = ControllerDataDemand.All)
+        ControllerDataDemand demand = ControllerDataDemand.All,
+        bool retryFailedResources = false)
     {
         await _readLock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
@@ -240,31 +256,22 @@ internal sealed class RemoteControllerRefreshCoordinator : IDisposable
                 }
             }
 
+            if (previousData is null) { demand = ControllerDataDemand.All; }
+            else if (retryFailedResources) { demand |= previousData.FailedDemand; }
+
             MihomoControllerSnapshotData snapshot = await MihomoControllerSnapshotReader.ReadWithDemandAsync(
                     session.Api,
                     session.Handshake.Version,
                     $"mihomo/{status.Endpoint.DisplayName}",
                     previousData,
-                    includeLogs: previousData is null,
-                    demand: previousData is null ? ControllerDataDemand.All : demand,
+                    includeLogs: false,
+                    demand,
                     cancellationToken)
                 .ConfigureAwait(false);
 
-            if (!IsCurrentRemoteSession(session, status))
-            {
-                return false;
-            }
-
             lock (_gate)
             {
-                if (previousData is null)
-                {
-                    foreach (LogEntry entry in snapshot.Logs)
-                    {
-                        _logBuffer.Add(entry);
-                    }
-                }
-
+                if (!IsCurrentRemoteSession(session, status)) { return false; }
                 snapshot = snapshot with { Logs = _logBuffer.Snapshot() };
                 _controllerData = new RemoteControllerData(
                     status.Generation,
@@ -310,13 +317,13 @@ internal sealed class RemoteControllerRefreshCoordinator : IDisposable
                     : CreateRemoteSnapshotBaseline(session);
             }
 
-            if (refreshScope == MutationRefreshScope.Mode)
+            if (refreshScope is ModeIntent)
             {
                 using JsonDocument configuration = await session.Api.GetConfigurationAsync(
                     force: false,
                     cancellationToken);
-                ProxyMode mode = MihomoDataParser.ParseMode(configuration) ?? snapshot.Status.Mode;
-                snapshot = snapshot with { Status = snapshot.Status with { Mode = mode, ErrorMessage = null }, ErrorMessage = null };
+                ProxyMode mode = MihomoDataParser.RequireMode(configuration);
+                snapshot = snapshot with { Status = snapshot.Status with { Mode = mode } };
             }
             else
             {
@@ -325,24 +332,17 @@ internal sealed class RemoteControllerRefreshCoordinator : IDisposable
                 snapshot = snapshot with
                 {
                     ProxyGroups = SnapshotDataComparer.ReuseIfEqual(snapshot.ProxyGroups, groups, SnapshotDataComparer.ProxyGroupsEqual),
-                    ProxyNodes = SnapshotDataComparer.ReuseIfEqual(snapshot.ProxyNodes, nodes, SnapshotDataComparer.ProxyNodesEqual),
-                    ErrorMessage = null
+                    ProxyNodes = SnapshotDataComparer.ReuseIfEqual(snapshot.ProxyNodes, nodes, SnapshotDataComparer.ProxyNodesEqual)
                 };
-            }
-
-            if (!IsCurrentRemoteSession(session, status))
-            {
-                return false;
             }
 
             lock (_gate)
             {
+                if (!IsCurrentRemoteSession(session, status)) { return false; }
                 snapshot = snapshot with
                 {
-                    Status = snapshot.Status with { ErrorMessage = null },
                     Logs = _logBuffer.Snapshot(),
-                    ErrorMessage = null,
-                    LastConfirmedAt = DateTimeOffset.UtcNow
+                    LastConfirmedAt = snapshot.ErrorMessage is null ? DateTimeOffset.UtcNow : snapshot.LastConfirmedAt
                 };
                 _controllerData = new RemoteControllerData(
                     status.Generation,
@@ -351,7 +351,19 @@ internal sealed class RemoteControllerRefreshCoordinator : IDisposable
             }
 
             _publishAppSnapshot();
-            return true;
+            return refreshScope switch
+            {
+                ModeIntent mode => snapshot.Status.Mode == mode.Mode,
+                ProxySelectionIntent selection => selection.IsConfirmedBy(snapshot.ProxyGroups),
+                _ => throw new InvalidOperationException("无法识别控制器操作。")
+            };
+        }
+        catch (Exception exception) when (exception is HttpRequestException or IOException or InvalidDataException
+            or TimeoutException or JsonException or InvalidOperationException or OperationCanceledException)
+        {
+            MarkControllerFailure(session, status, exception, refreshScope);
+            _publishAppSnapshot();
+            throw;
         }
         finally
         {
@@ -368,39 +380,13 @@ internal sealed class RemoteControllerRefreshCoordinator : IDisposable
         await _lifecycleLock.WaitAsync(CancellationToken.None).ConfigureAwait(false);
         try
         {
-            CancellationTokenSource? refreshCts;
-            Task? refreshTask;
             lock (_gate)
             {
-                refreshCts = _refreshCts;
-                refreshTask = _refreshTask;
-                _refreshCts = null;
-                _refreshTask = null;
                 _controllerData = null;
                 _refreshCompletion?.Completion.TrySetCanceled();
                 _refreshCompletion = null;
             }
-
-            if (refreshCts is not null)
-            {
-                await refreshCts.CancelAsync().ConfigureAwait(false);
-            }
-            if (refreshTask is not null)
-            {
-                try
-                {
-                    await refreshTask.ConfigureAwait(false);
-                }
-                catch (OperationCanceledException)
-                {
-                }
-                catch (Exception exception)
-                {
-                    _logControllerFailure("远程 Controller 刷新", "/configs 或 /proxies", exception, 0);
-                }
-            }
-
-            refreshCts?.Dispose();
+            await ReleaseRefreshAsync().ConfigureAwait(false);
         }
         finally
         {
@@ -417,29 +403,28 @@ internal sealed class RemoteControllerRefreshCoordinator : IDisposable
         GC.SuppressFinalize(this);
     }
 
-    [System.Diagnostics.CodeAnalysis.SuppressMessage(
-        "Design",
-        "CA1031",
-        Justification = "Refresh cancellation is best-effort during session replacement; any failure is logged and must not escape a fire-and-forget task.")]
-    private async Task CancelRefreshAsync(CancellationTokenSource refreshCts)
+    // The lifecycle lock owns both the refresh task and its cancellation source.
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1031", Justification = "Observe and log refresh cleanup failures while releasing the previous session.")]
+    private async Task ReleaseRefreshAsync()
     {
+        CancellationTokenSource? cancellation = _refreshCts;
+        Task? refresh = _refreshTask;
+        _refreshCts = null;
+        _refreshTask = null;
         try
         {
-            await refreshCts.CancelAsync().ConfigureAwait(false);
+            if (cancellation is not null) { await cancellation.CancelAsync().ConfigureAwait(false); }
         }
-        catch (ObjectDisposedException)
+        catch (Exception exception) { _logControllerFailure("远程 Controller 刷新取消", "/configs 或 /proxies", exception, 0); }
+        try
         {
+            if (refresh is not null) { await refresh.ConfigureAwait(false); }
         }
-        catch (Exception exception)
-        {
-            _logControllerFailure("远程 Controller 刷新取消", "/configs 或 /proxies", exception, 0);
-        }
+        catch (OperationCanceledException) when (cancellation?.IsCancellationRequested == true) { }
+        catch (Exception exception) { _logControllerFailure("远程 Controller 刷新", "/configs 或 /proxies", exception, 0); }
+        finally { cancellation?.Dispose(); }
     }
 
-    [System.Diagnostics.CodeAnalysis.SuppressMessage(
-        "Design",
-        "CA1031",
-        Justification = "Awaiting the replaced refresh task is best-effort cleanup; its failure is logged and must not escape a fire-and-forget task.")]
     private async Task RestartRefreshAsync(EndpointSessionStatusEventArgs requestedStatus)
     {
         try
@@ -454,63 +439,16 @@ internal sealed class RemoteControllerRefreshCoordinator : IDisposable
 
         try
         {
-            CancellationTokenSource? previousRefresh;
-            Task? previousTask;
-            lock (_gate)
-            {
-                previousRefresh = _refreshCts;
-                previousTask = _refreshTask;
-                _refreshCts = null;
-                _refreshTask = null;
-            }
-
-            if (previousRefresh is not null)
-            {
-                await previousRefresh.CancelAsync().ConfigureAwait(false);
-            }
-            if (previousTask is not null)
-            {
-                try
-                {
-                    await previousTask.ConfigureAwait(false);
-                }
-                catch (OperationCanceledException)
-                {
-                }
-                catch (Exception exception)
-                {
-                    _logControllerFailure("远程 Controller 刷新", "/configs 或 /proxies", exception, 0);
-                }
-            }
-
-            previousRefresh?.Dispose();
-            if (requestedStatus.State != EndpointSessionState.Connected)
+            if (!ReferenceEquals(_sessions.Status, requestedStatus)) { return; }
+            await ReleaseRefreshAsync().ConfigureAwait(false);
+            (EndpointSessionStatusEventArgs status, EndpointSession? session) = _sessions.CaptureSelection();
+            if (session is null || !ReferenceEquals(status, requestedStatus) || status.State != EndpointSessionState.Connected)
             {
                 return;
             }
 
-            EndpointSession? session = _sessions.Current;
-            EndpointSessionStatusEventArgs currentStatus = _sessions.Status;
-            if (session is null
-                || currentStatus.Endpoint.Id != requestedStatus.Endpoint.Id
-                || currentStatus.Generation != requestedStatus.Generation
-                || currentStatus.SelectionRevision != requestedStatus.SelectionRevision
-                || currentStatus.State != EndpointSessionState.Connected)
-            {
-                return;
-            }
-
-            CancellationTokenSource refreshCts = CancellationTokenSource.CreateLinkedTokenSource(
-                _runtimeCancellation);
-            Task refreshTask = RunRefreshLoopAsync(
-                session,
-                requestedStatus,
-                refreshCts);
-            lock (_gate)
-            {
-                _refreshCts = refreshCts;
-                _refreshTask = refreshTask;
-            }
+            _refreshCts = CancellationTokenSource.CreateLinkedTokenSource(_runtimeCancellation);
+            _refreshTask = RunRefreshLoopAsync(session, status, _refreshCts);
         }
         finally
         {
@@ -527,6 +465,8 @@ internal sealed class RemoteControllerRefreshCoordinator : IDisposable
         EndpointSessionStatusEventArgs status,
         CancellationTokenSource refreshCts)
     {
+        // Publish the task under the lifecycle lock before any callback can request another refresh.
+        await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
         bool initialRefreshPending = true;
         bool remoteLogStreamStarted = false;
         Task? remoteLogStreamTask = null;
@@ -542,7 +482,7 @@ internal sealed class RemoteControllerRefreshCoordinator : IDisposable
                             session,
                             status,
                             refreshCts.Token,
-                            _pollingDemand())
+                            _pollingDemand(), retryFailedResources: true)
                         .ConfigureAwait(false))
                     {
                         return;
@@ -551,10 +491,9 @@ internal sealed class RemoteControllerRefreshCoordinator : IDisposable
                     if (!remoteLogStreamStarted)
                     {
                         remoteLogStreamStarted = true;
-                        remoteLogStreamTask = _logStreamRunner(
-                            session,
-                            status,
-                            refreshCts.Token);
+                        remoteLogStreamTask = Task.WhenAll(
+                            _logStreamRunner(session, status, refreshCts.Token),
+                            ReadInitialLogHistoryAsync(session, status, refreshCts.Token));
                     }
 
                     initialRefreshPending = false;
@@ -639,21 +578,36 @@ internal sealed class RemoteControllerRefreshCoordinator : IDisposable
     private void MarkControllerFailure(
         EndpointSession session,
         EndpointSessionStatusEventArgs status,
-        Exception exception)
+        Exception exception,
+        MutationRefreshScope? scope = null)
     {
-        if (!IsCurrentRemoteSession(session, status))
-        {
-            return;
-        }
-
-        string errorMessage = $"远程 Controller 部分数据刷新失败：{ErrorSanitizer.Sanitize(exception)}";
+        string detail = ErrorSanitizer.Sanitize(exception);
+        string errorMessage = $"远程 Controller 部分数据刷新失败：{detail}";
         lock (_gate)
         {
+            if (!IsCurrentRemoteSession(session, status)) { return; }
             MihomoControllerSnapshotData snapshot = _controllerData is { } currentData
                 && currentData.Generation == status.Generation
                 && currentData.SelectionRevision == status.SelectionRevision
                 ? currentData.Snapshot
                 : CreateRemoteSnapshotBaseline(session);
+            if (scope is ModeIntent or ProxySelectionIntent)
+            {
+                bool proxySelection = scope is ProxySelectionIntent;
+                Dictionary<string, string> errors = snapshot.ResourceErrors is { } previousErrors
+                    ? new(previousErrors, StringComparer.Ordinal) : new(StringComparer.Ordinal);
+                string resource = proxySelection ? MihomoControllerSnapshotData.ProxyResource : MihomoControllerSnapshotData.ConfigurationResource;
+                errors[resource] = detail;
+                snapshot = snapshot with
+                {
+                    ResourceErrors = errors,
+                    FailedDemand = proxySelection ? snapshot.FailedDemand | ControllerDataDemand.Proxies : snapshot.FailedDemand
+                };
+            }
+            else
+            {
+                snapshot = snapshot with { FailedDemand = ControllerDataDemand.All };
+            }
             _controllerData = new RemoteControllerData(
                 status.Generation,
                 status.SelectionRevision,
@@ -680,18 +634,7 @@ internal sealed class RemoteControllerRefreshCoordinator : IDisposable
 
     private static MihomoControllerSnapshotData CreateRemoteSnapshotBaseline(EndpointSession session)
     {
-        CoreStatus status = new(
-            CoreState.Running,
-            session.Handshake.Version,
-            ConfigurationName: null,
-            ProxyMode.Rule,
-            UploadBytesPerSecond: 0,
-            DownloadBytesPerSecond: 0,
-            UploadBytes: 0,
-            DownloadBytes: 0,
-            ConnectionCount: 0,
-            MemoryBytes: 0,
-            ErrorMessage: null);
+        CoreStatus status = MihomoControllerSnapshotData.InitialStatus(CoreState.Running, session.Handshake.Version);
         return new MihomoControllerSnapshotData(status, [], [], [], [], [], [], [], null, null);
     }
 
@@ -764,6 +707,23 @@ internal sealed class RemoteControllerRefreshCoordinator : IDisposable
 
             retryDelay = TimeSpan.FromSeconds(Math.Min(30, retryDelay.TotalSeconds * 2));
         }
+    }
+
+    private async Task ReadInitialLogHistoryAsync(EndpointSession session, EndpointSessionStatusEventArgs status, CancellationToken cancellationToken)
+    {
+        // Some controllers return a finite history. Official Mihomo streams here and may be silent.
+        ControllerResourceRead<IReadOnlyList<LogEntry>> history = await ControllerResourceSampler.ReadDocumentAsync(
+            () => session.Api.GetLogsAsync(cancellationToken: cancellationToken),
+            document => MihomoDataParser.ParseLogs(document, $"mihomo/{status.Endpoint.DisplayName}"),
+            static () => (IReadOnlyList<LogEntry>)[], cancellationToken, ControllerReadCancellationPolicy.PropagateRequested).ConfigureAwait(false);
+        if (!history.Succeeded || history.Value.Count == 0) { return; }
+        lock (_gate)
+        {
+            if (!IsCurrentRemoteSession(session, status) || _controllerData?.Generation != status.Generation
+                || _controllerData.SelectionRevision != status.SelectionRevision) { return; }
+            _logBuffer.PrependInitialHistory(history.Value);
+        }
+        _publishAppSnapshot();
     }
 
     private void AddRemoteLog(

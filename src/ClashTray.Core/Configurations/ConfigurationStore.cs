@@ -12,6 +12,7 @@ public sealed partial class ConfigurationStore
     private const int MaxMetadataBytes = 256 * 1024;
     private const int MaxBackupBytes = 24 * 1024 * 1024;
     private const int BackupSchemaVersion = 1;
+    private const string DeleteMarkerSuffix = ".delete-pending";
     private static readonly string[] SupportedExtensions = [".yaml", ".yml"];
     // One recognizable root distinguishes a profile from unrelated YAML or a subscription error.
     // Other keys pass through untouched for Mihomo to interpret.
@@ -22,6 +23,8 @@ public sealed partial class ConfigurationStore
         "mode", "log-level", "ipv6", "allow-lan", "bind-address", "authentication", "external-controller",
         "dns", "hosts", "tun", "sniffer", "profile", "ntp", "tcp-concurrent", "geox-url"
     };
+    // All store instances share the commit boundary for YAML, metadata, and legacy migration.
+    private static readonly SemaphoreSlim MetadataChanges = new(1, 1);
     private static readonly HttpClient SharedSubscriptionClient = CreateSubscriptionClient();
     private readonly AppPaths _paths;
     private readonly HttpMessageHandler? _subscriptionHandler;
@@ -61,60 +64,19 @@ public sealed partial class ConfigurationStore
 
     public async Task<IReadOnlyList<ConfigurationProfile>> ListAsync(CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+        await RecoverInterruptedDeletesAsync(cancellationToken);
         List<ConfigurationProfile> profiles = new List<ConfigurationProfile>();
         foreach (string path in Directory.EnumerateFiles(_paths.ConfigurationsRoot, "*.json"))
         {
-            try
-            {
-                if (new FileInfo(path).Length > MaxMetadataBytes)
-                {
-                    continue;
-                }
-
-                byte[]? metadataBytes = await ReadExistingFileAsync(
-                    path,
-                    MaxMetadataBytes,
-                    cancellationToken);
-                if (metadataBytes is null)
-                {
-                    continue;
-                }
-
-                StoredConfigurationProfile? stored = JsonSerializer.Deserialize<StoredConfigurationProfile>(
-                    metadataBytes,
-                    _jsonOptions);
-                ConfigurationProfile? profile = CreateProfile(stored, out bool requiresMigration);
-                if (profile is not null
-                    && IsValidProfileId(profile.Id)
-                    && IsConfigurationPathAllowed(profile.Path))
-                {
-                    ConfigurationProfile normalized = profile with { Path = Path.GetFullPath(profile.Path) };
-                    if (requiresMigration)
-                    {
-                        await SaveMetadataAsync(normalized, cancellationToken);
-                    }
-
-                    profiles.Add(normalized);
-                }
-            }
-            catch (JsonException)
-            {
-            }
-            catch (InvalidDataException)
-            {
-            }
-            catch (CryptographicException)
-            {
-            }
-            catch (IOException)
-            {
-            }
-            catch (UnauthorizedAccessException)
-            {
-            }
+            cancellationToken.ThrowIfCancellationRequested();
+            string fileId = Path.GetFileNameWithoutExtension(path);
+            ConfigurationProfile? profile = await FindAsync(fileId, cancellationToken);
+            if (profile is not null) { profiles.Add(profile); }
         }
 
-        return profiles.OrderByDescending(profile => profile.IsActive).ThenBy(profile => profile.Name).ToArray();
+        return profiles.OrderByDescending(profile => profile.IsActive).ThenBy(profile => profile.Name)
+            .ThenBy(profile => profile.Id, StringComparer.OrdinalIgnoreCase).ToArray();
     }
 
     public async Task<ConfigurationProfile> ImportLocalAsync(string sourcePath, string? displayName = null, CancellationToken cancellationToken = default)
@@ -134,8 +96,7 @@ public sealed partial class ConfigurationStore
         string destination = Path.Combine(_paths.ConfigurationsRoot, $"{id}{extension.ToLowerInvariant()}");
         ConfigurationProfile profile = new ConfigurationProfile(id, safeName, destination, null, DateTimeOffset.UtcNow, false);
         await ValidateCandidateBytesAsync(bytes, extension, cancellationToken);
-        await CommitProfileAsync(destination, bytes, profile, cancellationToken);
-        return profile;
+        return await CommitProfileAsync(bytes, profile, cancellationToken);
     }
 
     internal async Task<ConfigurationProfile?> FindAsync(
@@ -147,9 +108,19 @@ public sealed partial class ConfigurationStore
             return null;
         }
 
-        IReadOnlyList<ConfigurationProfile> profiles = await ListAsync(cancellationToken);
-        return profiles.FirstOrDefault(profile =>
-            string.Equals(profile.Id, id, StringComparison.OrdinalIgnoreCase));
+        cancellationToken.ThrowIfCancellationRequested();
+        try
+        {
+            byte[]? bytes = await ReadExistingFileAsync(MetadataPath(id), MaxMetadataBytes, cancellationToken);
+            if (bytes is null) { return null; }
+
+            ConfigurationProfile? profile = TryParseMetadata(bytes, id, out bool requiresMigration);
+            return requiresMigration ? await ReadAndMigrateLegacyMetadataAsync(id, cancellationToken) : profile;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            return null;
+        }
     }
 
     public async Task<ConfigurationProfile> ReloadAsync(ConfigurationProfile profile, CancellationToken cancellationToken = default)
@@ -160,7 +131,7 @@ public sealed partial class ConfigurationStore
             throw new InvalidOperationException("订阅配置应使用刷新操作。");
         }
 
-        string path = ValidateConfigurationPath(profile.Path);
+        string path = ValidateConfigurationPath(profile.Id, profile.Path);
         if (!File.Exists(path))
         {
             throw new FileNotFoundException("配置文件不存在。", path);
@@ -180,7 +151,7 @@ public sealed partial class ConfigurationStore
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(profile);
-        string path = ValidateConfigurationPath(profile.Path);
+        string path = ValidateConfigurationPath(profile.Id, profile.Path);
         if (!File.Exists(path))
         {
             throw new FileNotFoundException("配置文件不存在。", path);
@@ -196,19 +167,63 @@ public sealed partial class ConfigurationStore
     {
         ArgumentNullException.ThrowIfNull(profile);
         cancellationToken.ThrowIfCancellationRequested();
-        string path = ValidateConfigurationPath(profile.Path);
+        string path = ValidateConfigurationPath(profile.Id, profile.Path);
         string metadataPath = MetadataPath(profile.Id);
-        if (File.Exists(path))
+        string marker = path + DeleteMarkerSuffix;
+        await MetadataChanges.WaitAsync(cancellationToken);
+        try
         {
-            File.Delete(path);
+            if (File.Exists(marker)) { await RecoverDeletionAsync(path, marker, metadataPath, cancellationToken); }
+            bool staged = await AtomicFile.MoveIfPresentAsync(metadataPath, marker, cancellationToken);
+            try { await AtomicFile.DeleteAsync(path, cancellationToken); }
+            catch
+            {
+                if (staged) { await AtomicFile.MoveIfPresentAsync(marker, metadataPath, CancellationToken.None); }
+                throw;
+            }
+            if (staged) { await AtomicFile.DeleteAsync(marker, CancellationToken.None); }
+        }
+        finally { MetadataChanges.Release(); }
+    }
+
+    private async Task RecoverInterruptedDeletesAsync(CancellationToken cancellationToken)
+    {
+        foreach (string marker in Directory.EnumerateFiles(_paths.ConfigurationsRoot, "*" + DeleteMarkerSuffix))
+        {
+            string path = marker[..^DeleteMarkerSuffix.Length];
+            string id = Path.GetFileNameWithoutExtension(path);
+            if (!IsValidProfileId(id) || !SupportedExtensions.Contains(Path.GetExtension(path), StringComparer.OrdinalIgnoreCase)) { continue; }
+
+            await MetadataChanges.WaitAsync(cancellationToken);
+            try { await RecoverDeletionAsync(path, marker, MetadataPath(id), cancellationToken); }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException)
+            {
+                // Keep an unreadable or locked record for the next catalog refresh.
+            }
+            finally { MetadataChanges.Release(); }
+        }
+    }
+
+    private async Task RecoverDeletionAsync(string path, string marker, string metadataPath, CancellationToken cancellationToken)
+    {
+        byte[]? staged = await ReadExistingFileAsync(marker, MaxMetadataBytes, cancellationToken);
+        if (staged is null || TryParseMetadata(staged, Path.GetFileNameWithoutExtension(path), out _) is not { } owner
+            || !string.Equals(owner.Path, path, StringComparison.OrdinalIgnoreCase))
+        {
+            return;
         }
 
-        if (File.Exists(metadataPath))
+        try { File.GetAttributes(path); }
+        catch (FileNotFoundException)
         {
-            File.Delete(metadataPath);
+            // YAML deletion committed. Only the staged metadata still belongs to this operation.
+            await AtomicFile.DeleteAsync(marker, cancellationToken);
+            return;
         }
 
-        await Task.CompletedTask;
+        // Never replace a subsequently registered profile with an older marker.
+        if (File.Exists(metadataPath)) { await AtomicFile.DeleteAsync(marker, cancellationToken); }
+        else { await AtomicFile.MoveIfPresentAsync(marker, metadataPath, cancellationToken); }
     }
 
     public static void ValidateYaml(ReadOnlySpan<byte> content, CancellationToken cancellationToken = default)
@@ -265,7 +280,48 @@ public sealed partial class ConfigurationStore
         }
     }
 
+    private ConfigurationProfile? TryParseMetadata(byte[] content, string fileId, out bool requiresMigration)
+    {
+        requiresMigration = false;
+        try
+        {
+            StoredConfigurationProfile? stored = JsonSerializer.Deserialize<StoredConfigurationProfile>(content, _jsonOptions);
+            if (!string.Equals(stored?.Id, fileId, StringComparison.OrdinalIgnoreCase)) { return null; }
+            ConfigurationProfile? profile = CreateProfile(stored, out requiresMigration);
+            return profile is null ? null : profile with { Path = ValidateConfigurationPath(profile.Id, profile.Path) };
+        }
+        catch (Exception exception) when (exception is JsonException or InvalidDataException)
+        {
+            requiresMigration = false;
+            return null;
+        }
+    }
+
+    internal async Task<ConfigurationProfile?> ReadAndMigrateLegacyMetadataAsync(string id, CancellationToken cancellationToken)
+    {
+        await MetadataChanges.WaitAsync(cancellationToken);
+        try
+        {
+            byte[]? current = await ReadExistingFileAsync(MetadataPath(id), MaxMetadataBytes, cancellationToken);
+            if (current is null) { return null; }
+            ConfigurationProfile? profile = TryParseMetadata(current, id, out bool requiresMigration);
+            if (profile is not null && requiresMigration)
+            {
+                await WriteMetadataAsync(profile, cancellationToken);
+            }
+            return profile;
+        }
+        finally { MetadataChanges.Release(); }
+    }
+
     private async Task SaveMetadataAsync(ConfigurationProfile profile, CancellationToken cancellationToken)
+    {
+        await MetadataChanges.WaitAsync(cancellationToken);
+        try { await WriteMetadataAsync(profile, cancellationToken); }
+        finally { MetadataChanges.Release(); }
+    }
+
+    private async Task WriteMetadataAsync(ConfigurationProfile profile, CancellationToken cancellationToken)
     {
         string? protectedSubscriptionUri = profile.SubscriptionUri is null
             ? null
@@ -352,51 +408,53 @@ public sealed partial class ConfigurationStore
             await AtomicFile.WriteBytesAsync(candidatePath, bytes, cancellationToken);
             await _candidateValidator.ValidateAsync(candidatePath, cancellationToken);
         }
-        finally
+        catch (Exception validationFailure)
         {
-            if (File.Exists(candidatePath))
+            try { await AtomicFile.DeleteAsync(candidatePath, CancellationToken.None); }
+            catch (Exception cleanupFailure) when (cleanupFailure is IOException or UnauthorizedAccessException)
             {
-                File.Delete(candidatePath);
+                throw new IOException("候选配置验证失败，Windows 也未能清理该临时文件。",
+                    new AggregateException(validationFailure, cleanupFailure));
             }
-        }
-    }
-
-    private async Task CommitProfileAsync(
-        string destination,
-        byte[] bytes,
-        ConfigurationProfile profile,
-        CancellationToken cancellationToken)
-    {
-        string metadataPath = MetadataPath(profile.Id);
-        byte[]? previousContent = await ReadExistingFileAsync(
-            destination,
-            MaxConfigurationBytes,
-            cancellationToken);
-        byte[]? previousMetadata = await ReadExistingFileAsync(
-            metadataPath,
-            MaxMetadataBytes,
-            cancellationToken);
-        try
-        {
-            await AtomicFile.WriteBytesAsync(destination, bytes, cancellationToken);
-            await SaveMetadataAsync(profile, cancellationToken);
-        }
-        catch (Exception commitException)
-        {
-            try
-            {
-                await RestoreFileAsync(destination, previousContent);
-                await RestoreFileAsync(metadataPath, previousMetadata);
-            }
-            catch (Exception rollbackException)
-            {
-                throw new IOException(
-                    "配置提交失败，且无法恢复上一个配置。",
-                    new AggregateException(commitException, rollbackException));
-            }
-
             throw;
         }
+        await AtomicFile.DeleteAsync(candidatePath, CancellationToken.None);
+    }
+
+    private async Task<ConfigurationProfile> CommitProfileAsync(
+        byte[] bytes, ConfigurationProfile profile, CancellationToken cancellationToken)
+    {
+        string metadataPath = MetadataPath(profile.Id);
+        await MetadataChanges.WaitAsync(cancellationToken);
+        try
+        {
+            byte[]? previousMetadata = await ReadExistingFileAsync(metadataPath, MaxMetadataBytes, cancellationToken);
+            if (profile.SubscriptionUri is null && previousMetadata is not null
+                && TryParseMetadata(previousMetadata, profile.Id, out _) is { SubscriptionUri: null } existing)
+            {
+                // A local ID is derived from its bytes. Keep its registered extension on reimport.
+                profile = profile with { Path = existing.Path };
+            }
+
+            byte[]? previousContent = await ReadExistingFileAsync(profile.Path, MaxConfigurationBytes, cancellationToken);
+            await AtomicFile.WriteBytesAsync(profile.Path, bytes, cancellationToken);
+            try
+            {
+                await WriteMetadataAsync(profile, cancellationToken);
+            }
+            catch (Exception commitException)
+            {
+                // Atomic metadata replacement failed, so the original metadata is still in place.
+                try { await RestoreFileAsync(profile.Path, previousContent); }
+                catch (Exception rollbackException)
+                {
+                    throw new IOException("配置提交失败，且无法恢复上一个配置。", new AggregateException(commitException, rollbackException));
+                }
+                throw;
+            }
+            return profile;
+        }
+        finally { MetadataChanges.Release(); }
     }
 
     private static async Task<byte[]?> ReadExistingFileAsync(
@@ -404,28 +462,31 @@ public sealed partial class ConfigurationStore
         int maxBytes,
         CancellationToken cancellationToken)
     {
-        FileInfo fileInfo = new FileInfo(path);
-        if (!fileInfo.Exists)
+        try
+        {
+            // Measure and read one open handle. Access failures must not be recorded as an absent backup.
+            await using FileStream file = File.OpenRead(path);
+            long length = file.Length;
+            if (length > maxBytes)
+            {
+                throw new InvalidDataException("Existing configuration data exceeds the supported size limit.");
+            }
+
+            byte[] bytes = new byte[(int)length];
+            await file.ReadExactlyAsync(bytes, cancellationToken).ConfigureAwait(false);
+            return bytes;
+        }
+        catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
         {
             return null;
         }
-
-        if (fileInfo.Length > maxBytes)
-        {
-            throw new InvalidDataException("Existing configuration data exceeds the supported size limit.");
-        }
-
-        return await File.ReadAllBytesAsync(path, cancellationToken);
     }
 
     private static async Task RestoreFileAsync(string path, byte[]? content)
     {
         if (content is null)
         {
-            if (File.Exists(path))
-            {
-                File.Delete(path);
-            }
+            await AtomicFile.DeleteAsync(path);
 
             return;
         }
@@ -443,51 +504,32 @@ public sealed partial class ConfigurationStore
         return Path.Combine(_paths.ConfigurationsRoot, $"{id}.json");
     }
 
-    private string ValidateConfigurationPath(string path)
+    private string ValidateConfigurationPath(string id, string path)
     {
-        if (!IsConfigurationPathAllowed(path))
+        string extension = Path.GetExtension(path);
+        if (IsValidProfileId(id) && SupportedExtensions.Contains(extension, StringComparer.OrdinalIgnoreCase))
         {
-            throw new InvalidDataException("配置文件路径不在 ClashTray 配置目录中。");
-        }
-
-        return Path.GetFullPath(path);
-    }
-
-    private bool IsConfigurationPathAllowed(string path)
-    {
-        string fullPath = Path.GetFullPath(path);
-        string root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(_paths.ConfigurationsRoot))
-            + Path.DirectorySeparatorChar;
-        string? directory = Path.GetDirectoryName(fullPath);
-        return directory is not null
-            && directory.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(_paths.ConfigurationsRoot)), StringComparison.OrdinalIgnoreCase)
-            && fullPath.StartsWith(root, StringComparison.OrdinalIgnoreCase)
-            && SupportedExtensions.Contains(Path.GetExtension(fullPath), StringComparer.OrdinalIgnoreCase);
-    }
-
-    private static bool IsValidProfileId(string id) =>
-        id.Length == 16 && id.All(Uri.IsHexDigit);
-
-    private static async Task<byte[]> ReadBytesWithLimitAsync(Stream source, CancellationToken cancellationToken)
-    {
-        using MemoryStream buffer = new MemoryStream();
-        byte[] chunk = new byte[64 * 1024];
-        while (true)
-        {
-            int count = await source.ReadAsync(chunk.AsMemory(), cancellationToken);
-            if (count == 0)
+            string expected = Path.GetFullPath(Path.Combine(_paths.ConfigurationsRoot, id + extension));
+            try
             {
-                return buffer.ToArray();
+                if (string.Equals(expected, Path.GetFullPath(path), StringComparison.OrdinalIgnoreCase))
+                {
+                    return expected;
+                }
             }
-
-            if (buffer.Length > MaxConfigurationBytes - count)
+            catch (ArgumentException exception)
             {
-                throw new InvalidDataException("配置文件超过 16 MiB 大小限制。");
+                throw new InvalidDataException("配置文件路径无效。", exception);
             }
-
-            await buffer.WriteAsync(chunk.AsMemory(0, count), cancellationToken);
         }
+        throw new InvalidDataException("配置文件路径与受管目录中的配置标识不匹配。");
     }
+
+    private static bool IsValidProfileId(string? id) =>
+        id is { Length: 16 } && id.All(Uri.IsHexDigit);
+
+    private static Task<byte[]> ReadBytesWithLimitAsync(Stream source, CancellationToken cancellationToken) =>
+        BoundedStreamCopy.ReadBytesAsync(source, MaxConfigurationBytes, "配置文件超过 16 MiB 大小限制。", cancellationToken);
 
     private static string SanitizeName(string name)
     {

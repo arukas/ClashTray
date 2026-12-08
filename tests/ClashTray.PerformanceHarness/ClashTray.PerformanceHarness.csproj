@@ -6,6 +6,7 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../Shared/RuntimeFixture.cs" Link="RuntimeFixture.cs" />
     <ProjectReference Include="..\..\src\ClashTray.Core\ClashTray.Core.csproj" />
     <ProjectReference Include="..\..\src\ClashTray.Contracts\ClashTray.Contracts.csproj" />
   </ItemGroup>

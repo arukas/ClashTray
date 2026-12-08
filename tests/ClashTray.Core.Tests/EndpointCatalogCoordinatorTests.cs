@@ -98,7 +98,27 @@ public sealed class EndpointCatalogCoordinatorTests
             () => catalog.SelectAsync(record.Descriptor.Id, CancellationToken.None));
     }
 
-    private EndpointCatalogCoordinator CreateCoordinator(Action? publish = null)
+    [TestMethod]
+    public async Task CatalogReusesValidatedDescriptorsUntilTheLocalPortOrDirectoryChanges()
+    {
+        int port = 9090;
+        EndpointCatalogCoordinator catalog = CreateCoordinator(localPort: () => port);
+        EndpointRecord row = new(CreateRemoteDescriptor("Office"));
+        await catalog.SaveAsync(row, CancellationToken.None);
+        IReadOnlyList<EndpointDescriptor> first = catalog.Endpoints;
+        Assert.AreSame(first, catalog.CaptureSelection().Endpoints);
+        port = 19090;
+        IReadOnlyList<EndpointDescriptor> rebound = catalog.CaptureSelection().Endpoints;
+        Assert.AreEqual(9090, first[0].BaseUri.Port);
+        Assert.AreEqual(port, rebound[0].BaseUri.Port);
+        Assert.AreEqual(first[1], rebound[1]);
+        await catalog.SaveAsync(row with { Descriptor = row.Descriptor with { DisplayName = "Renamed" } }, CancellationToken.None);
+        Assert.AreEqual("Office", rebound[1].DisplayName);
+        Assert.AreEqual("Renamed", catalog.Endpoints[1].DisplayName);
+        Assert.AreSame(catalog.Endpoints, catalog.CaptureSelection().Endpoints);
+    }
+
+    private EndpointCatalogCoordinator CreateCoordinator(Action? publish = null, Func<int>? localPort = null)
     {
         _root = Path.Combine(Path.GetTempPath(), "ClashTrayTests", Guid.NewGuid().ToString("N"));
         AppPaths paths = new(Path.Combine(_root, "local"), Path.Combine(_root, "program"));
@@ -116,7 +136,8 @@ public sealed class EndpointCatalogCoordinatorTests
             new EndpointSecretStore(paths),
             new EndpointCertificateStore(paths),
             static () => new AppSettings(),
-            publish ?? (static () => { }));
+            publish ?? (static () => { }),
+            localPort);
     }
 
     private static EndpointDescriptor CreateRemoteDescriptor(string name) =>

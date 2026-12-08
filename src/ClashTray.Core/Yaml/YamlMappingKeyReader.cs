@@ -113,46 +113,12 @@ internal static class YamlMappingKeyReader
 
     public static int FindSeparator(string value)
     {
-        char quote = '\0';
-        bool escaped = false;
+        YamlQuoteState quotes = default;
         for (int index = 0; index < value.Length; index++)
         {
+            if (quotes.Consume(value, ref index)) { continue; }
             char current = value[index];
-            if (quote == '"')
-            {
-                if (escaped)
-                {
-                    escaped = false;
-                }
-                else if (current == '\\')
-                {
-                    escaped = true;
-                }
-                else if (current == '"')
-                {
-                    quote = '\0';
-                }
-                continue;
-            }
-
-            if (quote == '\'')
-            {
-                if (current == '\'' && index + 1 < value.Length && value[index + 1] == '\'')
-                {
-                    index++;
-                }
-                else if (current == '\'')
-                {
-                    quote = '\0';
-                }
-                continue;
-            }
-
-            if (current is '"' or '\'')
-            {
-                quote = current;
-            }
-            else if (current == ':')
+            if (current == ':')
             {
                 return index;
             }

@@ -1,3 +1,4 @@
+using ClashTray.Testing;
 using System.Net.Security;
 using System.Net.WebSockets;
 using System.Security.Cryptography;
@@ -321,6 +322,19 @@ public sealed class EndpointTransportFactoryTests
         }
     }
 
+    [TestMethod]
+    [DataRow(1)]
+    [DataRow(2)]
+    [DataRow(61)]
+    public void TestLeafCanBeIssuedThroughoutAnyPositiveIssuerWindow(int seconds)
+    {
+        DateTimeOffset start = new(2049, 12, 31, 23, 59, 59, TimeSpan.Zero);
+        using X509Certificate2 ca = CreateCertificateAuthority("Validity test", X509KeyUsageFlags.KeyCertSign,
+            start, start.AddSeconds(seconds));
+        using X509Certificate2 leaf = CreateServerCertificate(ca, "localhost");
+        Assert.IsTrue(ca.NotBefore <= leaf.NotBefore && leaf.NotBefore < leaf.NotAfter && leaf.NotAfter <= ca.NotAfter);
+    }
+
     private static string CreateRoot() => Path.Combine(
         Path.GetTempPath(),
         "ClashTrayTests",
@@ -341,22 +355,8 @@ public sealed class EndpointTransportFactoryTests
 
     private static X509Certificate2 CreateCertificateAuthority(
         string commonName,
-        X509KeyUsageFlags keyUsage)
-    {
-        using RSA key = RSA.Create(2048);
-        CertificateRequest request = new(
-            $"CN={commonName}",
-            key,
-            HashAlgorithmName.SHA256,
-            RSASignaturePadding.Pkcs1);
-        request.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, true));
-        request.CertificateExtensions.Add(new X509KeyUsageExtension(
-            keyUsage,
-            critical: true));
-        return request.CreateSelfSigned(
-            DateTimeOffset.UtcNow.AddMinutes(-1),
-            DateTimeOffset.UtcNow.AddHours(1));
-    }
+        X509KeyUsageFlags keyUsage, DateTimeOffset? start = null, DateTimeOffset? end = null) =>
+        TestCertificateAuthority.Create($"CN={commonName}", keyUsage, start, end);
 
     private static X509Certificate2 CreateServerCertificate(
         X509Certificate2 ca,
@@ -375,12 +375,6 @@ public sealed class EndpointTransportFactoryTests
         SubjectAlternativeNameBuilder subjectAlternativeName = new();
         subjectAlternativeName.AddDnsName(dnsName);
         request.CertificateExtensions.Add(subjectAlternativeName.Build());
-        DateTimeOffset issuerNotBefore = new DateTimeOffset(ca.NotBefore).ToUniversalTime();
-        DateTimeOffset issuerNotAfter = new DateTimeOffset(ca.NotAfter).ToUniversalTime();
-        return request.Create(
-            ca,
-            issuerNotBefore.AddSeconds(1),
-            issuerNotAfter.AddSeconds(-1),
-            [1, 2, 3, 4]);
+        return TestCertificateAuthority.Issue(request, ca, [1, 2, 3, 4]);
     }
 }

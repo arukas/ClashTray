@@ -59,10 +59,7 @@ public sealed partial class ConfigurationStore
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(subscriptionUri);
-        if (!subscriptionUri.IsAbsoluteUri || subscriptionUri.Scheme is not ("https" or "http"))
-        {
-            throw new InvalidDataException("Subscription URL must be an absolute HTTP or HTTPS URL.");
-        }
+        ValidateSubscriptionUri(subscriptionUri);
 
         byte[] bytes;
         if (_subscriptionHandler is null)
@@ -116,7 +113,7 @@ public sealed partial class ConfigurationStore
                 || currentProfile.SubscriptionUri is null
                 || !currentProfile.SubscriptionUri.Equals(download.SubscriptionUri)))
         {
-            throw new InvalidDataException("Subscription download no longer matches the persisted profile.");
+            throw new InvalidDataException("订阅下载内容与当前配置不匹配。");
         }
 
         ConfigurationProfile profile = currentProfile is null
@@ -149,7 +146,7 @@ public sealed partial class ConfigurationStore
 
         if (contentChanged)
         {
-            await CommitProfileAsync(download.Destination, download.Content, profile, cancellationToken);
+            profile = await CommitProfileAsync(download.Content, profile, cancellationToken);
         }
         else
         {

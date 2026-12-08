@@ -9,6 +9,12 @@ internal static class SettingsValidator
     private static readonly string[] AllowedLanguages = ["system", "zh-CN", "en-US"];
     private static readonly string[] AllowedTunStacks = ["configuration", "system", "gvisor", "mixed", "mips"];
 
+    internal static string? NormalizeLanguage(string? language)
+    {
+        string? trimmed = language?.Trim();
+        return Array.Find(AllowedLanguages, candidate => string.Equals(candidate, trimmed, StringComparison.OrdinalIgnoreCase));
+    }
+
     public static void Validate(AppSettings settings)
     {
         int[] ports = new[] { settings.HttpPort, settings.SocksPort, settings.MixedPort, settings.ControllerPort };
@@ -56,7 +62,7 @@ internal static class SettingsValidator
             throw new ArgumentException("系统代理绕过列表包含无效内容。", nameof(settings));
         }
 
-        if (!AllowedLanguages.Contains(settings.Language?.Trim(), StringComparer.OrdinalIgnoreCase))
+        if (NormalizeLanguage(settings.Language) is null)
         {
             throw new ArgumentException("语言必须是 system、zh-CN 或 en-US。", nameof(settings));
         }

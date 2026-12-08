@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Net;
 using ClashTray.Contracts;
 
 namespace ClashTray.Core.Tests;
@@ -205,8 +206,133 @@ public sealed class EndpointSessionManagerTests
         Assert.AreEqual(TimeSpan.FromSeconds(30), later);
     }
 
+    [TestMethod]
+    [DataRow(EndpointSessionState.Connecting)]
+    [DataRow(EndpointSessionState.Connected)]
+    [DataRow(EndpointSessionState.AuthenticationFailed)]
+    [DataRow(EndpointSessionState.Reconnecting)]
+    public async Task ReentrantDisconnectCannotPublishAnOlderSelectionLast(EndpointSessionState interruptAt)
+    {
+        RecordingConnector connector = new((target, generation, revision, _) => interruptAt switch
+        {
+            EndpointSessionState.AuthenticationFailed => throw new HttpRequestException("unauthorized", null, HttpStatusCode.Unauthorized),
+            EndpointSessionState.Reconnecting => throw new HttpRequestException("temporarily unavailable"),
+            _ => Task.FromResult(CreateSession(target, generation, revision))
+        });
+        await using EndpointSessionManager manager = CreateManager(connector);
+        List<EndpointSessionStatusEventArgs> seen = [];
+        manager.StatusChanged += (_, status) =>
+        {
+            if (status.State == interruptAt) { manager.DisconnectAsync().GetAwaiter().GetResult(); }
+        };
+        manager.StatusChanged += (_, status) => seen.Add(status);
+        EndpointSession? selected = await manager.SelectAsync(CreateEndpoint("office")).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.AreSame(manager.Status, seen[^1], string.Join(", ", seen.Select(item => item.State)));
+        Assert.IsNull(selected);
+        Assert.IsNull(manager.Current);
+        Assert.AreEqual(EndpointId.Local, manager.Status.Endpoint.Id);
+    }
+
+    [TestMethod]
+    [DataRow(EndpointSessionState.Connecting)]
+    [DataRow(EndpointSessionState.Connected)]
+    public async Task CancelingWhileAStatusObserverIsBlockedLeavesTheAcceptedSelectionRunning(EndpointSessionState pauseAt)
+    {
+        RecordingConnector connector = new((target, generation, revision, _) =>
+            Task.FromResult(CreateSession(target, generation, revision)));
+        await using EndpointSessionManager manager = CreateManager(connector);
+        using CancellationTokenSource caller = new();
+        using ManualResetEventSlim release = new();
+        TaskCompletionSource entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource connected = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        manager.StatusChanged += (_, status) =>
+        {
+            if (status.State == pauseAt)
+            {
+                entered.TrySetResult();
+                if (!release.Wait(TimeSpan.FromSeconds(12))) { throw new TimeoutException("Observer was not released."); }
+            }
+            if (status.State == EndpointSessionState.Connected) { connected.TrySetResult(); }
+        };
+        Task<EndpointSession?> selection = Task.Run(() => manager.SelectAsync(CreateEndpoint("office"), caller.Token));
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await caller.CancelAsync();
+            await Assert.ThrowsAsync<OperationCanceledException>(() => selection.WaitAsync(TimeSpan.FromSeconds(2)));
+        }
+        finally { release.Set(); }
+        await connected.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.AreEqual(manager.Status.Generation, manager.Current?.Generation);
+        Assert.AreEqual(1, connector.CallCount);
+    }
+
     private static EndpointSessionManager CreateManager(RecordingConnector connector) =>
         new(ControllerEndpointFactory.CreateLocal(9090), connector);
+
+    [TestMethod]
+    [DataRow(0.0)]
+    [DataRow(0.5)]
+    [DataRow(0.75)]
+    [DataRow(0.999999)]
+    public void ReconnectJitterStaysWithinTheDocumentedLimitForEveryDelay(double sample)
+    {
+        long maximum = TimeSpan.FromSeconds(30).Ticks;
+        EndpointSessionBackoffPolicy defaults = new(random: new FixedRandom(sample));
+        Assert.IsLessThanOrEqualTo(TimeSpan.FromSeconds(30), defaults.GetDelay(int.MaxValue));
+        foreach (long ticks in new[] { TimeSpan.TicksPerMillisecond, maximum - 1, maximum, maximum + 1, long.MaxValue })
+        {
+            foreach (TimeSpan jitter in new[] { TimeSpan.Zero, TimeSpan.FromMilliseconds(250), TimeSpan.FromMinutes(1) })
+            {
+                EndpointSessionBackoffPolicy policy = new([TimeSpan.FromTicks(ticks)], jitter, new FixedRandom(sample));
+                decimal adjusted = (decimal)ticks + (long)(jitter.Ticks * (2 * sample - 1));
+                long expected = (long)Math.Clamp(adjusted, TimeSpan.TicksPerMillisecond, maximum);
+                Assert.AreEqual(TimeSpan.FromTicks(expected), policy.GetDelay(int.MaxValue), $"base={ticks}, jitter={jitter}");
+            }
+        }
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task PermanentLocalEndpointCannotBeReplacedWithAnotherIdentity(bool remote)
+    {
+        EndpointDescriptor local = ControllerEndpointFactory.CreateLocal(9090);
+        EndpointDescriptor invalid = remote ? CreateEndpoint("office") : local with { Id = new("alias") };
+        RecordingConnector connector = new((target, generation, revision, _) => Task.FromResult(CreateSession(target, generation, revision)));
+        await using EndpointSessionManager manager = CreateManager(connector);
+        EndpointSessionStatusEventArgs original = manager.Status;
+        Assert.ThrowsExactly<ArgumentException>(() => manager.UpdateLocalEndpoint(invalid));
+        Assert.AreEqual(local, manager.LocalEndpoint);
+        Assert.AreSame(original, manager.Status);
+        await Assert.ThrowsExactlyAsync<ArgumentException>(async () =>
+        {
+            await using EndpointSessionManager rejected = new(invalid, connector);
+        });
+    }
+
+    [TestMethod]
+    [DataRow(EndpointSessionState.Connecting)]
+    [DataRow(EndpointSessionState.Connected)]
+    public async Task ObserverFailuresDoNotReplaceAValidHandshake(EndpointSessionState throwAt)
+    {
+        RecordingConnector connector = new((target, generation, revision, _) => Task.FromResult(CreateSession(target, generation, revision)));
+        await using EndpointSessionManager manager = CreateManager(connector);
+        manager.StatusChanged += (_, status) =>
+        {
+            if (status.State == throwAt)
+            {
+                throw new EndpointSessionConnectException(EndpointSessionState.Failed, false, "test observer failure");
+            }
+        };
+        List<EndpointSessionState> seen = [];
+        manager.StatusChanged += (_, status) => seen.Add(status.State);
+        EndpointSession? selected = await manager.SelectAsync(CreateEndpoint("office")).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.IsNotNull(selected);
+        Assert.AreSame(selected, manager.Current);
+        Assert.AreEqual(1, connector.CallCount);
+        CollectionAssert.AreEqual(new[] { EndpointSessionState.Connecting, EndpointSessionState.Connected }, seen);
+    }
 
     private static EndpointDescriptor CreateEndpoint(string id) =>
         EndpointUriNormalizer.CreateRemoteDescriptor(

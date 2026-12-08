@@ -1,3 +1,4 @@
+using ClashTray.Testing;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
@@ -8,6 +9,198 @@ namespace ClashTray.Core.Tests;
 [TestClass]
 public sealed class EndpointProvisioningRecoveryTests
 {
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task AddingToAFullProtectedStoreLeavesTheLastReadableFileIntact(bool certificate)
+    {
+        await using TestFixtureDirectory fixture = new();
+        AppPaths paths = new(Path.Combine(fixture.Root, "local"), Path.Combine(fixture.Root, "service"));
+        EndpointSecretStore secrets = new(paths);
+        EndpointCertificateStore certificates = new(paths);
+        using X509Certificate2 ca = CreateCaCertificate();
+        byte[] der = ca.Export(X509ContentType.Cert);
+        string secret = new('界', EndpointTransportPolicy.MaxSecretCharacters);
+        // All Base64 characters are legal in a JSON string. Use the shortest encoding so the
+        // rewrite cannot gain capacity from different DPAPI ciphertext or escaping.
+        string base64 = certificate ? Convert.ToBase64String(der) : WindowsDataProtection.ProtectString(secret);
+        string value = $"\"{base64}\"";
+        string field = certificate ? "certificates" : "secrets";
+        string file = certificate ? paths.EndpointCertificatesFile : paths.EndpointSecretsFile;
+        System.Text.StringBuilder json = new($"{{\"schemaVersion\":1,\"{field}\":{{");
+        int entries = 0;
+        while (true)
+        {
+            string row = $"{(entries == 0 ? "" : ",")}\"reference-{entries}\":{value}";
+            if (json.Length + row.Length + 2 > 512 * 1024) { break; }
+            json.Append(row);
+            entries++;
+        }
+        await File.WriteAllTextAsync(file, json.Append("}}").ToString());
+        byte[] before = await File.ReadAllBytesAsync(file);
+        if (certificate)
+        {
+            Assert.AreEqual(entries, (await certificates.LoadAsync()).Certificates.Count);
+            await Assert.ThrowsExactlyAsync<InvalidDataException>(() => certificates.SetAsync("new-cert", der));
+            CollectionAssert.AreEqual(der, await certificates.GetAsync("reference-0"));
+        }
+        else
+        {
+            Assert.AreEqual(entries, (await secrets.LoadAsync()).Secrets.Count);
+            await Assert.ThrowsExactlyAsync<InvalidDataException>(() => secrets.SetAsync("new-secret", secret));
+            Assert.AreEqual(secret, await secrets.GetAsync("reference-0"));
+        }
+        CollectionAssert.AreEqual(before, await File.ReadAllBytesAsync(file));
+    }
+
+    [TestMethod]
+    [DataRow(120)]
+    [DataRow(122)]
+    [DataRow(126)]
+    [DataRow(128)]
+    public async Task ValidEndpointIdsAlwaysHaveUsableReferencesAndCannotBeProvisionedTwice(int length)
+    {
+        await using TestFixtureDirectory fixture = new();
+        AppPaths paths = new(Path.Combine(fixture.Root, "local"), Path.Combine(fixture.Root, "service"));
+        EndpointStore store = new(paths);
+        EndpointSecretStore secrets = new(paths);
+        EndpointCertificateStore certificates = new(paths);
+        EndpointProvisioningCoordinator provisioning = new(store, secrets, certificates);
+        using X509Certificate2 ca = CreateCaCertificate("CN=Length boundary");
+        byte[] der = ca.Export(X509ContentType.Cert);
+        string id = new('x', length);
+        EndpointDescriptor descriptor = EndpointUriNormalizer.CreateRemoteDescriptor(new(id), "Office", new Uri("https://office.example.test"))
+            with { Security = EndpointTransportSecurity.HttpsCustomCertificate };
+        EndpointRecord saved = await provisioning.ProvisionAsync(descriptor, "original", der, null);
+        Assert.AreEqual("original", await secrets.GetAsync(saved.SecretReference!));
+        CollectionAssert.AreEqual(der, await certificates.GetAsync(saved.CertificateReference!));
+        EndpointDescriptor duplicate = descriptor with { Id = new(id.ToUpperInvariant()) };
+        await Assert.ThrowsExactlyAsync<ArgumentException>(() => provisioning.ProvisionAsync(duplicate, "other", der, null));
+        Assert.AreEqual(descriptor.Id, (await store.LoadAsync()).Endpoints.Single().Descriptor.Id);
+        Assert.AreEqual("original", await secrets.GetAsync(saved.SecretReference!));
+    }
+
+    [TestMethod]
+    [DataRow("rotate", false)]
+    [DataRow("rotate", true)]
+    [DataRow("clear", false)]
+    [DataRow("clear", true)]
+    [DataRow("provision", false)]
+    [DataRow("provision", true)]
+    public async Task EditingOneEndpointNeverAltersAnotherEndpointsProtectedMaterial(string action, bool blockMetadata)
+    {
+        await using TestFixtureDirectory fixture = new();
+        AppPaths paths = new(Path.Combine(fixture.Root, "local"), Path.Combine(fixture.Root, "service"));
+        EndpointStore store = new(paths);
+        EndpointSecretStore secrets = new(paths);
+        EndpointCertificateStore certificates = new(paths);
+        EndpointProvisioningCoordinator provisioning = new(store, secrets, certificates);
+        EndpointDescriptor target = EndpointUriNormalizer.CreateRemoteDescriptor(new("office"), "Office", new Uri("https://office.example.test"))
+            with { Security = EndpointTransportSecurity.HttpsCustomCertificate };
+        EndpointDescriptor other = target with { Id = new("other"), DisplayName = "Other" };
+        using X509Certificate2 original = CreateCaCertificate("CN=Original fixture CA");
+        using X509Certificate2 replacement = CreateCaCertificate("CN=Replacement fixture CA");
+        byte[] originalBytes = original.Export(X509ContentType.Cert);
+        byte[] replacementBytes = replacement.Export(X509ContentType.Cert);
+        await secrets.SetAsync("office-secret", "original");
+        await certificates.SetAsync("office-ca", originalBytes);
+        EndpointRecord sibling = new(other, "OFFICE-SECRET", "OFFICE-CA");
+        EndpointRecord shared = new(target, "office-secret", "office-ca");
+        await store.SaveAsync(action == "provision" ? [sibling] : [sibling, shared]);
+
+        Task<EndpointRecord> EditAsync() => action switch
+        {
+            "provision" => provisioning.ProvisionAsync(target, "replacement", replacementBytes, null),
+            "rotate" => provisioning.UpdateAsync(target.Id, target, "replacement", replacementBytes, null),
+            _ => provisioning.UpdateAsync(target.Id, target with { Security = EndpointTransportSecurity.HttpsSystemTrust },
+                string.Empty, null, null)
+        };
+        if (blockMetadata)
+        {
+            using FileStream blocker = new(paths.EndpointStoreFile, FileMode.Open, FileAccess.Read, FileShare.Read);
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(EditAsync);
+        }
+        else { await EditAsync(); }
+
+        IReadOnlyList<EndpointRecord> records = (await store.LoadAsync()).Endpoints;
+        EndpointRecord unchanged = records.Single(row => row.Descriptor.Id == other.Id);
+        Assert.AreEqual("original", await secrets.GetAsync(unchanged.SecretReference!));
+        CollectionAssert.AreEqual(originalBytes, await certificates.GetAsync(unchanged.CertificateReference!));
+        EndpointRecord? edited = records.SingleOrDefault(row => row.Descriptor.Id == target.Id);
+        if (blockMetadata && action == "provision") { Assert.IsNull(edited); }
+        else if (!blockMetadata && action == "clear")
+        {
+            Assert.IsNull(edited?.SecretReference);
+            Assert.IsNull(edited?.CertificateReference);
+        }
+        else
+        {
+            Assert.IsNotNull(edited);
+            Assert.AreEqual(blockMetadata ? "original" : "replacement", await secrets.GetAsync(edited.SecretReference!));
+            CollectionAssert.AreEqual(blockMetadata ? originalBytes : replacementBytes, await certificates.GetAsync(edited.CertificateReference!));
+        }
+        int expectedEntries = blockMetadata || action == "clear" ? 1 : 2;
+        Assert.AreEqual(expectedEntries, (await secrets.LoadAsync()).Secrets.Count);
+        Assert.AreEqual(expectedEntries, (await certificates.LoadAsync()).Certificates.Count);
+    }
+
+    [TestMethod]
+    public async Task FailureToStageTheSecondCredentialPreservesTheOriginalPairAndRemovesTheFirstStagedValue()
+    {
+        await using TestFixtureDirectory fixture = new();
+        AppPaths paths = new(Path.Combine(fixture.Root, "local"), Path.Combine(fixture.Root, "service"));
+        EndpointStore store = new(paths);
+        EndpointSecretStore secrets = new(paths);
+        EndpointCertificateStore certificates = new(paths);
+        EndpointProvisioningCoordinator provisioning = new(store, secrets, certificates);
+        EndpointDescriptor endpoint = EndpointUriNormalizer.CreateRemoteDescriptor(new("stage"), "Stage", new Uri("https://stage.example.test"))
+            with { Security = EndpointTransportSecurity.HttpsCustomCertificate };
+        using X509Certificate2 before = CreateCaCertificate("CN=Before staging");
+        using X509Certificate2 after = CreateCaCertificate("CN=After staging");
+        byte[] original = before.Export(X509ContentType.Cert);
+        EndpointRecord created = await provisioning.ProvisionAsync(endpoint, "before", original, null);
+        using (FileStream blocker = new(paths.EndpointCertificatesFile, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => provisioning.UpdateAsync(endpoint.Id, endpoint, "after",
+                after.Export(X509ContentType.Cert), null));
+        }
+        EndpointStoreLoadResult catalog = await store.LoadAsync();
+        Assert.IsFalse(catalog.Pending.HasEntries);
+        Assert.AreEqual(created.SecretReference, catalog.Endpoints.Single().SecretReference);
+        Assert.AreEqual("before", (await secrets.LoadAsync()).Secrets.Single().Value);
+        CollectionAssert.AreEqual(original, (await certificates.LoadAsync()).Certificates.Single().Value);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task CleanupReceiptOnAReadOnlyCatalogKeepsLiveEndpointsAvailable(bool retiredStillExists)
+    {
+        await using TestFixtureDirectory fixture = new();
+        AppPaths paths = new(Path.Combine(fixture.Root, "local"), Path.Combine(fixture.Root, "service"));
+        EndpointStore store = new(paths);
+        EndpointSecretStore secrets = new(paths);
+        EndpointDescriptor live = EndpointUriNormalizer.CreateRemoteDescriptor(new("live"), "Live", new Uri("https://live.example.test"));
+        await secrets.SetAsync("live-key", "keep");
+        if (retiredStillExists) { await secrets.SetAsync("retired", "obsolete"); }
+        await store.SaveAsync([new(live, "live-key")]);
+        System.Text.Json.Nodes.JsonNode saved = System.Text.Json.Nodes.JsonNode.Parse(await File.ReadAllTextAsync(paths.EndpointStoreFile))!;
+        saved["pending"] = System.Text.Json.Nodes.JsonNode.Parse("""{"secrets":["LIVE-KEY","retired"],"certificates":[]}""");
+        await File.WriteAllTextAsync(paths.EndpointStoreFile, saved.ToJsonString());
+        await using ClashTrayRuntime runtime = new(paths);
+        using (FileStream blocker = new(paths.EndpointStoreFile, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            EndpointCatalogLoadResult loaded = await runtime.LoadEndpointCatalogAsync();
+            Assert.IsTrue(loaded.Endpoints.Contains(live));
+            Assert.IsNotNull(loaded.Message);
+            Assert.IsTrue((await store.LoadAsync()).Pending.HasEntries);
+        }
+        await runtime.LoadEndpointCatalogAsync();
+        Assert.IsFalse((await store.LoadAsync()).Pending.HasEntries);
+        Assert.AreEqual("keep", await secrets.GetAsync("live-key"));
+        Assert.IsNull(await secrets.GetAsync("retired"));
+    }
+
     [TestMethod]
     public async Task ProvisionRollbackDeletesSecretAndCertificateWhenMetadataSaveFails()
     {
@@ -603,22 +796,8 @@ public sealed class EndpointProvisioningRecoveryTests
         }
     }
 
-    private static X509Certificate2 CreateCaCertificate(string subject = "CN=ClashTray Recovery CA")
-    {
-        using RSA key = RSA.Create(2048);
-        CertificateRequest request = new(
-            subject,
-            key,
-            HashAlgorithmName.SHA256,
-            RSASignaturePadding.Pkcs1);
-        request.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, true));
-        request.CertificateExtensions.Add(new X509KeyUsageExtension(
-            X509KeyUsageFlags.KeyCertSign | X509KeyUsageFlags.CrlSign,
-            critical: true));
-        return request.CreateSelfSigned(
-            DateTimeOffset.UtcNow.AddMinutes(-1),
-            DateTimeOffset.UtcNow.AddHours(1));
-    }
+    private static X509Certificate2 CreateCaCertificate(string subject = "CN=ClashTray Recovery CA") =>
+        TestCertificateAuthority.Create(subject);
 
     private static X509Certificate2 CreateLeafCertificate()
     {

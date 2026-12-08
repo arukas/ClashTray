@@ -179,7 +179,7 @@ public sealed partial class ClashTrayRuntime : IAsyncDisposable
             OnScheduledSubscriptionRefreshFailed,
             OnScheduledSubscriptionCycleFailed,
             delay: null,
-            utcNow: null);
+            timeProvider: null);
         _controllerApiFactory = controllerApiFactory;
         _throttledPublisher = new SnapshotPublishThrottle(Publish, _runtimeCts.Token);
         _logs = new RuntimeLogCoordinator(
@@ -344,13 +344,12 @@ public sealed partial class ClashTrayRuntime : IAsyncDisposable
         }
     }
 
-    private AppSnapshot ComposeAppSnapshot(RuntimeSnapshot snapshot) => AppSnapshotComposer.Compose(
-        snapshot,
-        _settings,
-        Endpoints,
-        activeController: _remoteRefresh.BuildActiveControllerSnapshot(),
-        controllerGeneration: ControllerGeneration,
-        localControllerPort: ActiveRuntimeBinding?.ControllerPort);
+    private AppSnapshot ComposeAppSnapshot(RuntimeSnapshot snapshot)
+    {
+        (IReadOnlyList<EndpointDescriptor> endpoints, EndpointSessionStatusEventArgs status, EndpointSession? session) = _endpointCatalog.CaptureSelection();
+        AppSnapshot local = RuntimeSnapshotAdapter.ProjectCatalog(snapshot, _settings, endpoints, ControllerGeneration);
+        return AppSnapshotComposer.WithActiveController(local, _remoteRefresh.BuildActiveControllerSnapshot(status, session));
+    }
 
     private static RuntimeSnapshot CreateInitialSnapshot() => new(
         new CoreStatus(CoreState.Missing, null, null, ProxyMode.Rule, 0, 0, 0, 0, 0, 0, null),

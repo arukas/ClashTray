@@ -104,6 +104,14 @@ public sealed class RuntimeServiceReconciliationTests
     public Task DelayedServiceStartContinuesPollingAfterAStoppedStatus() =>
         VerifyDelayedServiceRecoveryAsync(observeStoppedFirst: true);
 
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public Task StoppedThenIncompatibleServiceStatusCannotPublishAControllerBeforeRecovery(bool missingListeners) =>
+        VerifyDelayedServiceRecoveryAsync(binding => missingListeners ? binding with { ListenerBindings = null }
+            : binding with { PreferredControllerPort = binding.PreferredControllerPort == 1 ? 2 : 1 },
+            observeStoppedFirst: true);
+
     private static async Task VerifyDelayedServiceRecoveryAsync(
         Func<CoreRuntimeBinding, CoreRuntimeBinding>? initialInvalidBinding = null, bool observeStoppedFirst = false)
     {
@@ -178,7 +186,7 @@ public sealed class RuntimeServiceReconciliationTests
                 "The first polling status must be adopted before the controller is created.");
             await healthy.Task.WaitAsync(TimeSpan.FromSeconds(5));
             Assert.AreEqual(CoreState.Running, runtime.Snapshot.Core.State);
-            int expectedPolls = initialInvalidBinding is not null || observeStoppedFirst ? 4 : 3;
+            int expectedPolls = 3 + (initialInvalidBinding is null ? 0 : 1) + (observeStoppedFirst ? 1 : 0);
             Assert.AreEqual(expectedPolls, service.Commands.Count(command => command == ServiceCommand.GetStatus),
                 "Recovery must not require a second status query through the exception path.");
         }

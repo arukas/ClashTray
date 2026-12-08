@@ -7,6 +7,23 @@ namespace ClashTray.Core.Tests;
 public sealed class EndpointCapabilityPolicyTests
 {
     [TestMethod]
+    public void EverySingleAndPairedCapabilityHonorsReadOnlyAndMissingPermissions()
+    {
+        EndpointCapability[] flags = Enum.GetValues<EndpointCapability>().Where(flag => flag != EndpointCapability.None).ToArray();
+        foreach (EndpointCapability first in flags)
+        {
+            foreach (EndpointCapability second in flags)
+            {
+                EndpointCapability required = first | second;
+                Assert.IsTrue(EndpointCapabilityPolicy.Allows(true, required, required));
+                Assert.IsFalse(EndpointCapabilityPolicy.Allows(false, required, required));
+                Assert.IsFalse(EndpointCapabilityPolicy.Allows(true, required & ~first, required));
+                Assert.IsFalse(EndpointCapabilityPolicy.Allows(true, required & ~second, required));
+            }
+        }
+    }
+
+    [TestMethod]
     public void ReadOnlyControllerDisallowsActionsEvenWhenCapabilityIsPresent()
     {
         Assert.IsFalse(EndpointCapabilityPolicy.Allows(

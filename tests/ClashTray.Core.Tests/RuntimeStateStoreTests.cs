@@ -55,6 +55,21 @@ public sealed class RuntimeStateStoreTests
         Assert.AreEqual(1, store.Revision);
     }
 
+    [TestMethod]
+    public void UnrelatedUpdatesCannotGrowPreviouslyRedactedErrors()
+    {
+        RuntimeStateStore store = new(CreateSnapshot());
+        const string raw = "https://example.test/config?token=fixture-private";
+        store.Update(snapshot => snapshot with { ErrorMessage = raw, Core = snapshot.Core with { ErrorMessage = raw } });
+        const string expected = "https://example.test/config?[已隐藏]";
+        for (int iteration = 0; iteration < 100; iteration++)
+        {
+            store.Update(snapshot => snapshot with { Tun = snapshot.Tun == TunState.On ? TunState.Off : TunState.On });
+            Assert.AreEqual(expected, store.Snapshot.ErrorMessage);
+            Assert.AreEqual(expected, store.Snapshot.Core.ErrorMessage);
+        }
+    }
+
     private static RuntimeSnapshot CreateSnapshot() =>
         new(
             new CoreStatus(

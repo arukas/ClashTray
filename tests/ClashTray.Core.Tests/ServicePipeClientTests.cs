@@ -6,6 +6,33 @@ namespace ClashTray.Core.Tests;
 public sealed class ServicePipeClientTests
 {
     [TestMethod]
+    public async Task BothPipeDirectionsMeasureTheFirstFrameInUtf16Characters()
+    {
+        foreach (int limit in new[] { 1, 17, 1024, ServiceProtocol.MaximumRequestCharacters, ServiceProtocol.MaximumResponseCharacters })
+        {
+            foreach (int length in new[] { limit - 1, limit, limit + 1 })
+            {
+                foreach (string ending in new[] { "", "\nsecond", "\r\nsecond" })
+                {
+                    string payload = new('界', length);
+                    using MemoryStream input = new(System.Text.Encoding.UTF8.GetBytes(payload + ending));
+                    using StreamReader reader = new(input);
+                    if (length + (ending.StartsWith('\r') ? 1 : 0) > limit)
+                    {
+                        await Assert.ThrowsExactlyAsync<InvalidDataException>(() =>
+                            ServiceMessageReader.ReadLineAsync(reader, limit, CancellationToken.None));
+                    }
+                    else
+                    {
+                        string? result = await ServiceMessageReader.ReadLineAsync(reader, limit, CancellationToken.None);
+                        Assert.AreEqual(length == 0 && ending.Length == 0 ? null : payload, result);
+                    }
+                }
+            }
+        }
+    }
+
+    [TestMethod]
     [DataRow(ServiceCommand.StartCore)]
     [DataRow(ServiceCommand.StopCore)]
     [DataRow(ServiceCommand.RestartCore)]

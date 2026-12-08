@@ -1,5 +1,5 @@
+using ClashTray.Testing;
 using System.Net;
-using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using ClashTray.Contracts;
 
@@ -146,22 +146,8 @@ public sealed class EndpointCredentialRevisionTests
                 new Uri("https://office.example.test"))
             with { Security = security };
 
-    private static X509Certificate2 CreateCaCertificate(string subject)
-    {
-        using RSA key = RSA.Create(2048);
-        CertificateRequest request = new(
-            $"CN={subject}",
-            key,
-            HashAlgorithmName.SHA256,
-            RSASignaturePadding.Pkcs1);
-        request.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, true));
-        request.CertificateExtensions.Add(new X509KeyUsageExtension(
-            X509KeyUsageFlags.KeyCertSign | X509KeyUsageFlags.CrlSign,
-            critical: true));
-        return request.CreateSelfSigned(
-            DateTimeOffset.UtcNow.AddMinutes(-1),
-            DateTimeOffset.UtcNow.AddHours(1));
-    }
+    private static X509Certificate2 CreateCaCertificate(string subject) =>
+        TestCertificateAuthority.Create($"CN={subject}");
 
     private static string CreateRoot() => Path.Combine(
         Path.GetTempPath(),

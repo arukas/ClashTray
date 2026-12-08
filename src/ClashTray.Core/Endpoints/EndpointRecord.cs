@@ -22,7 +22,10 @@ public sealed record EndpointStoreLoadResult(
     IReadOnlyList<EndpointRecord> Endpoints,
     EndpointStoreLoadStatus Status,
     bool WasQuarantined,
-    string? Message);
+    string? Message)
+{
+    internal EndpointCleanupReferences Pending { get; init; } = EndpointCleanupReferences.Empty;
+}
 
 public enum EndpointSecretStoreLoadStatus
 {

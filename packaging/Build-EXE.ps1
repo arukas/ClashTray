@@ -16,20 +16,9 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
-$productVersion = & (Join-Path $PSScriptRoot 'Get-ProductVersion.ps1')
-if ([string]::IsNullOrWhiteSpace($PackageVersion)) {
-    $PackageVersion = $productVersion.Version
-} elseif ($PackageVersion -notmatch '^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$') {
-    throw "PackageVersion must look like 1.2.3 or 1.2.3-alpha.1; received '$PackageVersion'."
-} elseif (($PackageVersion -split '-', 2)[0] -ne $productVersion.VersionPrefix) {
-    throw "PackageVersion '$PackageVersion' is not compatible with VersionPrefix '$($productVersion.VersionPrefix)' in Directory.Build.props. Bump Directory.Build.props or pass the matching version."
-}
-$packageCoreVersion = ($PackageVersion -split '-', 2)[0]
-$packageFileVersion = if (($packageCoreVersion -split '\.').Count -eq 3) {
-    "$packageCoreVersion.0"
-} else {
-    $packageCoreVersion
-}
+$productVersion = & (Join-Path $PSScriptRoot 'Get-ProductVersion.ps1') -PackageVersion $PackageVersion
+$PackageVersion = $productVersion.Version
+$packageFileVersion = $productVersion.FileVersion
 $disableCet = $Variant -eq 'NoCET'
 $mihomoRelease = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'mihomo-release.json') -Raw | ConvertFrom-Json
 $mihomoVersion = $mihomoRelease.version

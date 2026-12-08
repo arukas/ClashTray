@@ -10,6 +10,7 @@ public sealed class EndpointProvisioningCoordinator
     private readonly EndpointStore _endpointStore;
     private readonly EndpointSecretStore _secretStore;
     private readonly EndpointCertificateStore _certificateStore;
+    private readonly EndpointCredentialCleanup _cleanup;
 
     public EndpointProvisioningCoordinator(
         EndpointStore endpointStore,
@@ -19,381 +20,120 @@ public sealed class EndpointProvisioningCoordinator
         _endpointStore = endpointStore ?? throw new ArgumentNullException(nameof(endpointStore));
         _secretStore = secretStore ?? throw new ArgumentNullException(nameof(secretStore));
         _certificateStore = certificateStore ?? throw new ArgumentNullException(nameof(certificateStore));
+        _cleanup = new(endpointStore, secretStore, certificateStore);
     }
 
-    public async Task<EndpointRecord> ProvisionAsync(
-        EndpointDescriptor descriptor,
-        string? secret,
-        ReadOnlyMemory<byte>? customCaCertificate,
-        DateTimeOffset? insecureHttpAcknowledgedAtUtc,
-        CancellationToken cancellationToken = default)
+    public Task<EndpointRecord> ProvisionAsync(
+        EndpointDescriptor descriptor, string? secret, ReadOnlyMemory<byte>? customCaCertificate,
+        DateTimeOffset? insecureHttpAcknowledgedAtUtc, CancellationToken cancellationToken = default) =>
+        ApplyAsync(null, descriptor, secret, customCaCertificate, insecureHttpAcknowledgedAtUtc, cancellationToken);
+
+    public Task<EndpointRecord> UpdateAsync(
+        EndpointId endpointId, EndpointDescriptor descriptor, string? secret, ReadOnlyMemory<byte>? customCaCertificate,
+        DateTimeOffset? insecureHttpAcknowledgedAtUtc, CancellationToken cancellationToken = default) =>
+        ApplyAsync(endpointId, descriptor, secret, customCaCertificate, insecureHttpAcknowledgedAtUtc, cancellationToken);
+
+    internal async Task<EndpointRecord> ApplyAsync(
+        EndpointId? updateId, EndpointDescriptor descriptor, string? secret, ReadOnlyMemory<byte>? certificate,
+        DateTimeOffset? acknowledgedAt, CancellationToken cancellationToken, EndpointDescriptor? originalDetails = null)
     {
         ArgumentNullException.ThrowIfNull(descriptor);
-        EndpointDescriptorValidator.ValidateForActiveSession(descriptor);
-        if (descriptor.Kind != EndpointKind.Remote)
+        EndpointDescriptorValidator.ValidateTransport(descriptor);
+        string id = EndpointReferenceValidator.Normalize(descriptor.Id.Value, nameof(descriptor));
+        if (descriptor.Kind != EndpointKind.Remote || string.Equals(id, EndpointId.Local.Value, StringComparison.OrdinalIgnoreCase))
         {
             throw new ArgumentException("Only remote endpoints can be provisioned.", nameof(descriptor));
         }
-
-        EndpointStoreLoadResult loaded = await _endpointStore.LoadAsync(cancellationToken)
-            .ConfigureAwait(false);
-        if (loaded.Status is EndpointStoreLoadStatus.ReadFailed)
+        if (updateId is { } target && !string.Equals(EndpointReferenceValidator.Normalize(target.Value, nameof(updateId)), id, StringComparison.OrdinalIgnoreCase))
         {
-            throw new IOException(loaded.Message ?? "端点元数据无法读取。");
+            throw new ArgumentException("The updated endpoint must keep the existing remote endpoint ID.", nameof(descriptor));
+        }
+        if ((descriptor.Security == EndpointTransportSecurity.HttpExplicitlyConfirmed) != acknowledgedAt.HasValue)
+        {
+            throw new ArgumentException("HTTP 风险确认时间必须与显式 HTTP 端点安全模式一致。", nameof(acknowledgedAt));
         }
 
-        if (loaded.Endpoints.Any(endpoint => endpoint.Descriptor.Id == descriptor.Id))
+        using OperationGate.Lease lease = await EndpointStore.Transactions.AcquireAsync(cancellationToken).ConfigureAwait(false);
+        EndpointStoreLoadResult catalog = await _endpointStore.ReadForEditAsync(cancellationToken).ConfigureAwait(false);
+        EndpointRecord? previous = catalog.Endpoints.FirstOrDefault(row =>
+            string.Equals(row.Descriptor.Id.Value, id, StringComparison.OrdinalIgnoreCase));
+        if (updateId is null && previous is not null) { throw new ArgumentException("端点 ID 已存在。", nameof(descriptor)); }
+        if (updateId.HasValue && previous is null) { throw new KeyNotFoundException("要编辑的远程端点不存在。"); }
+        if (originalDetails is not null && previous is not null)
         {
-            throw new ArgumentException("端点 ID 已存在。", nameof(descriptor));
+            if ((originalDetails with { IsEnabled = previous.Descriptor.IsEnabled }) != previous.Descriptor)
+            {
+                throw new InvalidOperationException("端点信息在编辑期间已更改。请重新选择该端点，核对连接信息后再保存。");
+            }
+            descriptor = descriptor with { IsEnabled = previous.Descriptor.IsEnabled };
+        }
+        bool customTrust = descriptor.Security == EndpointTransportSecurity.HttpsCustomCertificate;
+        if (customTrust ? certificate is null && previous?.CertificateReference is null : certificate is not null)
+        {
+            throw new ArgumentException("自定义 CA 必须且只能用于 HTTPS 自定义信任端点。", nameof(certificate));
         }
 
-        bool isCustomHttps = descriptor.Security == EndpointTransportSecurity.HttpsCustomCertificate;
-        bool isExplicitHttp = descriptor.Security == EndpointTransportSecurity.HttpExplicitlyConfirmed;
-        if (isExplicitHttp != (insecureHttpAcknowledgedAtUtc is not null))
+        string? oldSecret = previous?.SecretReference;
+        string? oldCa = previous?.CertificateReference;
+        string? nextSecret = secret is { Length: 0 } ? null : oldSecret;
+        string? nextCa = customTrust ? oldCa : null;
+        if (!string.IsNullOrEmpty(secret))
         {
-            throw new ArgumentException(
-                "HTTP 风险确认时间必须与显式 HTTP 端点安全模式一致。",
-                nameof(insecureHttpAcknowledgedAtUtc));
+            EndpointSecretStoreLoadResult stored = await _secretStore.ReadUnderLeaseAsync(cancellationToken).ConfigureAwait(false);
+            if (stored.Status == EndpointSecretStoreLoadStatus.ReadFailed) { throw new IOException(stored.Message); }
+            if (oldSecret is null || !stored.Secrets.TryGetValue(oldSecret, out string? value) || !string.Equals(value, secret, StringComparison.Ordinal))
+            {
+                nextSecret = AllocateReference(id, "secret", stored.Secrets.Keys, catalog.Endpoints.Select(row => row.SecretReference));
+            }
+        }
+        byte[]? canonicalCa = certificate is { } supplied ? EndpointCertificateStore.NormalizeCertificate(supplied.Span) : null;
+        if (canonicalCa is not null)
+        {
+            EndpointCertificateStoreLoadResult stored = await _certificateStore.ReadUnderLeaseAsync(cancellationToken).ConfigureAwait(false);
+            if (stored.Status == EndpointCertificateStoreLoadStatus.ReadFailed) { throw new IOException(stored.Message); }
+            if (oldCa is null || !stored.Certificates.TryGetValue(oldCa, out byte[]? value) || !canonicalCa.AsSpan().SequenceEqual(value))
+            {
+                nextCa = AllocateReference(id, "ca", stored.Certificates.Keys, catalog.Endpoints.Select(row => row.CertificateReference));
+            }
         }
 
-        if (isCustomHttps != (customCaCertificate is not null))
+        EndpointRecord updated = new(descriptor with { Id = previous?.Descriptor.Id ?? new EndpointId(id) },
+            nextSecret, nextCa, acknowledgedAt, previous?.CreatedAtUtc, previous?.UpdatedAtUtc);
+        string? stageSecret = nextSecret == oldSecret ? null : nextSecret;
+        string? stageCa = nextCa == oldCa ? null : nextCa;
+        if (stageSecret is not null || stageCa is not null)
         {
-            throw new ArgumentException(
-                "自定义 CA 必须且只能用于 HTTPS 自定义信任端点。",
-                nameof(customCaCertificate));
+            catalog = await _endpointStore.WriteUnderLeaseAsync(catalog.Endpoints, catalog.Pending.With(stageSecret, stageCa), cancellationToken)
+                .ConfigureAwait(false);
         }
-
-        string? secretReference = string.IsNullOrEmpty(secret)
-            ? null
-            : EndpointReferenceValidator.Normalize(
-                $"{descriptor.Id.Value}-secret",
-                nameof(descriptor));
-        string? certificateReference = customCaCertificate is null
-            ? null
-            : EndpointReferenceValidator.Normalize(
-                $"{descriptor.Id.Value}-ca",
-                nameof(descriptor));
-        EndpointRecord record = new(
-            descriptor,
-            secretReference,
-            certificateReference,
-            insecureHttpAcknowledgedAtUtc);
-
-        bool secretSaved = false;
-        bool certificateSaved = false;
         try
         {
-            if (secretReference is not null)
-            {
-                await _secretStore.SetAsync(secretReference, secret!, cancellationToken)
-                    .ConfigureAwait(false);
-                secretSaved = true;
-            }
-
-            if (certificateReference is not null)
-            {
-                await _certificateStore.SetAsync(
-                        certificateReference,
-                        customCaCertificate!.Value,
-                        cancellationToken)
-                    .ConfigureAwait(false);
-                certificateSaved = true;
-            }
-
-            await _endpointStore.UpsertAsync(record, cancellationToken).ConfigureAwait(false);
-            return record;
+            if (stageSecret is not null) { await _secretStore.SetUnderLeaseAsync(stageSecret, secret!, cancellationToken).ConfigureAwait(false); }
+            if (stageCa is not null) { await _certificateStore.SetCanonicalUnderLeaseAsync(stageCa, canonicalCa!, cancellationToken).ConfigureAwait(false); }
+            EndpointCleanupReferences retired = catalog.Pending.With(oldSecret != nextSecret ? oldSecret : null, oldCa != nextCa ? oldCa : null);
+            catalog = await _endpointStore.UpsertUnderLeaseAsync(updated, catalog, retired, cancellationToken).ConfigureAwait(false);
         }
         catch
         {
-            if (certificateSaved)
-            {
-                await TryDeleteCertificateAsync(certificateReference).ConfigureAwait(false);
-            }
-
-            if (secretSaved)
-            {
-                await TryDeleteSecretAsync(secretReference).ConfigureAwait(false);
-            }
-
+            // Re-read the committed document before cleaning staged material. Recovery can also run after restart.
+            await _cleanup.RecoverUnderLeaseAsync(await _endpointStore.ReadUnderLeaseAsync(CancellationToken.None).ConfigureAwait(false))
+                .ConfigureAwait(false);
             throw;
         }
-    }
-
-    public async Task<EndpointRecord> UpdateAsync(
-        EndpointId endpointId,
-        EndpointDescriptor descriptor,
-        string? secret,
-        ReadOnlyMemory<byte>? customCaCertificate,
-        DateTimeOffset? insecureHttpAcknowledgedAtUtc,
-        CancellationToken cancellationToken = default)
-    {
-        string normalizedEndpointId = EndpointReferenceValidator.Normalize(
-            endpointId.Value,
-            nameof(endpointId));
-        ArgumentNullException.ThrowIfNull(descriptor);
-        EndpointDescriptorValidator.ValidateForActiveSession(descriptor);
-        if (descriptor.Kind != EndpointKind.Remote
-            || !string.Equals(
-                normalizedEndpointId,
-                descriptor.Id.Value,
-                StringComparison.OrdinalIgnoreCase))
-        {
-            throw new ArgumentException(
-                "The updated endpoint must keep the existing remote endpoint ID.",
-                nameof(descriptor));
-        }
-
-        EndpointStoreLoadResult loaded = await _endpointStore.LoadAsync(cancellationToken)
-            .ConfigureAwait(false);
-        if (loaded.Status is EndpointStoreLoadStatus.ReadFailed)
-        {
-            throw new IOException(loaded.Message ?? "端点元数据无法读取。");
-        }
-
-        EndpointRecord existing = loaded.Endpoints.FirstOrDefault(endpoint =>
-                string.Equals(
-                    endpoint.Descriptor.Id.Value,
-                    normalizedEndpointId,
-                    StringComparison.OrdinalIgnoreCase))
-            ?? throw new KeyNotFoundException("要编辑的远程端点不存在。");
-
-        bool isCustomHttps = descriptor.Security == EndpointTransportSecurity.HttpsCustomCertificate;
-        bool isExplicitHttp = descriptor.Security == EndpointTransportSecurity.HttpExplicitlyConfirmed;
-        if (!isCustomHttps && customCaCertificate is not null)
-        {
-            throw new ArgumentException(
-                "A custom CA can only be used with custom HTTPS trust.",
-                nameof(customCaCertificate));
-        }
-        if (isExplicitHttp != (insecureHttpAcknowledgedAtUtc is not null))
-        {
-            throw new ArgumentException(
-                "HTTP 风险确认时间必须与显式 HTTP 端点安全模式一致。",
-                nameof(insecureHttpAcknowledgedAtUtc));
-        }
-
-        string? desiredSecretReference = secret is null
-            ? existing.SecretReference
-            : string.IsNullOrEmpty(secret)
-                ? null
-                : existing.SecretReference
-                    ?? EndpointReferenceValidator.Normalize(
-                        $"{normalizedEndpointId}-secret",
-                        nameof(endpointId));
-        string? desiredCertificateReference = isCustomHttps
-            ? customCaCertificate is not null
-                ? existing.CertificateReference
-                    ?? EndpointReferenceValidator.Normalize(
-                        $"{normalizedEndpointId}-ca",
-                        nameof(endpointId))
-                : existing.CertificateReference
-            : null;
-
-        if (isCustomHttps && desiredCertificateReference is null)
-        {
-            throw new ArgumentException(
-                "自定义证书端点必须提供 CA，或保留已有 CA。",
-                nameof(customCaCertificate));
-        }
-
-        string? previousSecret = existing.SecretReference is null
-            ? null
-            : await _secretStore.GetAsync(existing.SecretReference, cancellationToken)
-                .ConfigureAwait(false);
-        byte[]? previousCertificate = existing.CertificateReference is null
-            ? null
-            : await _certificateStore.GetAsync(existing.CertificateReference, cancellationToken)
-                .ConfigureAwait(false);
-
-        bool secretSaved = false;
-        bool certificateSaved = false;
-        EndpointRecord updated = new(
-            descriptor,
-            desiredSecretReference,
-            desiredCertificateReference,
-            insecureHttpAcknowledgedAtUtc,
-            existing.CreatedAtUtc,
-            existing.UpdatedAtUtc);
-
-        try
-        {
-            if (secret is not null && desiredSecretReference is not null)
-            {
-                await _secretStore.SetAsync(desiredSecretReference, secret, cancellationToken)
-                    .ConfigureAwait(false);
-                secretSaved = true;
-            }
-
-            if (customCaCertificate is not null && desiredCertificateReference is not null)
-            {
-                await _certificateStore.SetAsync(
-                        desiredCertificateReference,
-                        customCaCertificate.Value,
-                        cancellationToken)
-                    .ConfigureAwait(false);
-                certificateSaved = true;
-            }
-
-            await _endpointStore.UpsertAsync(updated, cancellationToken).ConfigureAwait(false);
-        }
-        catch
-        {
-            if (certificateSaved)
-            {
-                await RestoreCertificateAsync(
-                    desiredCertificateReference,
-                    existing.CertificateReference,
-                    previousCertificate).ConfigureAwait(false);
-            }
-
-            if (secretSaved)
-            {
-                await RestoreSecretAsync(
-                    desiredSecretReference,
-                    existing.SecretReference,
-                    previousSecret).ConfigureAwait(false);
-            }
-
-            throw;
-        }
-
-        if (existing.CertificateReference is not null
-            && !string.Equals(
-                existing.CertificateReference,
-                desiredCertificateReference,
-                StringComparison.Ordinal))
-        {
-            await TryDeleteCertificateAsync(existing.CertificateReference).ConfigureAwait(false);
-        }
-
-        if (existing.SecretReference is not null
-            && !string.Equals(
-                existing.SecretReference,
-                desiredSecretReference,
-                StringComparison.Ordinal))
-        {
-            await TryDeleteSecretAsync(existing.SecretReference).ConfigureAwait(false);
-        }
-
+        await _cleanup.RecoverUnderLeaseAsync(catalog).ConfigureAwait(false);
         return updated;
     }
 
-    private async Task RestoreSecretAsync(
-        string? targetReference,
-        string? previousReference,
-        string? previousSecret)
+    private static string AllocateReference(string id, string suffix, IEnumerable<string> stored, IEnumerable<string?> referenced)
     {
-        if (targetReference is null)
+        HashSet<string> occupied = new(stored, StringComparer.OrdinalIgnoreCase);
+        foreach (string? reference in referenced) { if (reference is not null) { occupied.Add(reference); } }
+        string candidate = $"{id}-{suffix}";
+        while (candidate.Length > EndpointReferenceValidator.MaxReferenceCharacters || occupied.Contains(candidate))
         {
-            return;
+            candidate = $"{Guid.NewGuid():N}-{suffix}";
         }
-
-        if (string.Equals(targetReference, previousReference, StringComparison.Ordinal)
-            && previousSecret is not null)
-        {
-            try
-            {
-                await _secretStore.SetAsync(targetReference, previousSecret, CancellationToken.None)
-                    .ConfigureAwait(false);
-                return;
-            }
-            catch (IOException)
-            {
-            }
-            catch (UnauthorizedAccessException)
-            {
-            }
-            catch (ArgumentException)
-            {
-            }
-        }
-
-        await TryDeleteSecretAsync(targetReference).ConfigureAwait(false);
+        return candidate;
     }
 
-    private async Task RestoreCertificateAsync(
-        string? targetReference,
-        string? previousReference,
-        byte[]? previousCertificate)
-    {
-        if (targetReference is null)
-        {
-            return;
-        }
-
-        if (string.Equals(targetReference, previousReference, StringComparison.Ordinal)
-            && previousCertificate is not null)
-        {
-            try
-            {
-                await _certificateStore.SetAsync(
-                        targetReference,
-                        previousCertificate,
-                        CancellationToken.None)
-                    .ConfigureAwait(false);
-                return;
-            }
-            catch (IOException)
-            {
-            }
-            catch (UnauthorizedAccessException)
-            {
-            }
-            catch (ArgumentException)
-            {
-            }
-        }
-
-        await TryDeleteCertificateAsync(targetReference).ConfigureAwait(false);
-    }
-
-    private async Task TryDeleteSecretAsync(string? reference)
-    {
-        if (reference is null)
-        {
-            return;
-        }
-
-        try
-        {
-            await _secretStore.DeleteAsync(reference, CancellationToken.None).ConfigureAwait(false);
-        }
-        catch (IOException)
-        {
-            // The original failure is more actionable; the next load can report the orphaned reference.
-        }
-        catch (UnauthorizedAccessException)
-        {
-            // The original failure is more actionable; the next load can report the orphaned reference.
-        }
-        catch (ArgumentException)
-        {
-            // The original failure is more actionable; the next load can report the orphaned reference.
-        }
-    }
-
-    private async Task TryDeleteCertificateAsync(string? reference)
-    {
-        if (reference is null)
-        {
-            return;
-        }
-
-        try
-        {
-            await _certificateStore.DeleteAsync(reference, CancellationToken.None).ConfigureAwait(false);
-        }
-        catch (IOException)
-        {
-            // The original failure is more actionable; the next load can report the orphaned reference.
-        }
-        catch (UnauthorizedAccessException)
-        {
-            // The original failure is more actionable; the next load can report the orphaned reference.
-        }
-        catch (ArgumentException)
-        {
-            // The original failure is more actionable; the next load can report the orphaned reference.
-        }
-    }
 }

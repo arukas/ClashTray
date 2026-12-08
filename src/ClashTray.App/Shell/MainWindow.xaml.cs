@@ -322,7 +322,14 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private async void CoreActionButton_Click(object sender, RoutedEventArgs e) => await _app.ToggleCoreAsync();
+    private async void CoreActionButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_snapshotContext is { Controller.Endpoint.Kind: EndpointKind.Local } shown)
+        {
+            await _app.ExecuteTrayCommandAsync(shown.Pages.Core.State == CoreState.Running
+                ? TrayCommand.RestartCore : TrayCommand.StartCore);
+        }
+    }
 
     private async void RuleModeButton_Click(object sender, RoutedEventArgs e) => await SetModeAsync(ProxyMode.Rule);
 

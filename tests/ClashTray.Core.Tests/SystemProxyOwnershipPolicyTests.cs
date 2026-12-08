@@ -43,7 +43,7 @@ public sealed class SystemProxyOwnershipPolicyTests
     }
 
     [TestMethod]
-    public void InterruptedPartialApplyCanRestoreOnlyWhenEveryValueMatchesOriginalOrIntendedState()
+    public void LegacyInterruptedPartialApplyCanRestoreOnlyWhenEveryValueMatchesOriginalOrIntendedState()
     {
         ProxyRegistryState backup = new(
             ProxyEnable: 0,
@@ -57,7 +57,7 @@ public sealed class SystemProxyOwnershipPolicyTests
             ProxyServer = "127.0.0.1:7890",
             ProxyOverride = "localhost;127.*"
         };
-        ProxyOwnershipState ownership = SystemProxyOwnershipPolicy.Create(intended);
+        ProxyOwnershipState ownership = new(intended.ProxyServer!, intended.ProxyOverride, intended.AutoConfigUrl, intended.AutoDetect);
         ProxyRegistryState partial = backup with
         {
             ProxyEnable = intended.ProxyEnable,

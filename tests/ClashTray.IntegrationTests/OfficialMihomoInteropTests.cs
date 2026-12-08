@@ -253,8 +253,21 @@ public sealed class OfficialMihomoInteropTests
                 WindowsListenerOwnerTable.IsPortOwnedBy(mixedPort, PortTransport.Tcp, processIdentity),
                 "The configured Mixed listener must belong to the just-started managed process.");
             Assert.IsTrue(manager.TryMarkReady(generation), "Only the current generation may be marked ready.");
-            Assert.AreEqual(CoreState.Running, manager.State);
-
+            Guid liveInstance = manager.InstanceId;
+            string invalidPath = Path.Combine(root, "invalid-candidate.yaml");
+            await File.WriteAllTextAsync(invalidPath, "mixed-port: [invalid\n");
+            MihomoProcessOptions invalid = new(executablePath, invalidPath, root, Path.Combine(root, "ui"));
+            (MihomoProcessOptions Candidate, bool Accepted)[] attempts = [(invalid, false), (options, true), (invalid, false)];
+            foreach ((MihomoProcessOptions candidate, bool accepted) in attempts)
+            {
+                Assert.AreEqual(accepted, await manager.ValidateAsync(candidate));
+                Assert.AreEqual(CoreState.Running, manager.State);
+                Assert.AreEqual(generation, manager.Generation);
+                Assert.AreEqual(liveInstance, manager.InstanceId);
+                Assert.AreEqual(processIdentity, manager.CaptureRunningProcessIdentity());
+                using JsonDocument unchanged = await api.GetVersionAsync();
+                Assert.AreEqual(BundledMihomo.Version, MihomoDataParser.ParseVersion(unchanged));
+            }
             using JsonDocument configuration = await api.GetConfigurationAsync(force: false);
             bool? tunEnabled = MihomoDataParser.ParseTunEnabled(configuration);
             Assert.IsNotNull(tunEnabled);
@@ -265,11 +278,45 @@ public sealed class OfficialMihomoInteropTests
                 "/logs?level=info&format=structured",
                 webSocketTimeout.Token);
             Assert.AreEqual(WebSocketState.Open, logsSocket.State);
+
+            AppPaths paths = new(Path.Combine(root, "desktop"), Path.Combine(root, "service"));
+            await using ClashTrayRuntime runtime = RuntimeTestBuilder.Create(paths,
+                remoteRefreshDelayAsync: static (_, token) => Task.Delay(Timeout.InfiniteTimeSpan, token));
+            EndpointDescriptor endpoint = EndpointUriNormalizer.CreateRemoteDescriptor(new("interop"), "Interop",
+                new Uri($"http://127.0.0.1:{controllerPort}/"), allowExplicitHttp: true);
+            await runtime.ProvisionRemoteEndpointAsync(endpoint, null, null, DateTimeOffset.UtcNow);
+            using CancellationTokenSource selectTimeout = new(TimeSpan.FromSeconds(15));
+            await runtime.SelectEndpointAsync(endpoint.Id, selectTimeout.Token);
+            ControllerSessionSnapshot selected = runtime.AppSnapshot.ActiveController;
+            Assert.AreEqual(EndpointSessionState.Connected, selected.State, selected.ErrorMessage);
+            Assert.AreEqual(ProxyMode.Rule, selected.Status?.Mode);
+            Assert.IsNotNull(selected.LastConfirmedAt);
+            await VerifyRemoteLogDeliveryAsync(runtime, mixedPort);
         }, async () =>
         {
             await manager.DisposeAsync();
             await DeleteTemporaryDirectoryWithRetryAsync(root);
         });
+    }
+
+    private static async Task VerifyRemoteLogDeliveryAsync(ClashTrayRuntime runtime, int mixedPort)
+    {
+        using TcpListener destination = new(IPAddress.Loopback, 0);
+        destination.Start();
+        string address = destination.LocalEndpoint.ToString()!;
+        byte[] request = System.Text.Encoding.ASCII.GetBytes($"CONNECT {address} HTTP/1.1\r\nHost: {address}\r\n\r\nx");
+        using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(8));
+        while (!runtime.AppSnapshot.ActiveController.Logs.Any(log => log.Source == "mihomo/Interop"
+            && log.Message.Contains(address, StringComparison.Ordinal)))
+        {
+            using TcpClient client = new();
+            await client.ConnectAsync(IPAddress.Loopback, mixedPort, timeout.Token);
+            await client.GetStream().WriteAsync(request, timeout.Token);
+            using TcpClient forwarded = await destination.AcceptTcpClientAsync(timeout.Token);
+            await Task.Delay(TimeSpan.FromMilliseconds(100), timeout.Token);
+        }
+        runtime.ClearLogs();
+        Assert.IsFalse(runtime.AppSnapshot.ActiveController.Logs.Any(log => log.Message.Contains(address, StringComparison.Ordinal)));
     }
 
     private static Task DeleteTemporaryDirectoryWithRetryAsync(string directoryPath) => TestFixtureDirectory.DeleteAsync(directoryPath);
@@ -315,6 +362,77 @@ public sealed class OfficialMihomoInteropTests
         }
 
         throw new TimeoutException("Mihomo loopback controller did not become ready within 10 seconds.", lastException);
+    }
+
+    [TestMethod]
+    [TestCategory("RequiresOfficialMihomo")]
+    public async Task SwitchingBetweenTwoPinnedControllersKeepsTheirModesAndRulesIndependent()
+    {
+        string? executable = FindMihomoExecutable();
+        if (executable is null) { Assert.Inconclusive("Two instances of the pinned core are required."); return; }
+        await using TestFixtureDirectory fixture = new();
+        await using MihomoProcessManager first = new();
+        await using MihomoProcessManager second = new();
+        using HttpClientHandler handler = new() { UseProxy = false, CheckCertificateRevocationList = true };
+        using HttpClient direct = new(handler, disposeHandler: false);
+        using CancellationTokenSource deadline = new(TimeSpan.FromSeconds(30));
+        int[] ports = LoopbackPortReservations.Allocate(2);
+        AppPaths paths = new(Path.Combine(fixture.Root, "desktop"), Path.Combine(fixture.Root, "service"));
+        await using ClashTrayRuntime runtime = RuntimeTestBuilder.Create(paths,
+            remoteRefreshDelayAsync: (_, token) => Task.Delay(Timeout.InfiniteTimeSpan, token));
+        string[] ids = ["first", "second"];
+        MihomoApiClient[] controllers = new MihomoApiClient[2];
+        ProxyMode[] expectedModes = [ProxyMode.Rule, ProxyMode.Direct];
+        for (int i = 0; i < ids.Length; i++)
+        {
+            string directory = Directory.CreateDirectory(Path.Combine(fixture.Root, ids[i])).FullName;
+            string path = Path.Combine(directory, "core.yaml");
+            string initialMode = i == 0 ? "rule" : "direct";
+            await File.WriteAllTextAsync(path, $"external-controller: 127.0.0.1:{ports[i]}\nsecret: ''\nallow-lan: false\n"
+                + $"mode: {initialMode}\ntun: {{enable: false}}\n"
+                + $"rules:\n  - DOMAIN,{ids[i]}.example.test,DIRECT\n  - MATCH,DIRECT\n", deadline.Token);
+            MihomoProcessManager core = i == 0 ? first : second;
+            await core.StartAsync(new(executable, path, directory, Path.Combine(directory, "ui")), deadline.Token);
+            Uri address = new($"http://127.0.0.1:{ports[i]}/");
+            controllers[i] = new MihomoApiClient(direct, address, string.Empty);
+            Assert.AreEqual(BundledMihomo.Version, await WaitForVersionAsync(controllers[i]));
+            LocalCoreProcessIdentity? identity = core.CaptureRunningProcessIdentity();
+            Assert.IsNotNull(identity);
+            Assert.IsTrue(WindowsListenerOwnerTable.IsOwnedBy(IPAddress.Loopback, ports[i], PortTransport.Tcp, identity));
+            EndpointDescriptor endpoint = EndpointUriNormalizer.CreateRemoteDescriptor(new(ids[i]), ids[i], address, allowExplicitHttp: true);
+            await runtime.ProvisionRemoteEndpointAsync(endpoint, null, null, DateTimeOffset.UtcNow, deadline.Token);
+        }
+
+        List<EndpointCommandTarget> previousTargets = [];
+        (int Index, ProxyMode Mode)[] actions = [(0, ProxyMode.Global), (1, ProxyMode.Rule), (0, ProxyMode.Direct)];
+        foreach ((int index, ProxyMode mode) in actions)
+        {
+            EndpointSession? session = await runtime.SelectEndpointAsync(new(ids[index]), deadline.Token);
+            Assert.IsNotNull(session);
+            Assert.AreEqual(expectedModes[index], runtime.AppSnapshot.ActiveController.Status?.Mode);
+            await runtime.RefreshDataAsync(deadline.Token);
+            string[] domains = runtime.AppSnapshot.ActiveController.Rules.Where(rule => rule.Payload.EndsWith(".example.test", StringComparison.Ordinal))
+                .Select(rule => rule.Payload).ToArray();
+            CollectionAssert.AreEqual(new[] { ids[index] + ".example.test" }, domains);
+            foreach (EndpointCommandTarget stale in previousTargets)
+            {
+                await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => runtime.SetModeAsync(mode, stale, deadline.Token));
+                await AssertControllerModesAsync();
+            }
+            await runtime.SetModeAsync(mode, deadline.Token);
+            expectedModes[index] = mode;
+            await AssertControllerModesAsync();
+            previousTargets.Add(new EndpointCommandTarget(session.Endpoint.Id, session.Generation));
+        }
+
+        async Task AssertControllerModesAsync()
+        {
+            for (int i = 0; i < controllers.Length; i++)
+            {
+                using JsonDocument config = await controllers[i].GetConfigurationAsync(force: false, deadline.Token);
+                Assert.AreEqual(expectedModes[i], MihomoDataParser.ParseMode(config), ids[i]);
+            }
+        }
     }
 
     private static string? FindMihomoExecutable() => OfficialMihomoTestSupport.FindMihomoExecutable();

@@ -143,6 +143,11 @@ public sealed partial class MainWindow
         await VerifyRemoteFreshnessPresentationAsync(directory, sample);
         await VerifyRulesInteractionsAsync(directory, sample);
         await VerifySubscriptionValidationAsync(directory);
+        await VerifyConfigurationDeletionDialogAsync(directory);
+        await VerifyTrayRecreationAsync(directory);
+        await VerifyWindowsIconsAsync(directory, sample);
+        await VerifyTrayProxyIntentAsync(directory);
+        await VerifyDesktopDispatchAsync(directory, sample);
         await VerifyConnectionsAndLogsInteractionsAsync(directory, sample);
         await VerifyNetworkSwitchErrorPresentationAsync(directory);
         await VerifySsidFeatureScopeAsync(directory);

@@ -1,3 +1,4 @@
+using ClashTray.Testing;
 using ClashTray.Contracts;
 
 namespace ClashTray.Core.Tests;
@@ -8,42 +9,34 @@ public sealed class RuntimeConcurrencyTests
     [TestMethod]
     public async Task ControllerOperationsAreSerialized()
     {
-        string root = Path.Combine(Path.GetTempPath(), "ClashTrayTests", Guid.NewGuid().ToString("N"));
+        await using TestFixtureDirectory fixtureDirectory = new();
+        string root = fixtureDirectory.Root;
         AppPaths paths = new AppPaths(Path.Combine(root, "local"), Path.Combine(root, "program"));
         using DelayControllerHandler handler = new DelayControllerHandler(holdFirstRequest: true);
         using HttpClient httpClient = new HttpClient(handler);
         MihomoApiClient api = new MihomoApiClient(httpClient, new Uri("http://127.0.0.1:9090/"), string.Empty);
         await using ClashTrayRuntime runtime = RuntimeTestBuilder.Create(paths);
 
-        try
-        {
-            runtime.AttachControllerForTesting(api, usingServiceCore: false);
-            Task<int?> first = runtime.TestProxyDelayAsync("node");
-            await handler.FirstRequestEntered.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        runtime.AttachControllerForTesting(api, usingServiceCore: false);
+        Task<int?> first = runtime.TestProxyDelayAsync("node");
+        await handler.FirstRequestEntered.Task.WaitAsync(TimeSpan.FromSeconds(3));
 
-            Task<int?> second = runtime.TestProxyDelayAsync("node");
-            await Task.Delay(TimeSpan.FromMilliseconds(50));
+        Task<int?> second = runtime.TestProxyDelayAsync("node");
+        await Task.Delay(TimeSpan.FromMilliseconds(50));
 
-            Assert.AreEqual(1, handler.MaxInFlight);
-            handler.ReleaseFirstRequest();
-            int?[] results = await Task.WhenAll(first, second);
+        Assert.AreEqual(1, handler.MaxInFlight);
+        handler.ReleaseFirstRequest();
+        int?[] results = await Task.WhenAll(first, second);
 
-            CollectionAssert.AreEqual(new int?[] { 10, 10 }, results);
-            Assert.AreEqual(1, handler.MaxInFlight);
-        }
-        finally
-        {
-            if (Directory.Exists(root))
-            {
-                Directory.Delete(root, recursive: true);
-            }
-        }
+        CollectionAssert.AreEqual(new int?[] { 10, 10 }, results);
+        Assert.AreEqual(1, handler.MaxInFlight);
     }
 
     [TestMethod]
     public async Task ProxyDelayDoesNotHoldLocalMutationLane()
     {
-        string root = Path.Combine(Path.GetTempPath(), "ClashTrayTests", Guid.NewGuid().ToString("N"));
+        await using TestFixtureDirectory fixtureDirectory = new();
+        string root = fixtureDirectory.Root;
         AppPaths paths = new AppPaths(Path.Combine(root, "local"), Path.Combine(root, "program"));
         using DelayControllerHandler handler = new(holdFirstRequest: true);
         using HttpClient httpClient = new(handler);
@@ -67,17 +60,14 @@ public sealed class RuntimeConcurrencyTests
         finally
         {
             handler.ReleaseFirstRequest();
-            if (Directory.Exists(root))
-            {
-                Directory.Delete(root, recursive: true);
-            }
         }
     }
 
     [TestMethod]
     public async Task ControllerOperationRejectsResultFromReplacedSession()
     {
-        string root = Path.Combine(Path.GetTempPath(), "ClashTrayTests", Guid.NewGuid().ToString("N"));
+        await using TestFixtureDirectory fixtureDirectory = new();
+        string root = fixtureDirectory.Root;
         AppPaths paths = new AppPaths(Path.Combine(root, "local"), Path.Combine(root, "program"));
         using DelayControllerHandler oldHandler = new DelayControllerHandler(holdFirstRequest: false);
         using DelayControllerHandler replacementHandler = new DelayControllerHandler(holdFirstRequest: false);
@@ -90,30 +80,21 @@ public sealed class RuntimeConcurrencyTests
             string.Empty);
         await using ClashTrayRuntime runtime = RuntimeTestBuilder.Create(paths);
 
-        try
-        {
-            oldHandler.BeforeFirstRequest = () =>
-                runtime.AttachControllerForTesting(replacementApi, usingServiceCore: false);
-            runtime.AttachControllerForTesting(oldApi, usingServiceCore: false);
+        oldHandler.BeforeFirstRequest = () =>
+            runtime.AttachControllerForTesting(replacementApi, usingServiceCore: false);
+        runtime.AttachControllerForTesting(oldApi, usingServiceCore: false);
 
-            InvalidOperationException exception = await Assert.ThrowsExactlyAsync<InvalidOperationException>(
-                () => runtime.TestProxyDelayAsync("node"));
+        InvalidOperationException exception = await Assert.ThrowsExactlyAsync<InvalidOperationException>(
+            () => runtime.TestProxyDelayAsync("node"));
 
-            Assert.AreEqual("测速期间核心会话已切换，请重新测速。", exception.Message);
-        }
-        finally
-        {
-            if (Directory.Exists(root))
-            {
-                Directory.Delete(root, recursive: true);
-            }
-        }
+        Assert.AreEqual("测速期间核心会话已切换，请重新测速。", exception.Message);
     }
 
     [TestMethod]
     public async Task ManualRefreshDoesNotHoldMutationLane()
     {
-        string root = Path.Combine(Path.GetTempPath(), "ClashTrayTests", Guid.NewGuid().ToString("N"));
+        await using TestFixtureDirectory fixtureDirectory = new();
+        string root = fixtureDirectory.Root;
         AppPaths paths = new AppPaths(Path.Combine(root, "local"), Path.Combine(root, "program"));
         using RuntimeControllerHandler handler = new RuntimeControllerHandler
         {
@@ -123,35 +104,26 @@ public sealed class RuntimeConcurrencyTests
         MihomoApiClient api = new MihomoApiClient(httpClient, new Uri("http://127.0.0.1:9090/"), string.Empty);
         await using ClashTrayRuntime runtime = RuntimeTestBuilder.Create(paths);
 
-        try
-        {
-            runtime.AttachControllerForTesting(api, usingServiceCore: false);
-            Task refresh = runtime.RefreshDataAsync();
-            await handler.FirstVersionRequestEntered.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        runtime.AttachControllerForTesting(api, usingServiceCore: false);
+        Task refresh = runtime.RefreshDataAsync();
+        await handler.FirstVersionRequestEntered.Task.WaitAsync(TimeSpan.FromSeconds(2));
 
-            Task modeChange = runtime.SetModeAsync(ProxyMode.Direct);
-            await handler.ModePatchEntered.Task.WaitAsync(TimeSpan.FromSeconds(2));
-            Assert.AreEqual(1, handler.ModePatchCount);
-            handler.ReleaseFirstVersionRequest();
-            await Task.WhenAll(refresh, modeChange);
+        Task modeChange = runtime.SetModeAsync(ProxyMode.Direct);
+        await handler.ModePatchEntered.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.AreEqual(1, handler.ModePatchCount);
+        handler.ReleaseFirstVersionRequest();
+        await Task.WhenAll(refresh, modeChange);
 
-            Assert.AreEqual(1, handler.ModePatchCount);
-            Assert.AreEqual(ProxyMode.Direct, handler.Mode);
-            Assert.AreEqual(ProxyMode.Direct, runtime.Snapshot.Core.Mode);
-        }
-        finally
-        {
-            if (Directory.Exists(root))
-            {
-                Directory.Delete(root, recursive: true);
-            }
-        }
+        Assert.AreEqual(1, handler.ModePatchCount);
+        Assert.AreEqual(ProxyMode.Direct, handler.Mode);
+        Assert.AreEqual(ProxyMode.Direct, runtime.Snapshot.Core.Mode);
     }
 
     [TestMethod]
     public async Task CoreUpdateRejectsUnapprovedReleaseBeforeCallingService()
     {
-        string root = Path.Combine(Path.GetTempPath(), "ClashTrayTests", Guid.NewGuid().ToString("N"));
+        await using TestFixtureDirectory fixtureDirectory = new();
+        string root = fixtureDirectory.Root;
         AppPaths paths = new AppPaths(Path.Combine(root, "local"), Path.Combine(root, "program"));
         BlockingInstallService service = new();
         await using ClashTrayRuntime runtime = RuntimeTestBuilder.Create(paths, null, service, null);
@@ -170,17 +142,14 @@ public sealed class RuntimeConcurrencyTests
         finally
         {
             service.ReleaseInstall();
-            if (Directory.Exists(root))
-            {
-                Directory.Delete(root, recursive: true);
-            }
         }
     }
 
     [TestMethod]
     public async Task CoreUpdateDoesNotHoldReadRefreshBehindInstall()
     {
-        string root = Path.Combine(Path.GetTempPath(), "ClashTrayTests", Guid.NewGuid().ToString("N"));
+        await using TestFixtureDirectory fixtureDirectory = new();
+        string root = fixtureDirectory.Root;
         AppPaths paths = new AppPaths(Path.Combine(root, "local"), Path.Combine(root, "program"));
         BlockingInstallService service = new();
         await using ClashTrayRuntime runtime = RuntimeTestBuilder.Create(
@@ -219,9 +188,59 @@ public sealed class RuntimeConcurrencyTests
                 await refresh.WaitAsync(TimeSpan.FromSeconds(2));
             }
 
-            if (Directory.Exists(root))
+        }
+    }
+
+    [TestMethod]
+    public async Task EveryCanceledSubsetOfQueuedRuleResumeAndSelectionCommandsPreservesConfirmedState()
+    {
+        for (int canceled = 0; canceled < 8; canceled++)
+        {
+            await using TestFixtureDirectory fixture = new();
+            AppPaths paths = new(Path.Combine(fixture.Root, "local"), Path.Combine(fixture.Root, "program"));
+            ConfigurationStore profiles = new(paths);
+            ConfigurationProfile profile = await profiles.ImportLocalAsync(
+                await RuntimeTestHelpers.WriteConfigAsync(fixture.Root, "sample.yaml"), "Sample");
+            BlockingSettingsStore settings = new(new());
+            await using ClashTrayRuntime runtime = RuntimeTestBuilder.Create(paths, settingsStore: settings,
+                candidateValidator: new AcceptingCandidateValidator());
+            await runtime.InitializeAsync();
+            settings.BlockNextSave();
+            Task saving = runtime.UpdateSettingsAsync(new AppSettingsPatch(Theme: SettingPatchValue.Set("dark")));
+            using CancellationTokenSource rule = new();
+            using CancellationTokenSource resume = new();
+            using CancellationTokenSource selection = new();
+            try
             {
-                Directory.Delete(root, recursive: true);
+                await settings.SaveEntered.Task.WaitAsync(TimeSpan.FromSeconds(3));
+                Task[] waiting = [
+                    runtime.UpdateNetworkSwitchRulesAsync(new(true, profile.Id, []), rule.Token),
+                    runtime.ClearNetworkSwitchManualOverrideAsync(resume.Token),
+                    runtime.SetActiveConfigurationAsync(profile.Id, selection.Token)];
+                Assert.IsTrue(waiting.All(task => !task.IsCompleted));
+                CancellationTokenSource[] sources = [rule, resume, selection];
+                for (int i = 0; i < sources.Length; i++)
+                {
+                    if ((canceled & (1 << i)) != 0)
+                    {
+                        await sources[i].CancelAsync();
+                        await Assert.ThrowsAsync<OperationCanceledException>(() => waiting[i].WaitAsync(TimeSpan.FromSeconds(3)));
+                    }
+                }
+                Assert.IsFalse(File.Exists(paths.NetworkRulesFile));
+                Assert.IsNull(settings.Settings.ActiveConfigurationId);
+                settings.ReleaseSave();
+                await saving;
+                await Task.WhenAll(waiting.Where((_, i) => (canceled & (1 << i)) == 0)).WaitAsync(TimeSpan.FromSeconds(3));
+                Assert.AreEqual((canceled & 1) == 0, (await new NetworkRuleStore(paths).LoadAsync()).Rules.AutomaticSwitchingEnabled);
+                Assert.AreEqual((canceled & 4) == 0 ? profile.Id : null, settings.Settings.ActiveConfigurationId);
+                Assert.AreEqual(settings.Settings.ActiveConfigurationId, runtime.Snapshot.Configurations.SingleOrDefault(row => row.IsActive)?.Id);
+                Assert.AreEqual("dark", settings.Settings.Theme);
+            }
+            finally
+            {
+                settings.ReleaseSave();
+                await saving;
             }
         }
     }
@@ -229,7 +248,8 @@ public sealed class RuntimeConcurrencyTests
     [TestMethod]
     public async Task NetworkSwitchRuleSaveWaitsForSettingsOperation()
     {
-        string root = Path.Combine(Path.GetTempPath(), "ClashTrayTests", Guid.NewGuid().ToString("N"));
+        await using TestFixtureDirectory fixtureDirectory = new();
+        string root = fixtureDirectory.Root;
         AppPaths paths = new AppPaths(Path.Combine(root, "local"), Path.Combine(root, "program"));
         BlockingSettingsStore settings = new(new AppSettings());
         FakeSystemProxyController proxy = new(SystemProxyState.Off);
@@ -266,17 +286,14 @@ public sealed class RuntimeConcurrencyTests
                 await rulesUpdate.WaitAsync(TimeSpan.FromSeconds(2));
             }
 
-            if (Directory.Exists(root))
-            {
-                Directory.Delete(root, recursive: true);
-            }
         }
     }
 
     [TestMethod]
     public async Task NetworkSwitchManualOverrideClearWaitsForSettingsOperation()
     {
-        string root = Path.Combine(Path.GetTempPath(), "ClashTrayTests", Guid.NewGuid().ToString("N"));
+        await using TestFixtureDirectory fixtureDirectory = new();
+        string root = fixtureDirectory.Root;
         AppPaths paths = new AppPaths(Path.Combine(root, "local"), Path.Combine(root, "program"));
         BlockingSettingsStore settings = new(new AppSettings());
         await using ClashTrayRuntime runtime = RuntimeTestBuilder.Create(paths, null, null, settings);
@@ -310,10 +327,6 @@ public sealed class RuntimeConcurrencyTests
                 await clearOverride.WaitAsync(TimeSpan.FromSeconds(2));
             }
 
-            if (Directory.Exists(root))
-            {
-                Directory.Delete(root, recursive: true);
-            }
         }
     }
 

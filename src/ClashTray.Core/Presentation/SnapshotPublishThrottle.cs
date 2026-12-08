@@ -118,7 +118,6 @@ internal sealed class SnapshotPublishThrottle : IAsyncDisposable
         }
 
         pendingCompletion?.TrySetCanceled(_stopToken);
-        _signal.Release();
         try
         {
             await _workerTask.ConfigureAwait(false);
@@ -147,6 +146,7 @@ internal sealed class SnapshotPublishThrottle : IAsyncDisposable
                     TaskCompletionSource? completion = null;
                     lock (_gate)
                     {
+                        _stopToken.ThrowIfCancellationRequested();
                         if (!_pending)
                         {
                             break;
@@ -175,6 +175,7 @@ internal sealed class SnapshotPublishThrottle : IAsyncDisposable
                     {
                         _publish();
                         completion?.TrySetResult();
+                        break;
                     }
                     catch (Exception exception)
                     {

@@ -186,10 +186,94 @@ public sealed class RuntimeDataRefreshCoordinatorTests
         Assert.IsTrue(paths.Contains("/memory", StringComparer.Ordinal));
     }
 
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task ProviderEndpointsUpdateIndependentlyInEveryFailureCombination(bool local)
+    {
+        int failing = 0;
+        int revision = 0;
+        HashSet<string> attempted = new(StringComparer.Ordinal);
+        RuntimeStateStore store = new(CreateSnapshot(CoreState.Running));
+        MihomoApiClient api = CreateApiClient(request =>
+        {
+            string path = request.RequestUri!.AbsolutePath;
+            if (path is not ("/providers/proxies" or "/providers/rules")) { return OptionalResponse(path); }
+            attempted.Add(path);
+            int bit = path == "/providers/proxies" ? 1 : 2;
+            if ((failing & bit) != 0) { return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable); }
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent($"{{\"providers\":{{\"item-{revision}\":{{}}}}}}")
+            };
+        });
+        RuntimeDataRefreshCoordinator coordinator = CreateCoordinator(store, static (_, _, _, _) => true,
+            static (_, _, _, _, _) => { }, static () => { }, static () => { });
+        MihomoControllerSnapshotData? remote = null;
+        string expectedProxy = string.Empty, expectedRule = string.Empty;
+        foreach (int mask in new[] { 0, 1, 2, 3, 2, 1, 0 })
+        {
+            revision++;
+            failing = mask;
+            attempted.Clear();
+            if (local) { await coordinator.RefreshOptionalDataAsync(api, CancellationToken.None, demand: ControllerDataDemand.Providers); }
+            else
+            {
+                remote = await MihomoControllerSnapshotReader.ReadWithDemandAsync(api, "test", "test", remote, false, ControllerDataDemand.Providers);
+                Assert.AreEqual(mask != 0, remote.ErrorMessage is not null);
+            }
+            if ((mask & 1) == 0) { expectedProxy = $"item-{revision}"; }
+            if ((mask & 2) == 0) { expectedRule = $"item-{revision}"; }
+            Assert.AreEqual(2, attempted.Count, $"provider requests, mask={mask}");
+            Assert.AreEqual(expectedProxy, (local ? store.Snapshot.Providers : remote!.Providers).Single().Name);
+            Assert.AreEqual(expectedRule, (local ? store.Snapshot.RuleProviders : remote!.RuleProviders).Single().Name);
+        }
+    }
+
+    [TestMethod]
+    public async Task SkippingAnUnavailablePageCannotConfirmItsRecovery()
+    {
+        HashSet<string> failures = new(StringComparer.Ordinal);
+        List<string> reads = [];
+        MihomoApiClient api = CreateApiClient(request =>
+        {
+            string path = request.RequestUri!.AbsolutePath;
+            reads.Add(path);
+            return failures.Contains(path) ? new HttpResponseMessage(HttpStatusCode.ServiceUnavailable) : OptionalResponse(path);
+        });
+        (ControllerDataDemand Demand, string Path)[] resources = [(ControllerDataDemand.Rules, "/rules"),
+            (ControllerDataDemand.Providers, "/providers/rules"), (ControllerDataDemand.Proxies, "/proxies"),
+            (ControllerDataDemand.Connections, "/connections"), (ControllerDataDemand.Metrics, "/traffic")];
+        for (int mask = 1; mask < (1 << resources.Length); mask++)
+        {
+            failures.Clear();
+            MihomoControllerSnapshotData confirmed = await MihomoControllerSnapshotReader.ReadAsync(api, "test", "test", includeLogs: false);
+            for (int i = 0; i < resources.Length; i++)
+            {
+                if ((mask & (1 << i)) != 0) { failures.Add(resources[i].Path); }
+            }
+            MihomoControllerSnapshotData snapshot = await MihomoControllerSnapshotReader.ReadAsync(api, "test", "test", confirmed, false);
+            Assert.IsNotNull(snapshot.ErrorMessage);
+            reads.Clear();
+            snapshot = await MihomoControllerSnapshotReader.ReadWithDemandAsync(api, "test", "test", snapshot, false, ControllerDataDemand.None);
+            Assert.IsNotNull(snapshot.ErrorMessage, $"mask={mask}");
+            Assert.AreEqual(confirmed.LastConfirmedAt, snapshot.LastConfirmedAt);
+            Assert.AreEqual("/configs", reads.Single());
+            foreach ((ControllerDataDemand demand, string path) in resources)
+            {
+                failures.Remove(path);
+                snapshot = await MihomoControllerSnapshotReader.ReadWithDemandAsync(api, "test", "test", snapshot, false, demand);
+                Assert.AreEqual(failures.Count != 0, snapshot.ErrorMessage is not null, $"mask={mask}, recovering {path}");
+                if (failures.Count != 0) { Assert.AreEqual(confirmed.LastConfirmedAt, snapshot.LastConfirmedAt); }
+            }
+        }
+    }
+
     private static HttpResponseMessage OptionalResponse(string path) => new(HttpStatusCode.OK)
     {
         Content = new StringContent(path switch
         {
+            "/configs" => """{"mode":"rule"}""",
             "/traffic" => "{\"upTotal\":100,\"downTotal\":200,\"up\":3,\"down\":4}\n",
             "/memory" => "{\"inuse\":42}\n",
             "/connections" => "{\"connections\":[{\"id\":\"kept\"}]}",

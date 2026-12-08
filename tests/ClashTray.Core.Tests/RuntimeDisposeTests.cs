@@ -75,7 +75,8 @@ public sealed class RuntimeDisposeTests
     [TestMethod]
     public async Task DisposeUsesBoundedAdmissionWaitAndKeepsGateAliveForOutstandingReader()
     {
-        string root = CreateRoot();
+        await using TestFixtureDirectory fixtureDirectory = new();
+        string root = fixtureDirectory.Root;
         AppPaths paths = CreatePaths(root);
         await using ClashTrayRuntime runtime = RuntimeTestBuilder.Create(
             paths,
@@ -102,14 +103,14 @@ public sealed class RuntimeDisposeTests
         finally
         {
             reader.Dispose();
-            DeleteRoot(root);
         }
     }
 
     [TestMethod]
     public async Task NoncriticalLogShutdownTimeoutDoesNotConsumeNetworkCleanupResult()
     {
-        string root = CreateRoot();
+        await using TestFixtureDirectory fixtureDirectory = new();
+        string root = fixtureDirectory.Root;
         FakeServicePipeClient service = new((command, _) => Task.FromResult(Response(
             succeeded: true,
             tun: TunState.Off,
@@ -159,14 +160,14 @@ public sealed class RuntimeDisposeTests
         finally
         {
             releaseLogStop.TrySetResult();
-            DeleteRoot(root);
         }
     }
 
     [TestMethod]
     public async Task UnknownTunResponseNeverReportsOffAndLateServiceResponseRetainsShutdownOwnership()
     {
-        string root = CreateRoot();
+        await using TestFixtureDirectory fixtureDirectory = new();
+        string root = fixtureDirectory.Root;
         TaskCompletionSource tunDisableEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
         TaskCompletionSource<ServiceResponse> releaseTunDisable = new(TaskCreationOptions.RunContinuationsAsynchronously);
         FakeServicePipeClient service = new((command, _) =>
@@ -225,14 +226,14 @@ public sealed class RuntimeDisposeTests
                 tun: TunState.Off,
                 core: CoreState.Running));
             await WaitForTunStateAsync(runtime, TunState.Off, TimeSpan.FromSeconds(2));
-            DeleteRoot(root);
         }
     }
 
     [TestMethod]
     public async Task UnavailableServiceDoesNotStopCoreWhileTunStateIsUnconfirmed()
     {
-        string root = CreateRoot();
+        await using TestFixtureDirectory fixtureDirectory = new();
+        string root = fixtureDirectory.Root;
         FakeServicePipeClient service = new((command, _) =>
         {
             if (command == ServiceCommand.DisableTun)
@@ -253,25 +254,19 @@ public sealed class RuntimeDisposeTests
             TunState.On,
             SystemProxyState.Off);
 
-        try
-        {
-            RuntimeShutdownResult result = await runtime.ShutdownAsync().WaitAsync(TimeSpan.FromSeconds(2));
+        RuntimeShutdownResult result = await runtime.ShutdownAsync().WaitAsync(TimeSpan.FromSeconds(2));
 
-            Assert.AreEqual(ShutdownCleanupStatus.Failed, result.Tun.Status);
-            Assert.AreEqual(ShutdownCleanupStatus.TimedOutUnknown, result.Core.Status);
-            Assert.IsFalse(service.Commands.Contains(ServiceCommand.StopCore));
-            Assert.AreNotEqual(TunState.Off, runtime.Snapshot.Tun);
-        }
-        finally
-        {
-            DeleteRoot(root);
-        }
+        Assert.AreEqual(ShutdownCleanupStatus.Failed, result.Tun.Status);
+        Assert.AreEqual(ShutdownCleanupStatus.TimedOutUnknown, result.Core.Status);
+        Assert.IsFalse(service.Commands.Contains(ServiceCommand.StopCore));
+        Assert.AreNotEqual(TunState.Off, runtime.Snapshot.Tun);
     }
 
     [TestMethod]
     public async Task ProxyOwnershipConflictIsReportedAndPersistentJournalOwnsLaterRecovery()
     {
-        string root = CreateRoot();
+        await using TestFixtureDirectory fixtureDirectory = new();
+        string root = fixtureDirectory.Root;
         AppPaths paths = CreatePaths(root);
         paths.EnsureDirectories();
         await File.WriteAllTextAsync(paths.ProxyOwnershipFile, "simulated ownership record");
@@ -293,29 +288,23 @@ public sealed class RuntimeDisposeTests
             TunState.Off,
             SystemProxyState.RestoreRequired);
 
-        try
-        {
-            RuntimeShutdownResult result = await runtime.ShutdownAsync().WaitAsync(TimeSpan.FromSeconds(2));
+        RuntimeShutdownResult result = await runtime.ShutdownAsync().WaitAsync(TimeSpan.FromSeconds(2));
 
-            Assert.AreEqual(ShutdownCleanupStatus.Failed, result.SystemProxy.Status);
-            Assert.AreEqual(SystemProxyState.RestoreRequired, proxy.State);
-            Assert.AreEqual(1, proxy.DisableCount);
-            ShutdownRecoveryResponsibility responsibility = result.RecoveryResponsibilities.Single(
-                item => item.Owner == "System Proxy ownership journal");
-            StringAssert.Contains(responsibility.Trigger, "next app launch", StringComparison.Ordinal);
-            StringAssert.Contains(responsibility.Limitation, "not in this exiting process", StringComparison.Ordinal);
-            Assert.IsTrue(service.Commands.Contains(ServiceCommand.StopCore));
-        }
-        finally
-        {
-            DeleteRoot(root);
-        }
+        Assert.AreEqual(ShutdownCleanupStatus.Failed, result.SystemProxy.Status);
+        Assert.AreEqual(SystemProxyState.RestoreRequired, proxy.State);
+        Assert.AreEqual(1, proxy.DisableCount);
+        ShutdownRecoveryResponsibility responsibility = result.RecoveryResponsibilities.Single(
+            item => item.Owner == "System Proxy ownership journal");
+        StringAssert.Contains(responsibility.Trigger, "next app launch", StringComparison.Ordinal);
+        StringAssert.Contains(responsibility.Limitation, "not in this exiting process", StringComparison.Ordinal);
+        Assert.IsTrue(service.Commands.Contains(ServiceCommand.StopCore));
     }
 
     [TestMethod]
     public async Task LocalCoreGateTimeoutPersistsJournalForNextRuntimeRecovery()
     {
-        string root = CreateRoot();
+        await using TestFixtureDirectory fixtureDirectory = new();
+        string root = fixtureDirectory.Root;
         AppPaths paths = CreatePaths(root);
         ShutdownDeadlineClock clock = new();
         LocalCoreProcessIdentity identity = new(
@@ -386,7 +375,6 @@ public sealed class RuntimeDisposeTests
         finally
         {
             reader.Dispose();
-            DeleteRoot(root);
         }
     }
 

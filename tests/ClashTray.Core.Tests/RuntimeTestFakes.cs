@@ -67,6 +67,27 @@ internal static class RuntimeTestHelpers
     }
 }
 
+internal sealed class TestNetworkContextSource(NetworkContextSnapshot initial) : INetworkContextSource
+{
+    private NetworkContextSnapshot _current = initial;
+
+    public event EventHandler<NetworkContextSnapshot>? ContextChanged;
+
+    public Task<NetworkContextSnapshot> GetCurrentAsync(CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return Task.FromResult(Volatile.Read(ref _current));
+    }
+
+    public void Publish(NetworkContextSnapshot context)
+    {
+        Volatile.Write(ref _current, context);
+        ContextChanged?.Invoke(this, context);
+    }
+
+    public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+}
+
 internal sealed class FakeSystemProxyController : ISystemProxyController
 {
     public FakeSystemProxyController(SystemProxyState initialState)
@@ -178,6 +199,8 @@ internal sealed class LoopbackSubscriptionServer : IDisposable
     }
 
     public int Port { get; }
+    private volatile bool _unavailable;
+    public bool Unavailable { get => _unavailable; set => _unavailable = value; }
 
     private async Task ServeAsync()
     {
@@ -206,8 +229,9 @@ internal sealed class LoopbackSubscriptionServer : IDisposable
                     }
                 }
 
+                string status = _unavailable ? "503 Service Unavailable" : "200 OK";
                 string header =
-                    $"HTTP/1.1 200 OK\r\nContent-Type: application/yaml\r\nContent-Length: {_body.Length}\r\nConnection: close\r\n\r\n";
+                    $"HTTP/1.1 {status}\r\nContent-Type: application/yaml\r\nContent-Length: {_body.Length}\r\nConnection: close\r\n\r\n";
                 await stream.WriteAsync(Encoding.ASCII.GetBytes(header), _dispose.Token);
                 await stream.WriteAsync(_body, _dispose.Token);
             }
@@ -276,6 +300,7 @@ internal sealed class ProxySwitchHandler : HttpMessageHandler
     public bool FailCloseAll { get; init; }
 
     public string CurrentProxy { get; private set; } = "old";
+    public string SelectedAfterWrite { get; init; } = "new";
 
     protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
@@ -283,7 +308,7 @@ internal sealed class ProxySwitchHandler : HttpMessageHandler
         if (request.Method == HttpMethod.Put && path.StartsWith("/proxies/", StringComparison.Ordinal))
         {
             Operations.Add("select");
-            CurrentProxy = "new";
+            CurrentProxy = SelectedAfterWrite;
             return Task.FromResult(JsonResponse("{}"));
         }
 
@@ -360,6 +385,7 @@ internal sealed class BlockingInstallService : IServicePipeClient
 internal sealed class RuntimeControllerHandler : HttpMessageHandler
 {
     public ConcurrentQueue<string> RequestedPaths { get; } = new ConcurrentQueue<string>();
+    public long UploadTotal { get; set; } = 11;
 
     public bool FailMetrics { get; set; }
 
@@ -460,7 +486,7 @@ internal sealed class RuntimeControllerHandler : HttpMessageHandler
             "/version" => "{\"version\":\"v1.19.30\"}",
             "/configs" => $"{{\"mode\":\"{modeText}\",\"allow-lan\":{(AllowLan ? "true" : "false")},\"ipv6\":{(Ipv6 ? "true" : "false")},\"tun\":{{\"enable\":true}}}}",
             "/proxies" => "{\"proxies\":{}}",
-            "/traffic" => "{\"upTotal\":11,\"downTotal\":12,\"up\":1,\"down\":2}\n",
+            "/traffic" => $"{{\"upTotal\":{UploadTotal},\"downTotal\":12,\"up\":1,\"down\":2}}\n",
             "/memory" => "{\"inuse\":22}\n",
             "/connections" => "{\"connections\":[]}",
             "/rules" => "{\"rules\":[]}",

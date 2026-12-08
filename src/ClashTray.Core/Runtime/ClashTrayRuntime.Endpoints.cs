@@ -10,9 +10,20 @@ public sealed partial class ClashTrayRuntime
         CancellationToken cancellationToken = default) =>
         _endpointCatalog.LoadAsync(cancellationToken);
 
-    public async Task<EndpointSession?> SelectEndpointAsync(
+    public Task<EndpointSession?> SelectEndpointAsync(
         EndpointId endpointId,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) => SelectEndpointCoreAsync(endpointId, null, cancellationToken);
+
+    public async Task<(long SelectionRevision, EndpointSession? Session)> SelectEndpointWithRevisionAsync(
+        EndpointId endpointId, CancellationToken cancellationToken = default)
+    {
+        long revision = 0;
+        EndpointSession? session = await SelectEndpointCoreAsync(endpointId, accepted => revision = accepted, cancellationToken)
+            .ConfigureAwait(false);
+        return (revision, session);
+    }
+
+    private async Task<EndpointSession?> SelectEndpointCoreAsync(EndpointId endpointId, Action<long>? accepted, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(endpointId.Value);
         ThrowIfRuntimeQuiescing();
@@ -20,11 +31,11 @@ public sealed partial class ClashTrayRuntime
             cancellationToken,
             _runtimeCts.Token);
         CancellationToken token = linked.Token;
-        EndpointSession? session = await _endpointCatalog.SelectAsync(endpointId, token)
+        EndpointSession? session = await _endpointCatalog.SelectAsync(endpointId, token, accepted)
             .ConfigureAwait(false);
-        if (session is not null)
+        if (session is not null && !await _remoteRefresh.WaitForRefreshAsync(session, token).ConfigureAwait(false))
         {
-            await _remoteRefresh.WaitForRefreshAsync(session, token).ConfigureAwait(false);
+            return null;
         }
 
         return session;
@@ -82,6 +93,16 @@ public sealed partial class ClashTrayRuntime
             insecureHttpAcknowledgedAtUtc,
             cancellationToken);
 
+    // The settings form edits connection details. Availability can change independently while the save is queued.
+    public Task<EndpointCatalogLoadResult> UpdateRemoteEndpointDetailsAsync(
+        EndpointDescriptor originalDetails, EndpointDescriptor descriptor, string? secret, ReadOnlyMemory<byte>? customCaCertificate,
+        DateTimeOffset? insecureHttpAcknowledgedAtUtc, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(originalDetails);
+        return _endpointCatalog.UpdateAsync(originalDetails.Id, descriptor, secret, customCaCertificate, insecureHttpAcknowledgedAtUtc,
+            cancellationToken, originalDetails);
+    }
+
     public Task<EndpointRemovalResult> RemoveRemoteEndpointAsync(
         EndpointId endpointId,
         CancellationToken cancellationToken = default) =>
@@ -90,51 +111,25 @@ public sealed partial class ClashTrayRuntime
     public Task CloseConnectionAsync(string id, CancellationToken cancellationToken = default) =>
         CloseConnectionAsync(id, CaptureCurrentEndpointCommandTarget(), cancellationToken);
 
-    public async Task CloseConnectionAsync(
+    public Task CloseConnectionAsync(
         string id,
         EndpointCommandTarget? expectedTarget,
-        CancellationToken cancellationToken = default)
-    {
-        EndpointCommandTarget commandTarget = expectedTarget ?? CaptureCurrentEndpointCommandTarget();
-        using (OperationGate.Lease operationLease = await _operationLock.AcquireSharedAsync(cancellationToken))
-        {
-            await ExecuteControllerMutationAndRefreshAsync(
-                EndpointCommand.CloseConnection,
-                "关闭连接期间核心会话已切换，请重试。",
-                "远程连接关闭结果无法确认，请重试。",
-                (api, _, token) => api.CloseConnectionAsync(id, token),
-                (session, token) => session.Api.CloseConnectionAsync(id, token),
-                commandTarget,
-                routeToRemote: true,
-                includeRulesAndProviders: true,
-                refreshScope: MutationRefreshScope.Full,
-                cancellationToken: cancellationToken);
-        }
-    }
+        CancellationToken cancellationToken = default) =>
+        ExecuteSharedControllerCommandAsync(EndpointCommand.CloseConnection,
+            "关闭连接期间核心会话已切换，请重试。", "远程连接关闭结果无法确认，请重试。",
+            expectedTarget, (api, token) => api.CloseConnectionAsync(id, token),
+            cancellationToken);
 
     public Task CloseAllConnectionsAsync(CancellationToken cancellationToken = default) =>
         CloseAllConnectionsAsync(CaptureCurrentEndpointCommandTarget(), cancellationToken);
 
-    public async Task CloseAllConnectionsAsync(
+    public Task CloseAllConnectionsAsync(
         EndpointCommandTarget? expectedTarget,
-        CancellationToken cancellationToken = default)
-    {
-        EndpointCommandTarget commandTarget = expectedTarget ?? CaptureCurrentEndpointCommandTarget();
-        using (OperationGate.Lease operationLease = await _operationLock.AcquireSharedAsync(cancellationToken))
-        {
-            await ExecuteControllerMutationAndRefreshAsync(
-                EndpointCommand.CloseConnection,
-                "关闭连接期间核心会话已切换，请重试。",
-                "远程连接清理结果无法确认，请重试。",
-                (api, _, token) => api.CloseAllConnectionsAsync(token),
-                (session, token) => session.Api.CloseAllConnectionsAsync(token),
-                commandTarget,
-                routeToRemote: true,
-                includeRulesAndProviders: true,
-                refreshScope: MutationRefreshScope.Full,
-                cancellationToken: cancellationToken);
-        }
-    }
+        CancellationToken cancellationToken = default) =>
+        ExecuteSharedControllerCommandAsync(EndpointCommand.CloseConnection,
+            "关闭连接期间核心会话已切换，请重试。", "远程连接清理结果无法确认，请重试。",
+            expectedTarget, static (api, token) => api.CloseAllConnectionsAsync(token),
+            cancellationToken);
 
     public Task RefreshProviderAsync(
         string name,
@@ -142,106 +137,78 @@ public sealed partial class ClashTrayRuntime
         CancellationToken cancellationToken = default) =>
         RefreshProviderAsync(name, rules, CaptureCurrentEndpointCommandTarget(), cancellationToken);
 
-    public async Task RefreshProviderAsync(
+    public Task RefreshProviderAsync(
         string name,
         bool rules,
         EndpointCommandTarget? expectedTarget,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        ExecuteSharedControllerCommandAsync(EndpointCommand.RefreshProvider,
+            "刷新 Provider 期间核心会话已切换，请重试。", "远程 Provider 刷新结果无法确认，请重试。",
+            expectedTarget, (api, token) => rules ? api.RefreshRuleProviderAsync(name, token) : api.RefreshProviderAsync(name, token),
+            cancellationToken);
+
+    public void ClearLogs() => ClearLogs(CaptureCurrentEndpointCommandTarget());
+
+    public void ClearLogs(EndpointCommandTarget target)
     {
-        EndpointCommandTarget commandTarget = expectedTarget ?? CaptureCurrentEndpointCommandTarget();
-        using (OperationGate.Lease operationLease = await _operationLock.AcquireSharedAsync(cancellationToken))
+        if (target.EndpointId != EndpointId.Local)
         {
-            await ExecuteControllerMutationAndRefreshAsync(
-                EndpointCommand.RefreshProvider,
-                "刷新 Provider 期间核心会话已切换，请重试。",
-                "远程 Provider 刷新结果无法确认，请重试。",
-                (api, _, token) => rules
-                    ? api.RefreshRuleProviderAsync(name, token)
-                    : api.RefreshProviderAsync(name, token),
-                (session, token) => rules
-                    ? session.Api.RefreshRuleProviderAsync(name, token)
-                    : session.Api.RefreshProviderAsync(name, token),
-                commandTarget,
-                routeToRemote: true,
-                includeRulesAndProviders: true,
-                refreshScope: MutationRefreshScope.Full,
-                cancellationToken: cancellationToken);
+            _remoteRefresh.ClearLogs(target);
+        }
+        else if (target == CaptureCurrentEndpointCommandTarget())
+        {
+            _logs.ClearLogs();
         }
     }
-
-    public void ClearLogs() => _logs.ClearLogs();
 
     public Task ClearFakeIpCacheAsync(CancellationToken cancellationToken = default) =>
         ClearFakeIpCacheAsync(CaptureCurrentEndpointCommandTarget(), cancellationToken);
 
-    public async Task ClearFakeIpCacheAsync(
+    public Task ClearFakeIpCacheAsync(
         EndpointCommandTarget? expectedTarget,
-        CancellationToken cancellationToken = default)
-    {
-        EndpointCommandTarget commandTarget = expectedTarget ?? CaptureCurrentEndpointCommandTarget();
-        using (OperationGate.Lease operationLease = await _operationLock.AcquireSharedAsync(cancellationToken))
-        {
-            await ExecuteControllerMutationAndRefreshAsync(
-                EndpointCommand.ClearCache,
-                "清理 FakeIP 缓存期间核心会话已切换，请重试。",
-                "远程 FakeIP 缓存清理结果无法确认，请重试。",
-                (api, _, token) => api.ClearFakeIpCacheAsync(token),
-                (session, token) => session.Api.ClearFakeIpCacheAsync(token),
-                commandTarget,
-                routeToRemote: true,
-                includeRulesAndProviders: true,
-                refreshScope: MutationRefreshScope.Full,
-                cancellationToken: cancellationToken);
-        }
-    }
+        CancellationToken cancellationToken = default) =>
+        ExecuteSharedControllerCommandAsync(EndpointCommand.ClearCache,
+            "清理 FakeIP 缓存期间核心会话已切换，请重试。", "远程 FakeIP 缓存清理结果无法确认，请重试。",
+            expectedTarget, static (api, token) => MihomoApiClient.DisposeResponseAsync(api.ClearFakeIpCacheAsync(token)),
+            cancellationToken);
 
     public Task ClearDnsCacheAsync(CancellationToken cancellationToken = default) =>
         ClearDnsCacheAsync(CaptureCurrentEndpointCommandTarget(), cancellationToken);
 
-    public async Task ClearDnsCacheAsync(
+    public Task ClearDnsCacheAsync(
         EndpointCommandTarget? expectedTarget,
-        CancellationToken cancellationToken = default)
-    {
-        EndpointCommandTarget commandTarget = expectedTarget ?? CaptureCurrentEndpointCommandTarget();
-        using (OperationGate.Lease operationLease = await _operationLock.AcquireSharedAsync(cancellationToken))
-        {
-            await ExecuteControllerMutationAndRefreshAsync(
-                EndpointCommand.ClearCache,
-                "清理 DNS 缓存期间核心会话已切换，请重试。",
-                "远程 DNS 缓存清理结果无法确认，请重试。",
-                (api, _, token) => api.ClearDnsCacheAsync(token),
-                (session, token) => session.Api.ClearDnsCacheAsync(token),
-                commandTarget,
-                routeToRemote: true,
-                includeRulesAndProviders: true,
-                refreshScope: MutationRefreshScope.Full,
-                cancellationToken: cancellationToken);
-        }
-    }
+        CancellationToken cancellationToken = default) =>
+        ExecuteSharedControllerCommandAsync(EndpointCommand.ClearCache,
+            "清理 DNS 缓存期间核心会话已切换，请重试。", "远程 DNS 缓存清理结果无法确认，请重试。",
+            expectedTarget, static (api, token) => MihomoApiClient.DisposeResponseAsync(api.ClearDnsCacheAsync(token)),
+            cancellationToken);
 
     public Task UpdateGeoAsync(CancellationToken cancellationToken = default) =>
         UpdateGeoAsync(CaptureCurrentEndpointCommandTarget(), cancellationToken);
 
-    public async Task UpdateGeoAsync(
+    public Task UpdateGeoAsync(
         EndpointCommandTarget? expectedTarget,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        ExecuteSharedControllerCommandAsync(EndpointCommand.UpdateGeo,
+            "更新 Geo 数据库期间核心会话已切换，请重试。", "远程 Geo 数据库更新结果无法确认，请重试。",
+            expectedTarget, static (api, token) => MihomoApiClient.DisposeResponseAsync(api.UpdateGeoAsync(token)),
+            cancellationToken);
+
+    private async Task ExecuteSharedControllerCommandAsync(
+        EndpointCommand command,
+        string staleSessionMessage,
+        string remoteRefreshFailureMessage,
+        EndpointCommandTarget? expectedTarget,
+        Func<MihomoApiClient, CancellationToken, Task> execute,
+        CancellationToken cancellationToken)
     {
-        EndpointCommandTarget commandTarget = expectedTarget ?? CaptureCurrentEndpointCommandTarget();
-        using (OperationGate.Lease operationLease = await _operationLock.AcquireSharedAsync(cancellationToken))
-        {
-            await ExecuteControllerMutationAndRefreshAsync(
-                EndpointCommand.UpdateGeo,
-                "更新 Geo 数据库期间核心会话已切换，请重试。",
-                "远程 Geo 数据库更新结果无法确认，请重试。",
-                (api, _, token) => api.UpdateGeoAsync(token),
-                (session, token) => session.Api.UpdateGeoAsync(token),
-                commandTarget,
-                routeToRemote: true,
-                includeRulesAndProviders: true,
-                refreshScope: MutationRefreshScope.Full,
-                cancellationToken: cancellationToken);
-        }
+        EndpointCommandTarget target = expectedTarget ?? CaptureCurrentEndpointCommandTarget();
+        using OperationGate.Lease lease = await _operationLock.AcquireSharedAsync(cancellationToken);
+        await ExecuteControllerMutationAndRefreshAsync(command, staleSessionMessage, remoteRefreshFailureMessage,
+            (api, _, token) => execute(api, token), (session, token) => execute(session.Api, token),
+            target, routeToRemote: true, includeRulesAndProviders: true, MutationRefreshScope.Full, cancellationToken);
     }
+
     public async Task<string> InstallCoreUpdateAsync(CoreUpdateManifest manifest, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(manifest);
@@ -388,7 +355,7 @@ public sealed partial class ClashTrayRuntime
     private EndpointCommandTarget CaptureLocalEndpointCommandTarget() =>
         new(EndpointId.Local, ControllerGeneration);
 
-private CoreBindingEpochs CaptureCoreBindingEpochs() => new(
+    private CoreBindingEpochs CaptureCoreBindingEpochs() => new(
         _coreLifecycle.Epoch,
         _processManager.Generation,
         ControllerGeneration);
@@ -418,15 +385,14 @@ private CoreBindingEpochs CaptureCoreBindingEpochs() => new(
         ArgumentNullException.ThrowIfNull(localOperation);
         ArgumentNullException.ThrowIfNull(remoteOperation);
 
-if (expectedTarget.EndpointId == EndpointId.Local)
+        if (expectedTarget.EndpointId == EndpointId.Local)
         {
             if (expectedTarget.Generation != ControllerGeneration
                 || (routeToRemote && _endpointSessions.Status.Endpoint.Kind == EndpointKind.Remote))
             {
                 throw new InvalidOperationException(staleSessionMessage);
             }
-
-}
+        }
         else
         {
             EndpointSessionStatusEventArgs activeStatus = _endpointSessions.Status;
@@ -485,13 +451,15 @@ if (expectedTarget.EndpointId == EndpointId.Local)
         EnsureControllerCommand(api, generation, command, staleSessionMessage);
         await localOperation(api, generation, cancellationToken).ConfigureAwait(false);
         EnsureControllerSession(api, generation, staleSessionMessage);
-        if (refreshScope == MutationRefreshScope.Mode)
+        if (refreshScope is ModeIntent mode)
         {
-            await _dataRefresh.RefreshModeSnapshotAsync(api, generation, cancellationToken).ConfigureAwait(false);
+            ProxyMode confirmed = await _dataRefresh.RefreshModeSnapshotAsync(api, generation, cancellationToken).ConfigureAwait(false);
+            if (confirmed != mode.Mode) { throw new InvalidOperationException("Mihomo 未确认请求的代理模式。"); }
         }
-        else if (refreshScope == MutationRefreshScope.ProxySelection)
+        else if (refreshScope is ProxySelectionIntent selection)
         {
-            await _dataRefresh.RefreshProxySelectionSnapshotAsync(api, generation, cancellationToken).ConfigureAwait(false);
+            IReadOnlyList<ProxyGroup> groups = await _dataRefresh.RefreshProxySelectionSnapshotAsync(api, generation, cancellationToken).ConfigureAwait(false);
+            if (!selection.IsConfirmedBy(groups)) { throw new InvalidOperationException("Mihomo 未确认请求的节点。"); }
         }
         else
         {

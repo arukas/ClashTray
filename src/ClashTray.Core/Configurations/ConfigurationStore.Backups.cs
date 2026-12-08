@@ -16,13 +16,16 @@ public sealed partial class ConfigurationStore
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(profile);
-        string configurationPath = ValidateConfigurationPath(profile.Path);
+        string configurationPath = ValidateConfigurationPath(profile.Id, profile.Path);
         string metadataPath = MetadataPath(profile.Id);
-        return new ConfigurationProfileBackup(
-            configurationPath,
-            metadataPath,
-            await ReadExistingFileAsync(configurationPath, MaxConfigurationBytes, cancellationToken),
-            await ReadExistingFileAsync(metadataPath, MaxMetadataBytes, cancellationToken));
+        await MetadataChanges.WaitAsync(cancellationToken);
+        try
+        {
+            return new ConfigurationProfileBackup(configurationPath, metadataPath,
+                await ReadExistingFileAsync(configurationPath, MaxConfigurationBytes, cancellationToken),
+                await ReadExistingFileAsync(metadataPath, MaxMetadataBytes, cancellationToken));
+        }
+        finally { MetadataChanges.Release(); }
     }
 
     internal static async Task RestoreBackupAsync(
@@ -30,9 +33,13 @@ public sealed partial class ConfigurationStore
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(backup);
-        cancellationToken.ThrowIfCancellationRequested();
-        await RestoreFileAsync(backup.ConfigurationPath, backup.ConfigurationBytes);
-        await RestoreFileAsync(backup.MetadataPath, backup.MetadataBytes);
+        await MetadataChanges.WaitAsync(cancellationToken);
+        try
+        {
+            await RestoreFileAsync(backup.ConfigurationPath, backup.ConfigurationBytes);
+            await RestoreFileAsync(backup.MetadataPath, backup.MetadataBytes);
+        }
+        finally { MetadataChanges.Release(); }
     }
 
     internal async Task SavePersistentBackupAsync(
@@ -48,7 +55,7 @@ public sealed partial class ConfigurationStore
             throw new ArgumentException("Configuration backup ID is required.", nameof(backupId));
         }
 
-        string configurationPath = ValidateConfigurationPath(profile.Path);
+        string configurationPath = ValidateConfigurationPath(profile.Id, profile.Path);
         string metadataPath = MetadataPath(profile.Id);
         if (!string.Equals(configurationPath, backup.ConfigurationPath, StringComparison.OrdinalIgnoreCase)
             || !string.Equals(metadataPath, backup.MetadataPath, StringComparison.OrdinalIgnoreCase))
@@ -64,7 +71,7 @@ public sealed partial class ConfigurationStore
             backup.ConfigurationBytes,
             backup.MetadataBytes);
         await AtomicFile.WriteJsonAsync(
-            PersistentBackupPath(backupId),
+            _paths.ConfigurationSwitchBackupFile(backupId),
             persisted,
             _jsonOptions,
             cancellationToken);
@@ -80,7 +87,7 @@ public sealed partial class ConfigurationStore
             throw new ArgumentException("Configuration backup ID is required.", nameof(backupId));
         }
 
-        string backupPath = PersistentBackupPath(backupId);
+        string backupPath = _paths.ConfigurationSwitchBackupFile(backupId);
         byte[]? backupBytes = await ReadExistingFileAsync(
             backupPath,
             MaxBackupBytes,
@@ -117,33 +124,14 @@ public sealed partial class ConfigurationStore
             throw new InvalidDataException("配置切换备份超过允许的大小限制。");
         }
 
-        string configurationPath = ValidateConfigurationPath(Path.Combine(
+        string configurationPath = ValidateConfigurationPath(profileId, Path.Combine(
             _paths.ConfigurationsRoot,
             $"{profileId}{persisted.Extension.ToLowerInvariant()}"));
         string metadataPath = MetadataPath(profileId);
-        await RestoreFileAsync(configurationPath, persisted.ConfigurationBytes);
-        await RestoreFileAsync(metadataPath, persisted.MetadataBytes);
+        await RestoreBackupAsync(new ConfigurationProfileBackup(
+            configurationPath, metadataPath, persisted.ConfigurationBytes, persisted.MetadataBytes), cancellationToken);
         return true;
     }
-
-    internal Task ClearPersistentBackupAsync(Guid backupId)
-    {
-        if (backupId == Guid.Empty)
-        {
-            throw new ArgumentException("Configuration backup ID is required.", nameof(backupId));
-        }
-
-        string path = PersistentBackupPath(backupId);
-        if (File.Exists(path))
-        {
-            File.Delete(path);
-        }
-
-        return Task.CompletedTask;
-    }
-
-    private string PersistentBackupPath(Guid backupId) =>
-        Path.Combine(_paths.ConfigurationSwitchBackupsRoot, $"{backupId:N}.json");
 
     private sealed record PersistedConfigurationProfileBackup(
         int SchemaVersion,

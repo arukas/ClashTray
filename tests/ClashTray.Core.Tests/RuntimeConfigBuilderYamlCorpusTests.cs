@@ -7,6 +7,31 @@ namespace ClashTray.Core.Tests;
 public sealed class RuntimeConfigBuilderYamlCorpusTests
 {
     [TestMethod]
+    public async Task GeneratedRulesOnlyMappingsKeepEveryRuleAndOneManagedController()
+    {
+        foreach (string indentation in new[] { "", "  ", "    " })
+        {
+            foreach (string key in new[] { "rules", "'rules'", "\"rules\"" })
+            {
+                foreach (bool markers in new[] { false, true })
+                {
+                    string[] rules = Enumerable.Range(0, 5).Select(i => $"{indentation}- DOMAIN,node-{i}.example,DIRECT").ToArray();
+                    string source = (markers ? "---\n" : "") + $"'secret': first\n{key}:\n" + string.Join('\n', rules)
+                        + "\nsecret: second\n'port': 1\n# keep\n" + (markers ? "...\n" : "");
+                    string yaml = await BuildAsync(source, new AppSettings());
+                    string[] lines = yaml.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
+                    CollectionAssert.AreEqual(rules, lines.Where(line => line.Contains("DOMAIN,", StringComparison.Ordinal)).ToArray());
+                    Assert.AreEqual(1, CountRootKey(yaml, "secret"));
+                    Assert.AreEqual(1, CountRootKey(yaml, "external-controller"));
+                    Assert.AreEqual(1, CountRootKey(yaml, "port"));
+                    CollectionAssert.Contains(lines, "# keep");
+                    if (markers) { Assert.AreEqual("...", lines[^1]); }
+                }
+            }
+        }
+    }
+
+    [TestMethod]
     public async Task QuotedAndWhitespaceManagedRootKeysAreReplacedWithoutDuplicates()
     {
         string output = await BuildAsync(

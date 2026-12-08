@@ -67,16 +67,9 @@ public static class RuntimeConfigBuilder
         }
 
         string[] source = await BoundedYamlReader.ReadFileAsync(sourcePath, cancellationToken).ConfigureAwait(false);
-        if (source.Length > MaximumInputLines || source.Any(line => line.Length > MaximumLineCharacters))
-        {
-            throw new InvalidDataException("The managed runtime configuration exceeds its line limits.");
-        }
-
-        YamlDocumentScope scope = YamlStructureDocument.Read(source, cancellationToken).RequireMappingScope();
-        List<string> filtered = RemoveSpecificRootEntries(
-            source.ToList(),
-            new HashSet<string>(["external-controller", "secret"], StringComparer.OrdinalIgnoreCase),
-            cancellationToken);
+        YamlStructureDocument structure = YamlStructureDocument.Read(source, cancellationToken);
+        YamlDocumentScope scope = structure.RequireMappingScope();
+        List<string> filtered = RemoveRootEntries(structure, IsControllerKey, cancellationToken);
         List<string> managed =
         [
             string.Empty,
@@ -91,27 +84,7 @@ public static class RuntimeConfigBuilder
             throw new InvalidOperationException("A managed candidate configuration must have a parent directory.");
         }
 
-        Directory.CreateDirectory(directory);
-        string temporaryPath = $"{destinationPath}.{Guid.NewGuid():N}.tmp";
-        try
-        {
-            await File.WriteAllLinesAsync(
-                temporaryPath,
-                filtered,
-                new UTF8Encoding(encoderShouldEmitUTF8Identifier: false),
-                cancellationToken).ConfigureAwait(false);
-            WindowsPathSecurity.ProtectRuntimeFile(temporaryPath);
-            File.Move(temporaryPath, destinationPath, overwrite: true);
-        }
-        finally
-        {
-            if (File.Exists(temporaryPath))
-            {
-                File.Delete(temporaryPath);
-            }
-        }
-
-        return destinationPath;
+        return await WriteRuntimeFileAsync(directory, destinationPath, filtered, cancellationToken).ConfigureAwait(false);
     }
 
     public static Task<string> BuildAsync(
@@ -152,7 +125,7 @@ public static class RuntimeConfigBuilder
 
         if (insertionIndex > 0
             && !string.IsNullOrWhiteSpace(destination[insertionIndex - 1])
-            && (additions.Count == 0 || !string.IsNullOrWhiteSpace(additions[0])))
+            && !string.IsNullOrWhiteSpace(additions[0]))
         {
             additions.Insert(0, string.Empty);
         }
@@ -176,14 +149,15 @@ public static class RuntimeConfigBuilder
 
         string[] source = await BoundedYamlReader.ReadFileAsync(sourcePath, cancellationToken).ConfigureAwait(false);
 
-        YamlDocumentScope documentScope = YamlStructureDocument.Read(source, cancellationToken).RequireMappingScope();
+        YamlDocumentScope documentScope = ValidateYamlDocumentScope(source, cancellationToken);
         List<string> withTunOverride = ApplyTunOverride(
             source,
             documentScope,
             tunEnabled,
             settings.TunStack,
             cancellationToken);
-        List<string> filtered = RemoveManagedRootEntries(withTunOverride, cancellationToken);
+        List<string> filtered = RemoveRootEntries(YamlStructureDocument.Read(withTunOverride, cancellationToken),
+            IsManagedRootKey, cancellationToken);
         List<string> managedSettings = [string.Empty, $"external-controller: 127.0.0.1:{settings.ControllerPort}", "secret: ''"];
         if (TryResolveExternalUiPath(externalUiPath, out string resolvedExternalUiPath))
         {
@@ -199,17 +173,24 @@ public static class RuntimeConfigBuilder
         managedSettings.Add($"socks-port: {settings.SocksPort}");
         InsertBeforeDocumentEnd(filtered, managedSettings, documentScope);
 
-        Directory.CreateDirectory(Path.GetDirectoryName(destinationPath)!);
+        return await WriteRuntimeFileAsync(Path.GetDirectoryName(destinationPath)!, destinationPath, filtered, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    private static async Task<string> WriteRuntimeFileAsync(
+        string directory, string destinationPath, List<string> lines, CancellationToken cancellationToken)
+    {
+        Directory.CreateDirectory(directory);
         string tempPath = $"{destinationPath}.{Guid.NewGuid():N}.tmp";
         try
         {
             await File.WriteAllLinesAsync(
                 tempPath,
-                filtered,
+                lines,
                 new UTF8Encoding(encoderShouldEmitUTF8Identifier: false),
                 cancellationToken);
             WindowsPathSecurity.ProtectRuntimeFile(tempPath);
-            File.Move(tempPath, destinationPath, overwrite: true);
+            await AtomicFile.ReplaceAsync(tempPath, destinationPath, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -559,12 +540,12 @@ public static class RuntimeConfigBuilder
             "TUN must use a block mapping or a balanced inline mapping before its managed settings can be changed.");
     }
 
-    private static List<string> RemoveManagedRootEntries(
-        List<string> source,
+    private static List<string> RemoveRootEntries(
+        YamlStructureDocument structure, Func<string, bool> isManaged,
         CancellationToken cancellationToken)
     {
+        IReadOnlyList<string> source = structure.Lines;
         List<string> result = new(source.Count + 12);
-        YamlStructureDocument structure = YamlStructureDocument.Read(source, cancellationToken);
         Dictionary<int, YamlRootNode> nodes = structure.Roots.ToDictionary(node => node.Section.FirstLine);
         for (int index = 0; index < source.Count;)
         {
@@ -574,33 +555,7 @@ public static class RuntimeConfigBuilder
             }
 
             string line = source[index];
-            if (!nodes.TryGetValue(index, out YamlRootNode? node) || !IsManagedRootKey(node.Key))
-            {
-                result.Add(line);
-                index++;
-                continue;
-            }
-
-            YamlNodeRange range = structure.ReplacementSpan(node, cancellationToken);
-            index = range.LastLine + 1;
-        }
-
-        return result;
-    }
-
-    private static List<string> RemoveSpecificRootEntries(
-        List<string> source,
-        HashSet<string> keys,
-        CancellationToken cancellationToken)
-    {
-        List<string> result = new(source.Count + keys.Count);
-        YamlStructureDocument structure = YamlStructureDocument.Read(source, cancellationToken);
-        Dictionary<int, YamlRootNode> nodes = structure.Roots.ToDictionary(node => node.Section.FirstLine);
-        for (int index = 0; index < source.Count;)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            string line = source[index];
-            if (!nodes.TryGetValue(index, out YamlRootNode? node) || !keys.Contains(node.Key))
+            if (!nodes.TryGetValue(index, out YamlRootNode? node) || !isManaged(node.Key))
             {
                 result.Add(line);
                 index++;
@@ -617,10 +572,12 @@ public static class RuntimeConfigBuilder
     internal static int FindQuotedScalarEnd(IReadOnlyList<string> source, int firstLine, int parentIndent, char quote, CancellationToken cancellationToken) =>
         YamlStructure.FindQuotedScalarEnd(source, firstLine, parentIndent, quote, cancellationToken);
 
-    private static bool IsManagedRootKey(string key) =>
+    private static bool IsControllerKey(string key) =>
         key.Equals("external-controller", StringComparison.OrdinalIgnoreCase)
-        || key.Equals("secret", StringComparison.OrdinalIgnoreCase)
-        || key.Equals("external-ui", StringComparison.OrdinalIgnoreCase)
+        || key.Equals("secret", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsManagedRootKey(string key) =>
+        IsControllerKey(key) || key.Equals("external-ui", StringComparison.OrdinalIgnoreCase)
         || key.Equals("external-ui-name", StringComparison.OrdinalIgnoreCase)
         || key.Equals("external-ui-url", StringComparison.OrdinalIgnoreCase)
         || key.Equals("allow-lan", StringComparison.OrdinalIgnoreCase)

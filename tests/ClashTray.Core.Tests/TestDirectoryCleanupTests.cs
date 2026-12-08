@@ -1,3 +1,4 @@
+using System.Security;
 using ClashTray.Testing;
 namespace ClashTray.Core.Tests;
 
@@ -19,6 +20,37 @@ public sealed class TestDirectoryCleanupTests
             Assert.IsFalse(Directory.Exists(root));
         }
         finally { await TestFixtureDirectory.DeleteAsync(root); }
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task OwnerMismatchIsRecheckedBeforeRecursiveDeletion(bool transient)
+    {
+        await using TestFixtureDirectory fixture = new();
+        string temporary = Path.Combine(fixture.Root, "PROFILE.JSON.tmp");
+        await File.WriteAllTextAsync(temporary, "other owner");
+        int inspections = 0;
+        Task cleanup = TestFixtureDirectory.DeleteAsync(fixture.Root, beforeEntryInspection: entry =>
+        {
+            if (entry != temporary) { return; }
+            if (++inspections <= 2 || !transient)
+            {
+                throw new SecurityException("Fixture rejected a foreign owner.");
+            }
+            File.Delete(temporary);
+        });
+        if (transient)
+        {
+            await cleanup;
+            Assert.IsFalse(Directory.Exists(fixture.Root));
+        }
+        else
+        {
+            await Assert.ThrowsExactlyAsync<SecurityException>(() => cleanup);
+            Assert.AreEqual("other owner", await File.ReadAllTextAsync(temporary));
+        }
+        Assert.IsTrue(inspections >= 3);
     }
 
     [TestMethod]

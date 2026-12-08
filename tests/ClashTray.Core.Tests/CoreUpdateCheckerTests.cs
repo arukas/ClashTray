@@ -5,6 +5,25 @@ namespace ClashTray.Core.Tests;
 [TestClass]
 public sealed class CoreUpdateCheckerTests
 {
+    [TestMethod]
+    public async Task MalformedReleaseMetadataIsNeverInterpretedAsAStableUncheckedUpdate()
+    {
+        string canonical = CreateReleaseJson();
+        foreach (string token in new[] { "{}", "[]", "\"true\"", "1" })
+        {
+            foreach (string field in new[] { "draft", "prerelease", "size", "digest" })
+            {
+                if (field == "size" && token == "1") { continue; }
+                System.Text.Json.Nodes.JsonNode release = System.Text.Json.Nodes.JsonNode.Parse(canonical)!;
+                System.Text.Json.Nodes.JsonNode parent = field is "size" or "digest" ? release["assets"]![0]! : release;
+                parent[field] = System.Text.Json.Nodes.JsonNode.Parse(token);
+                using JsonHandler handler = new(release.ToJsonString());
+                using CoreUpdateChecker checker = new(handler, TimeProvider.System);
+                await Assert.ThrowsExactlyAsync<InvalidDataException>(() => checker.CheckAsync("v1.0.0"));
+            }
+        }
+    }
+
     private const string LatestSha256 = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
     private const string LatestVersion = "v1.19.34";
     private const string LatestAssetName = "mihomo-windows-amd64-v1.19.34.zip";

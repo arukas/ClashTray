@@ -20,11 +20,8 @@ internal sealed class ConfigurationSwitchOperations(
     ConfigurationSwitchEffects effects) : IConfigurationSwitchOperations
 {
     public string? CurrentConfigurationId => settings().ActiveConfigurationId;
-    public async Task<ConfigurationProfile?> ResolveCandidateAsync(string id, CancellationToken cancellationToken)
-    {
-        IReadOnlyList<ConfigurationProfile> configurations = await store.ListAsync(cancellationToken).ConfigureAwait(false);
-        return configurations.FirstOrDefault(configuration => string.Equals(configuration.Id, id, StringComparison.OrdinalIgnoreCase));
-    }
+    public Task<ConfigurationProfile?> ResolveCandidateAsync(string id, CancellationToken cancellationToken) =>
+        store.FindAsync(id, cancellationToken);
     public Task ValidateCandidateAsync(ConfigurationProfile candidate, CancellationToken cancellationToken) =>
         store.ValidateCandidateAsync(candidate, cancellationToken);
     public Task<ConfigurationSwitchRuntimeState> CaptureStateAsync(CancellationToken cancellationToken) => captureState(cancellationToken);
@@ -45,15 +42,20 @@ internal sealed class ConfigurationSwitchOperations(
             if (!effects.IsCoreHealthy()) { throw new InvalidOperationException("切换后的 Mihomo 核心健康检查失败。"); }
             await context.SetStageAsync(ConfigurationSwitchStage.CoreRestarted, CancellationToken.None).ConfigureAwait(false);
         }
+        if (context.Request.Source is ConfigurationSwitchSource.NetworkRule or ConfigurationSwitchSource.NetworkDefault)
+        {
+            // A newer observation can supersede this candidate while the core is starting.
+            cancellationToken.ThrowIfCancellationRequested();
+        }
         await effects.Commit(context.Candidate, CancellationToken.None).ConfigureAwait(false);
     }
 
     public async Task RollbackAsync(ConfigurationSwitchContext context, Exception failure, CancellationToken cancellationToken)
     {
-        if (context.PreviousState.CoreWasRunning && context.Journal.ContentBackupId is Guid backupId
+        if (context.Journal.ContentBackupId is Guid backupId
             && !await store.RestorePersistentBackupAsync(backupId, context.Candidate.Id, cancellationToken).ConfigureAwait(false))
         {
-            throw new InvalidDataException("缺少订阅备份，无法使用旧配置重启核心。");
+            throw new InvalidDataException("缺少订阅备份，无法恢复旧配置。");
         }
 
         await effects.Restore(context.PreviousState, cancellationToken).ConfigureAwait(false);

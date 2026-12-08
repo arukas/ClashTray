@@ -20,9 +20,15 @@ internal static class LoopbackPortReservations
     internal static int CandidatePort(int startOffset, int attempt)
         => MinDynamicPort + (int)(((long)startOffset + (long)attempt * CandidateStride) % DynamicPortSpan);
 
+    public static int[] Allocate(int count, Func<int, int, TcpListener>? listenerFactory = null) =>
+        Allocate(count, (_, attempt, port) => listenerFactory?.Invoke(attempt, port) ?? new TcpListener(IPAddress.Loopback, port));
+
+    public static int[] Allocate(params IPAddress[] addresses) =>
+        Allocate(addresses.Length, (index, _, port) => new TcpListener(addresses[index], port));
+
     [SuppressMessage("Reliability", "CA2000:Dispose objects before losing scope",
         Justification = "Reservation lists own all TCP and bound UDP sockets and release them in finally; rejected UDP sockets have a per-attempt finally.")]
-    public static int[] Allocate(int count, Func<int, TcpListener>? listenerFactory = null)
+    private static int[] Allocate(int count, Func<int, int, int, TcpListener> createCandidate)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(count);
         int maximumAttempts = checked(count * AttemptsPerPort);
@@ -42,13 +48,19 @@ internal static class LoopbackPortReservations
                 {
                     int attempt = attempts++;
                     lastPort = 0;
-                    TcpListener tcp = listenerFactory?.Invoke(attempt) ?? new(IPAddress.Loopback, CandidatePort(startOffset, attempt));
+                    TcpListener tcp = createCandidate(ports.Count, attempt, CandidatePort(startOffset, attempt));
                     tcpReservations.Add(tcp);
+                    IPEndPoint endpoint = (IPEndPoint)tcp.LocalEndpoint;
+                    if (endpoint.Port == 0) { throw new ArgumentException("A test reservation must supply an explicit candidate port.", nameof(createCandidate)); }
+                    IPAddress address = endpoint.Address;
+                    bool dualMode = address.Equals(IPAddress.IPv6Any);
+                    if (address.AddressFamily == AddressFamily.InterNetworkV6) { tcp.Server.DualMode = dualMode; }
                     tcp.ExclusiveAddressUse = true;
                     tcp.Start();
                     lastPort = ((IPEndPoint)tcp.LocalEndpoint).Port;
-                    udp = new UdpClient(AddressFamily.InterNetwork) { ExclusiveAddressUse = true };
-                    udp.Client.Bind(new IPEndPoint(IPAddress.Loopback, lastPort));
+                    udp = new UdpClient(address.AddressFamily) { ExclusiveAddressUse = true };
+                    if (address.AddressFamily == AddressFamily.InterNetworkV6) { udp.Client.DualMode = dualMode; }
+                    udp.Client.Bind(new IPEndPoint(address, lastPort));
                     udpReservations.Add(udp);
                     udp = null;
                     ports.Add(lastPort);

@@ -372,19 +372,6 @@ public sealed partial class ClashTrayRuntime
             ThrowIfSettingsRecoveryIncomplete(exception);
             throw;
         }
-        catch (TimeoutException exception)
-        {
-            if (preferenceWriteStarted)
-            {
-                await RestoreSettingsAfterOperationFailureAsync(previousSettings);
-            }
-
-            _confirmedTunState = serviceResponseState ?? TunState.Unavailable;
-            _stateStore.Update(snapshot => snapshot with { Tun = _confirmedTunState, ErrorMessage = ErrorSanitizer.Sanitize(exception) });
-            Publish();
-            ThrowIfSettingsRecoveryIncomplete(exception);
-            throw new InvalidOperationException("TUN 需要已安装并运行的 ClashTray 服务。", exception);
-        }
         catch (ServiceRequestUnknownException exception)
         {
             if (preferenceWriteStarted)
@@ -398,20 +385,7 @@ public sealed partial class ClashTrayRuntime
             ThrowIfSettingsRecoveryIncomplete(exception);
             throw new InvalidOperationException("TUN 操作结果无法确认，请检查服务状态后重试。", exception);
         }
-        catch (IOException exception)
-        {
-            if (preferenceWriteStarted)
-            {
-                await RestoreSettingsAfterOperationFailureAsync(previousSettings);
-            }
-
-            _confirmedTunState = serviceResponseState ?? TunState.Unavailable;
-            _stateStore.Update(snapshot => snapshot with { Tun = _confirmedTunState, ErrorMessage = ErrorSanitizer.Sanitize(exception) });
-            Publish();
-            ThrowIfSettingsRecoveryIncomplete(exception);
-            throw new InvalidOperationException("TUN 需要已安装并运行的 ClashTray 服务。", exception);
-        }
-        catch (UnauthorizedAccessException exception)
+        catch (Exception exception) when (exception is IOException or TimeoutException or UnauthorizedAccessException)
         {
             if (preferenceWriteStarted)
             {

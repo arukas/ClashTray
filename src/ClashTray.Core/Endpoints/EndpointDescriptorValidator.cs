@@ -4,16 +4,32 @@ namespace ClashTray.Core;
 
 internal static class EndpointDescriptorValidator
 {
+    internal static void ValidatePermanentLocal(EndpointDescriptor endpoint)
+    {
+        ArgumentNullException.ThrowIfNull(endpoint);
+        if (endpoint.Id != EndpointId.Local || endpoint.Kind != EndpointKind.Local)
+        {
+            throw new ArgumentException("The permanent local endpoint must have the local ID and kind.", nameof(endpoint));
+        }
+        ValidateForActiveSession(endpoint);
+    }
+
     public static void ValidateForActiveSession(EndpointDescriptor endpoint)
     {
         ArgumentNullException.ThrowIfNull(endpoint);
-        ArgumentException.ThrowIfNullOrWhiteSpace(endpoint.Id.Value);
-        ArgumentException.ThrowIfNullOrWhiteSpace(endpoint.DisplayName);
         if (!endpoint.IsEnabled)
         {
             throw new ArgumentException("Disabled endpoints cannot become the active controller session.", nameof(endpoint));
         }
 
+        ValidateTransport(endpoint);
+    }
+
+    internal static void ValidateTransport(EndpointDescriptor endpoint)
+    {
+        ArgumentNullException.ThrowIfNull(endpoint);
+        ArgumentException.ThrowIfNullOrWhiteSpace(endpoint.Id.Value);
+        ArgumentException.ThrowIfNullOrWhiteSpace(endpoint.DisplayName);
         ArgumentNullException.ThrowIfNull(endpoint.BaseUri);
         if (endpoint.Kind == EndpointKind.Local)
         {

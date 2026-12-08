@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Net;
 using System.Text.Json;
 using ClashTray.Contracts;
+using ClashTray.Testing;
 
 namespace ClashTray.Core.Tests;
 
@@ -9,9 +10,117 @@ namespace ClashTray.Core.Tests;
 public sealed class RuntimeRecoveryTests
 {
     [TestMethod]
+    [DataRow(ConfigurationSwitchStage.Committed, true)]
+    [DataRow(ConfigurationSwitchStage.Committed, false)]
+    [DataRow(ConfigurationSwitchStage.RolledBack, true)]
+    [DataRow(ConfigurationSwitchStage.RolledBack, false)]
+    [DataRow(ConfigurationSwitchStage.PreparingBackup, true)]
+    [DataRow(ConfigurationSwitchStage.PreparingBackup, false)]
+    public async Task TerminalSubscriptionRetainsCleanupOwnershipUntilItsBackupIsGone(ConfigurationSwitchStage stage, bool blockBackup)
+    {
+        await using TestFixtureDirectory fixture = new();
+        AppPaths paths = new(Path.Combine(fixture.Root, "user"), Path.Combine(fixture.Root, "service"));
+        ConfigurationStore store = new(paths);
+        ConfigurationProfile profile = await ImportConfigurationAsync(paths, fixture.Root, "active");
+        Guid backupId = Guid.NewGuid();
+        Guid unrelatedId = Guid.NewGuid();
+        ConfigurationProfileBackup backup = await store.CaptureBackupAsync(profile);
+        await store.SavePersistentBackupAsync(backupId, profile, backup);
+        await store.SavePersistentBackupAsync(unrelatedId, profile, backup);
+        const string currentContent = "rules: ['MATCH,DIRECT']\n";
+        await File.WriteAllTextAsync(profile.Path, currentContent);
+        string backupPath = Path.Combine(paths.ConfigurationSwitchBackupsRoot, $"{backupId:N}.json");
+        string unrelated = Path.Combine(paths.ConfigurationSwitchBackupsRoot, $"{unrelatedId:N}.json");
+        ConfigurationSwitchJournal journal = ConfigurationSwitchJournal.Create(ConfigurationSwitchSource.SubscriptionRefresh, profile.Id, profile.Id,
+            false, false, SystemProxyState.Off, false, TunState.Off, 0).WithContentBackup(backupId).WithStage(stage);
+        ConfigurationSwitchJournalStore journals = new(paths);
+        await journals.SaveAsync(journal);
+        TestSettingsStore settings = new(new AppSettings(ActiveConfigurationId: profile.Id));
+        using (FileStream held = File.OpenRead(blockBackup ? backupPath : paths.ConfigurationSwitchJournalFile))
+        {
+            await using ClashTrayRuntime runtime = RuntimeTestBuilder.Create(paths, settingsStore: settings);
+            await runtime.InitializeAsync();
+            Assert.AreEqual(journal, (await journals.LoadAsync()).Journal, "Cleanup must retain the durable terminal marker for retry.");
+            Assert.AreEqual(blockBackup, File.Exists(backupPath));
+            Assert.AreEqual(currentContent, await File.ReadAllTextAsync(profile.Path));
+        }
+        await using (ClashTrayRuntime next = RuntimeTestBuilder.Create(paths, settingsStore: settings))
+        {
+            await next.InitializeAsync();
+            Assert.AreEqual(profile.Id, next.Settings.ActiveConfigurationId);
+            Assert.AreEqual(currentContent, await File.ReadAllTextAsync(profile.Path));
+        }
+        Assert.IsFalse(File.Exists(backupPath));
+        Assert.IsFalse(File.Exists(paths.ConfigurationSwitchJournalFile));
+        Assert.IsTrue(File.Exists(unrelated));
+    }
+
+    [TestMethod]
+    [DataRow(ConfigurationSwitchStage.PreparingBackup)]
+    [DataRow(ConfigurationSwitchStage.Committed)]
+    public async Task StartupWaitsForAdmittedOperationsBeforeTouchingRecoveryFiles(ConfigurationSwitchStage stage)
+    {
+        await using TestFixtureDirectory fixture = new();
+        AppPaths paths = new(Path.Combine(fixture.Root, "user"), Path.Combine(fixture.Root, "service"));
+        ConfigurationSwitchJournalStore journals = new(paths);
+        Guid backupId = Guid.NewGuid();
+        ConfigurationSwitchJournal journal = CreateRecoveryJournal("old", "new", false, backupId).WithStage(stage);
+        await journals.SaveAsync(journal);
+        string backupPath = paths.ConfigurationSwitchBackupFile(backupId);
+        await File.WriteAllTextAsync(backupPath, "fixture");
+        await using ClashTrayRuntime runtime = RuntimeTestBuilder.Create(paths);
+        using CancellationTokenSource deadline = new(TimeSpan.FromSeconds(5));
+        using OperationGate.Lease held = await runtime.AcquireSharedOperationForTestingAsync();
+        Task initializing = runtime.InitializeAsync(deadline.Token);
+
+        // A second reader queues exactly when startup is waiting to become the writer.
+        Task<OperationGate.Lease> next;
+        while ((next = runtime.AcquireSharedOperationForTestingAsync()).IsCompletedSuccessfully)
+        {
+            (await next).Dispose();
+            deadline.Token.ThrowIfCancellationRequested();
+            await Task.Yield();
+        }
+
+        bool retained = File.Exists(backupPath) && File.Exists(paths.ConfigurationSwitchJournalFile);
+        held.Dispose();
+        (await next.WaitAsync(deadline.Token)).Dispose();
+        await initializing.WaitAsync(deadline.Token);
+        Assert.IsTrue(retained, "Startup touched recovery files while another operation owned the lane.");
+        Assert.IsFalse(File.Exists(backupPath));
+        Assert.IsFalse(File.Exists(paths.ConfigurationSwitchJournalFile));
+    }
+
+    [TestMethod]
+    public async Task UnreadableJournalPreventsAutomaticStartUntilRecoveryCanBeInspected()
+    {
+        await using TestFixtureDirectory fixture = new();
+        AppPaths paths = new(Path.Combine(fixture.Root, "local"), Path.Combine(fixture.Root, "program"));
+        await PrepareManagedCoreAsync(paths);
+        ConfigurationProfile profile = await ImportConfigurationAsync(paths, fixture.Root, "active");
+        TestSettingsStore settings = new(RuntimeTestHelpers.CreatePortSafeSettings(profile.Id) with { StartCoreAutomatically = true });
+        ConfigurationSwitchJournalStore journals = new(paths);
+        ConfigurationSwitchJournal pending = CreateRecoveryJournal(profile.Id, profile.Id, previousCoreWasRunning: false);
+        await journals.SaveAsync(pending);
+        RecordingServicePipeClient service = new(CoreState.Stopped, settings.Settings);
+        await using ClashTrayRuntime runtime = RuntimeTestBuilder.Create(paths, null, service, settings);
+
+        await using (FileStream held = new(paths.ConfigurationSwitchJournalFile, FileMode.Open, FileAccess.Read, FileShare.Delete))
+        {
+            await runtime.InitializeAsync();
+            CollectionAssert.DoesNotContain(service.Commands.ToArray(), ServiceCommand.StartCore);
+            Assert.AreEqual(CoreState.Stopped, runtime.Snapshot.Core.State);
+            StringAssert.Contains(runtime.Snapshot.ErrorMessage, "无法读取", StringComparison.Ordinal);
+        }
+
+        Assert.AreEqual(pending, (await journals.LoadAsync()).Journal);
+    }
+
+    [TestMethod]
     public async Task StartupRecoveryRestartsRunningCoreAndClearsJournalAndBackup()
     {
-        string root = CreateRoot();
+        await using TestFixtureDirectory fixture = new();
+        string root = fixture.Root;
         AppPaths paths = new(Path.Combine(root, "local"), Path.Combine(root, "program"));
         await PrepareManagedCoreAsync(paths);
         ConfigurationStore store = new(paths);
@@ -51,30 +160,24 @@ public sealed class RuntimeRecoveryTests
             new AcceptingCandidateValidator(),
             ownership: new FixtureCoreOwnershipObservationSource(), controllerApiFactory: () => api);
 
-        try
-        {
-            await runtime.InitializeAsync();
+        await runtime.InitializeAsync();
 
-            Assert.AreEqual(CoreState.Running, runtime.Snapshot.Core.State);
-            Assert.IsTrue(runtime.IsCoreHealthConfirmedForTesting);
-            Assert.IsNull(runtime.Snapshot.ErrorMessage);
-            Assert.AreEqual(originalContent, await File.ReadAllTextAsync(configurationPath));
-            Assert.IsFalse(File.Exists(paths.ConfigurationSwitchJournalFile));
-            Assert.IsFalse(Directory.EnumerateFiles(paths.ConfigurationSwitchBackupsRoot).Any());
-            CollectionAssert.AreEqual(
-                new[] { ServiceCommand.GetStatus, ServiceCommand.StopCore, ServiceCommand.StartCore },
-                service.Commands.ToArray());
-        }
-        finally
-        {
-            DeleteRoot(root);
-        }
+        Assert.AreEqual(CoreState.Running, runtime.Snapshot.Core.State);
+        Assert.IsTrue(runtime.IsCoreHealthConfirmedForTesting);
+        Assert.IsNull(runtime.Snapshot.ErrorMessage);
+        Assert.AreEqual(originalContent, await File.ReadAllTextAsync(configurationPath));
+        Assert.IsFalse(File.Exists(paths.ConfigurationSwitchJournalFile));
+        Assert.IsFalse(Directory.EnumerateFiles(paths.ConfigurationSwitchBackupsRoot).Any());
+        CollectionAssert.AreEqual(
+            new[] { ServiceCommand.GetStatus, ServiceCommand.StopCore, ServiceCommand.StartCore },
+            service.Commands.ToArray());
     }
 
     [TestMethod]
     public async Task StartupRecoveryKeepsJournalWhenRestartedCoreFailsHealthCheck()
     {
-        string root = CreateRoot();
+        await using TestFixtureDirectory fixture = new();
+        string root = fixture.Root;
         AppPaths paths = new(Path.Combine(root, "local"), Path.Combine(root, "program"));
         await PrepareManagedCoreAsync(paths);
         ConfigurationProfile first = await ImportConfigurationAsync(paths, root, "first");
@@ -98,44 +201,38 @@ public sealed class RuntimeRecoveryTests
             new AcceptingCandidateValidator(),
             ownership: new FixtureCoreOwnershipObservationSource(), controllerApiFactory: () => api);
 
-        try
+        List<string?> observedErrorMessages = new();
+        runtime.SnapshotChanged += (_, snapshot) =>
         {
-            List<string?> observedErrorMessages = new();
-            runtime.SnapshotChanged += (_, snapshot) =>
-            {
-                lock (observedErrorMessages)
-                {
-                    observedErrorMessages.Add(snapshot.ErrorMessage);
-                }
-            };
-
-            await runtime.InitializeAsync();
-
-            Assert.IsTrue(File.Exists(paths.ConfigurationSwitchJournalFile));
             lock (observedErrorMessages)
             {
-                Assert.IsTrue(
-                    observedErrorMessages.Any(message =>
-                        message?.Contains("旧核心未能通过健康检查", StringComparison.Ordinal) == true),
-                    "The incomplete-recovery message must be published to the snapshot.");
+                observedErrorMessages.Add(snapshot.ErrorMessage);
             }
+        };
 
-            Assert.AreEqual(CoreState.Running, runtime.Snapshot.Core.State);
-            Assert.IsFalse(runtime.IsCoreHealthConfirmedForTesting);
-            ServiceCommand[] commands = service.Commands.ToArray();
-            CollectionAssert.Contains(commands, ServiceCommand.StopCore);
-            CollectionAssert.Contains(commands, ServiceCommand.StartCore);
-        }
-        finally
+        await runtime.InitializeAsync();
+
+        Assert.IsTrue(File.Exists(paths.ConfigurationSwitchJournalFile));
+        lock (observedErrorMessages)
         {
-            DeleteRoot(root);
+            Assert.IsTrue(
+                observedErrorMessages.Any(message =>
+                    message?.Contains("旧核心未能通过健康检查", StringComparison.Ordinal) == true),
+                "The incomplete-recovery message must be published to the snapshot.");
         }
+
+        Assert.AreEqual(CoreState.Running, runtime.Snapshot.Core.State);
+        Assert.IsFalse(runtime.IsCoreHealthConfirmedForTesting);
+        ServiceCommand[] commands = service.Commands.ToArray();
+        CollectionAssert.Contains(commands, ServiceCommand.StopCore);
+        CollectionAssert.Contains(commands, ServiceCommand.StartCore);
     }
 
     [TestMethod]
     public async Task StartupRecoveryStopsCoreAndKeepsJournalWhenContentBackupIsMissing()
     {
-        string root = CreateRoot();
+        await using TestFixtureDirectory fixture = new();
+        string root = fixture.Root;
         AppPaths paths = new(Path.Combine(root, "local"), Path.Combine(root, "program"));
         ConfigurationProfile first = await ImportConfigurationAsync(paths, root, "first");
         ConfigurationProfile second = await ImportConfigurationAsync(paths, root, "second");
@@ -159,27 +256,21 @@ public sealed class RuntimeRecoveryTests
             new AcceptingCandidateValidator(),
             ownership: new FixtureCoreOwnershipObservationSource(), controllerApiFactory: () => api);
 
-        try
-        {
-            await runtime.InitializeAsync();
+        await runtime.InitializeAsync();
 
-            Assert.AreEqual(
-                "配置切换恢复记录仍未完成，旧订阅内容无法确认，核心已保持停止。",
-                runtime.Snapshot.ErrorMessage);
-            Assert.AreEqual(CoreState.Stopped, runtime.Snapshot.Core.State);
-            Assert.IsTrue(File.Exists(paths.ConfigurationSwitchJournalFile));
-            CollectionAssert.Contains(service.Commands.ToArray(), ServiceCommand.StopCore);
-        }
-        finally
-        {
-            DeleteRoot(root);
-        }
+        Assert.AreEqual(
+            "配置切换恢复记录仍未完成，旧订阅内容无法确认，核心已保持停止。",
+            runtime.Snapshot.ErrorMessage);
+        Assert.AreEqual(CoreState.Stopped, runtime.Snapshot.Core.State);
+        Assert.IsTrue(File.Exists(paths.ConfigurationSwitchJournalFile));
+        CollectionAssert.Contains(service.Commands.ToArray(), ServiceCommand.StopCore);
     }
 
     [TestMethod]
     public async Task StartupRecoveryStartsStoppedCoreWhenJournalRecordedRunningCore()
     {
-        string root = CreateRoot();
+        await using TestFixtureDirectory fixture = new();
+        string root = fixture.Root;
         AppPaths paths = new(Path.Combine(root, "local"), Path.Combine(root, "program"));
         await PrepareManagedCoreAsync(paths);
         ConfigurationProfile first = await ImportConfigurationAsync(paths, root, "first");
@@ -203,27 +294,21 @@ public sealed class RuntimeRecoveryTests
             new AcceptingCandidateValidator(),
             ownership: new FixtureCoreOwnershipObservationSource(), controllerApiFactory: () => api);
 
-        try
-        {
-            await runtime.InitializeAsync();
+        await runtime.InitializeAsync();
 
-            Assert.AreEqual(CoreState.Running, runtime.Snapshot.Core.State);
-            Assert.IsTrue(runtime.IsCoreHealthConfirmedForTesting);
-            Assert.IsFalse(File.Exists(paths.ConfigurationSwitchJournalFile));
-            CollectionAssert.AreEqual(
-                new[] { ServiceCommand.GetStatus, ServiceCommand.StartCore },
-                service.Commands.ToArray());
-        }
-        finally
-        {
-            DeleteRoot(root);
-        }
+        Assert.AreEqual(CoreState.Running, runtime.Snapshot.Core.State);
+        Assert.IsTrue(runtime.IsCoreHealthConfirmedForTesting);
+        Assert.IsFalse(File.Exists(paths.ConfigurationSwitchJournalFile));
+        CollectionAssert.AreEqual(
+            new[] { ServiceCommand.GetStatus, ServiceCommand.StartCore },
+            service.Commands.ToArray());
     }
 
     [TestMethod]
     public async Task FailedSwitchRollbackRestoresPreviousConfigurationSelection()
     {
-        string root = CreateRoot();
+        await using TestFixtureDirectory fixture = new();
+        string root = fixture.Root;
         AppPaths paths = new(Path.Combine(root, "local"), Path.Combine(root, "program"));
         await PrepareManagedCoreAsync(paths);
         ConfigurationProfile first = await ImportConfigurationAsync(paths, root, "first");
@@ -243,35 +328,29 @@ public sealed class RuntimeRecoveryTests
             new AcceptingCandidateValidator(),
             ownership: new FixtureCoreOwnershipObservationSource(), controllerApiFactory: () => api);
 
-        try
-        {
-            await runtime.InitializeAsync();
-            runtime.AttachControllerForTesting(api, usingServiceCore: true);
+        await runtime.InitializeAsync();
+        runtime.AttachControllerForTesting(api, usingServiceCore: true);
 
-            InvalidOperationException exception = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() =>
-                runtime.SetActiveConfigurationAsync(second.Id));
+        InvalidOperationException exception = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() =>
+            runtime.SetActiveConfigurationAsync(second.Id));
 
-            Assert.AreEqual("配置切换失败，且旧配置恢复失败。", exception.Message);
-            Assert.AreEqual(first.Id, runtime.Settings.ActiveConfigurationId);
-            Assert.AreEqual(
-                first.Id,
-                runtime.Snapshot.Configurations.Single(configuration => configuration.IsActive).Id);
-            Assert.AreEqual(1, settings.SaveCount);
-            ConfigurationSwitchJournalLoadResult journalLoad =
-                await new ConfigurationSwitchJournalStore(paths).LoadAsync();
-            Assert.IsNotNull(journalLoad.Journal);
-            Assert.AreEqual(ConfigurationSwitchStage.RollbackFailed, journalLoad.Journal.Stage);
-        }
-        finally
-        {
-            DeleteRoot(root);
-        }
+        Assert.AreEqual("配置切换失败，且旧配置恢复失败。", exception.Message);
+        Assert.AreEqual(first.Id, runtime.Settings.ActiveConfigurationId);
+        Assert.AreEqual(
+            first.Id,
+            runtime.Snapshot.Configurations.Single(configuration => configuration.IsActive).Id);
+        Assert.AreEqual(1, settings.SaveCount);
+        ConfigurationSwitchJournalLoadResult journalLoad =
+            await new ConfigurationSwitchJournalStore(paths).LoadAsync();
+        Assert.IsNotNull(journalLoad.Journal);
+        Assert.AreEqual(ConfigurationSwitchStage.RollbackFailed, journalLoad.Journal.Stage);
     }
 
     [TestMethod]
     public async Task CoreUpdateRollbackRestoresOldCoreWhenNewCoreFailsHealthCheck()
     {
-        string root = CreateRoot();
+        await using TestFixtureDirectory fixture = new();
+        string root = fixture.Root;
         AppPaths paths = new(Path.Combine(root, "local"), Path.Combine(root, "program"));
         await PrepareManagedCoreAsync(paths);
         ConfigurationProfile profile = await ImportConfigurationAsync(paths, root, "active");
@@ -290,29 +369,22 @@ public sealed class RuntimeRecoveryTests
             new AcceptingCandidateValidator(),
             ownership: new FixtureCoreOwnershipObservationSource(), controllerApiFactory: () => api);
 
-        try
-        {
-            await runtime.InitializeAsync();
-            runtime.AttachControllerForTesting(api, usingServiceCore: true);
+        await runtime.InitializeAsync();
+        runtime.AttachControllerForTesting(api, usingServiceCore: true);
 
-            InvalidOperationException exception = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() =>
-                runtime.InstallCoreUpdateAsync(new CoreUpdateManifest(
-                    "v1.19.30",
-                    new Uri("https://github.com/MetaCubeX/mihomo/releases/download/v1.19.30/mihomo-windows-amd64-v1.19.30.zip"),
-                    new string('0', 64))));
+        InvalidOperationException exception = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() =>
+            runtime.InstallCoreUpdateAsync(new CoreUpdateManifest(
+                "v1.19.30",
+                new Uri("https://github.com/MetaCubeX/mihomo/releases/download/v1.19.30/mihomo-windows-amd64-v1.19.30.zip"),
+                new string('0', 64))));
 
-            Assert.AreEqual("核心更新健康检查失败，已自动回滚并恢复旧核心。", exception.Message);
-            Assert.AreEqual(1, service.Commands.Count(command => command == ServiceCommand.InstallCore));
-            Assert.AreEqual(1, service.Commands.Count(command => command == ServiceCommand.RollbackCore));
-            Assert.AreEqual(CoreState.Running, runtime.Snapshot.Core.State);
-            Assert.IsTrue(runtime.IsCoreHealthConfirmedForTesting);
-            Assert.IsTrue(runtime.Snapshot.Logs.Any(log =>
-                log.Message.Contains("已自动回滚并恢复旧核心", StringComparison.Ordinal)));
-        }
-        finally
-        {
-            DeleteRoot(root);
-        }
+        Assert.AreEqual("核心更新健康检查失败，已自动回滚并恢复旧核心。", exception.Message);
+        Assert.AreEqual(1, service.Commands.Count(command => command == ServiceCommand.InstallCore));
+        Assert.AreEqual(1, service.Commands.Count(command => command == ServiceCommand.RollbackCore));
+        Assert.AreEqual(CoreState.Running, runtime.Snapshot.Core.State);
+        Assert.IsTrue(runtime.IsCoreHealthConfirmedForTesting);
+        Assert.IsTrue(runtime.Snapshot.Logs.Any(log =>
+            log.Message.Contains("已自动回滚并恢复旧核心", StringComparison.Ordinal)));
     }
 
     private static ConfigurationSwitchJournal CreateRecoveryJournal(
@@ -361,19 +433,6 @@ public sealed class RuntimeRecoveryTests
             $"# {name}\nmixed-port: 7890\nproxies: []\nproxy-groups: []\nrules: []\n");
         ConfigurationStore store = new(paths);
         return await store.ImportLocalAsync(source, name);
-    }
-
-    private static string CreateRoot() => Path.Combine(
-        Path.GetTempPath(),
-        "ClashTrayTests",
-        Guid.NewGuid().ToString("N"));
-
-    private static void DeleteRoot(string root)
-    {
-        if (Directory.Exists(root))
-        {
-            Directory.Delete(root, recursive: true);
-        }
     }
 
     private sealed class RecordingServicePipeClient : IServicePipeClient

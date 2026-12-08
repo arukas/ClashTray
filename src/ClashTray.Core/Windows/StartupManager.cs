@@ -78,11 +78,9 @@ public sealed class StartupManager : IStartupRegistration
         {
             RegistryValueSnapshot runValue = _registry.ReadRunValue();
             string? command = runValue.Value as string;
-            bool registered = command is not null && !string.IsNullOrWhiteSpace(command);
+            bool registered = runValue.Exists;
             string? expectedCommand = TryBuildCommand(Environment.ProcessPath);
-            bool owned = registered
-                && expectedCommand is not null
-                && string.Equals(command, expectedCommand, StringComparison.Ordinal);
+            bool owned = MatchesOwnedCommand(runValue, expectedCommand);
             return new StartupRegistrationStatus(
                 registered,
                 _registry.IsStartupApprovedDisabled(),
@@ -107,7 +105,7 @@ public sealed class StartupManager : IStartupRegistration
 
         if (enabled)
         {
-            if (string.Equals(current.Value as string, expectedCommand, StringComparison.Ordinal))
+            if (MatchesOwnedCommand(current, expectedCommand))
             {
                 return NoChange(expectedCommand, current);
             }
@@ -124,8 +122,7 @@ public sealed class StartupManager : IStartupRegistration
 
         // Removing a startup entry is safe only when it is the exact command
         // ClashTray owns. A command replaced by another application is kept.
-        if (string.IsNullOrWhiteSpace(expectedCommand)
-            || !string.Equals(current.Value as string, expectedCommand, StringComparison.Ordinal))
+        if (!MatchesOwnedCommand(current, expectedCommand))
         {
             return NoChange(expectedCommand, current);
         }
@@ -155,8 +152,7 @@ public sealed class StartupManager : IStartupRegistration
 
         RegistryValueSnapshot current = _registry.ReadRunValue();
         bool stillOwned = change.ExpectedAfterExists
-            ? current.Value is string command
-                && string.Equals(command, change.ExpectedCommand, StringComparison.Ordinal)
+            ? MatchesOwnedCommand(current, change.ExpectedCommand)
             : !current.Exists;
         if (!stillOwned)
         {
@@ -209,6 +205,10 @@ public sealed class StartupManager : IStartupRegistration
             return null;
         }
     }
+
+    private static bool MatchesOwnedCommand(RegistryValueSnapshot value, string? command) =>
+        value.Exists && value.Kind == RegistryValueKind.String && !string.IsNullOrEmpty(command)
+        && string.Equals(value.Value as string, command, StringComparison.Ordinal);
 
     private static StartupRegistrationChange NoChange(string expectedCommand, RegistryValueSnapshot current) =>
         new(

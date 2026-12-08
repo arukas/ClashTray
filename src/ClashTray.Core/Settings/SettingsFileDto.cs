@@ -14,9 +14,10 @@ namespace ClashTray.Core;
 /// </summary>
 internal sealed class SettingsFileDto
 {
-    public const int CurrentSchemaVersion = 3;
+    public const int ExplicitSelectionSchemaVersion = 4;
+    public const int CurrentSchemaVersion = ExplicitSelectionSchemaVersion;
 
-    public int SchemaVersion { get; set; } = CurrentSchemaVersion;
+    public int SchemaVersion { get; set; }
 
     public string? ActiveConfigurationId { get; set; }
 

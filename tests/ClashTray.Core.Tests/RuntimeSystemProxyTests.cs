@@ -1,3 +1,4 @@
+using ClashTray.Testing;
 using System.Net;
 using ClashTray.Contracts;
 
@@ -9,7 +10,8 @@ public sealed class RuntimeSystemProxyTests
     [TestMethod]
     public async Task ChangingProxyBindingRestoresAndReappliesOwnedSystemProxy()
     {
-        string root = Path.Combine(Path.GetTempPath(), "ClashTrayTests", Guid.NewGuid().ToString("N"));
+        await using TestFixtureDirectory fixtureDirectory = new();
+        string root = fixtureDirectory.Root;
         AppPaths paths = new AppPaths(Path.Combine(root, "local"), Path.Combine(root, "program"));
         TestSettingsStore settings = new TestSettingsStore(new AppSettings(
             BypassList: "old",
@@ -20,58 +22,40 @@ public sealed class RuntimeSystemProxyTests
         MihomoApiClient api = new MihomoApiClient(httpClient, new Uri("http://127.0.0.1:9090/"), string.Empty);
         await using ClashTrayRuntime runtime = RuntimeTestBuilder.Create(paths, null, null, settings, proxy);
 
-        try
-        {
-            await runtime.InitializeAsync();
-            proxy.SetState(SystemProxyState.On);
-            int disableCountBeforeChange = proxy.DisableCount;
-            runtime.AttachControllerForTesting(api, usingServiceCore: false);
+        await runtime.InitializeAsync();
+        proxy.SetState(SystemProxyState.On);
+        int disableCountBeforeChange = proxy.DisableCount;
+        runtime.AttachControllerForTesting(api, usingServiceCore: false);
 
-            await runtime.UpdateSettingsAsync(new AppSettingsPatch(BypassList: SettingPatchValue.Set("new")));
+        await runtime.UpdateSettingsAsync(new AppSettingsPatch(BypassList: SettingPatchValue.Set("new")));
 
-            Assert.AreEqual("new", runtime.Settings.BypassList);
-            Assert.AreEqual(disableCountBeforeChange + 1, proxy.DisableCount);
-            Assert.AreEqual(1, proxy.EnableCount);
-            Assert.AreEqual(SystemProxyState.On, proxy.State);
-        }
-        finally
-        {
-            if (Directory.Exists(root))
-            {
-                Directory.Delete(root, recursive: true);
-            }
-        }
+        Assert.AreEqual("new", runtime.Settings.BypassList);
+        Assert.AreEqual(disableCountBeforeChange + 1, proxy.DisableCount);
+        Assert.AreEqual(1, proxy.EnableCount);
+        Assert.AreEqual(SystemProxyState.On, proxy.State);
     }
 
     [TestMethod]
     public async Task EnablingSystemProxyBeforeCoreHealthOnlyStoresPreference()
     {
-        string root = Path.Combine(Path.GetTempPath(), "ClashTrayTests", Guid.NewGuid().ToString("N"));
+        await using TestFixtureDirectory fixtureDirectory = new();
+        string root = fixtureDirectory.Root;
         AppPaths paths = new AppPaths(Path.Combine(root, "local"), Path.Combine(root, "program"));
         FakeSystemProxyController proxy = new FakeSystemProxyController(SystemProxyState.Off);
         await using ClashTrayRuntime runtime = RuntimeTestBuilder.Create(paths, null, null, null, proxy);
 
-        try
-        {
-            await runtime.SetSystemProxyAsync(true);
+        await runtime.SetSystemProxyAsync(true);
 
-            Assert.IsTrue(runtime.Settings.SystemProxyEnabled);
-            Assert.AreEqual(0, proxy.EnableCount);
-            Assert.AreEqual(SystemProxyState.Off, runtime.Snapshot.SystemProxy);
-        }
-        finally
-        {
-            if (Directory.Exists(root))
-            {
-                Directory.Delete(root, recursive: true);
-            }
-        }
+        Assert.IsTrue(runtime.Settings.SystemProxyEnabled);
+        Assert.AreEqual(0, proxy.EnableCount);
+        Assert.AreEqual(SystemProxyState.Off, runtime.Snapshot.SystemProxy);
     }
 
     [TestMethod]
     public async Task MixedListenerNotReadyKeepsSystemProxyOffEvenWhenControllerIsHealthy()
     {
-        string root = Path.Combine(Path.GetTempPath(), "ClashTrayTests", Guid.NewGuid().ToString("N"));
+        await using TestFixtureDirectory fixtureDirectory = new();
+        string root = fixtureDirectory.Root;
         AppPaths paths = new(Path.Combine(root, "local"), Path.Combine(root, "program"));
         FakeSystemProxyController proxy = new(SystemProxyState.Off);
         using RuntimeControllerHandler handler = new();
@@ -85,36 +69,27 @@ public sealed class RuntimeSystemProxyTests
             proxy,
             ownership: new FixtureCoreOwnershipObservationSource(), controllerApiFactory: () => api);
 
-        try
+        runtime.AttachControllerForTesting(api, usingServiceCore: false);
+        CoreRuntimeBinding binding = runtime.ActiveRuntimeBinding!;
+        runtime.SetRuntimeBindingForTesting(binding with
         {
-            runtime.AttachControllerForTesting(api, usingServiceCore: false);
-            CoreRuntimeBinding binding = runtime.ActiveRuntimeBinding!;
-            runtime.SetRuntimeBindingForTesting(binding with
-            {
-                MixedPort = 0,
-                MixedReady = false
-            });
+            MixedPort = 0,
+            MixedReady = false
+        });
 
-            await runtime.SetSystemProxyAsync(true);
+        await runtime.SetSystemProxyAsync(true);
 
-            Assert.AreEqual(0, proxy.EnableCount);
-            Assert.AreEqual(SystemProxyState.Off, proxy.State);
-            Assert.IsTrue(runtime.Settings.SystemProxyEnabled);
-            StringAssert.Contains(runtime.Snapshot.ErrorMessage, "Mixed", StringComparison.Ordinal);
-        }
-        finally
-        {
-            if (Directory.Exists(root))
-            {
-                Directory.Delete(root, recursive: true);
-            }
-        }
+        Assert.AreEqual(0, proxy.EnableCount);
+        Assert.AreEqual(SystemProxyState.Off, proxy.State);
+        Assert.IsTrue(runtime.Settings.SystemProxyEnabled);
+        StringAssert.Contains(runtime.Snapshot.ErrorMessage, "Mixed", StringComparison.Ordinal);
     }
 
     [TestMethod]
     public async Task ManualSystemProxyEnableUsesConfirmedBindingPortWhenSavedPreferenceDiffers()
     {
-        string root = Path.Combine(Path.GetTempPath(), "ClashTrayTests", Guid.NewGuid().ToString("N"));
+        await using TestFixtureDirectory fixtureDirectory = new();
+        string root = fixtureDirectory.Root;
         AppPaths paths = new(Path.Combine(root, "local"), Path.Combine(root, "program"));
         AppSettings settings = RuntimeTestHelpers.CreatePortSafeSettings();
         FakeSystemProxyController proxy = new(SystemProxyState.Off);
@@ -129,38 +104,29 @@ public sealed class RuntimeSystemProxyTests
             proxy,
             ownership: new FixtureCoreOwnershipObservationSource(), controllerApiFactory: () => api);
 
-        try
+        runtime.AttachControllerForTesting(api, usingServiceCore: true);
+        CoreRuntimeBinding previousBinding = runtime.ActiveRuntimeBinding!;
+        CoreRuntimeBinding binding = previousBinding with
         {
-            runtime.AttachControllerForTesting(api, usingServiceCore: true);
-            CoreRuntimeBinding previousBinding = runtime.ActiveRuntimeBinding!;
-            CoreRuntimeBinding binding = previousBinding with
-            {
-                MixedPort = 58991,
-                MixedReady = true,
-                ListenerBindings = previousBinding.ListenerBindings!.Select(listener =>
-                    listener.Name.StartsWith("mixed-", StringComparison.Ordinal)
-                        ? listener with { Port = 58991 } : listener).ToArray()
-            };
-            runtime.SetRuntimeBindingForTesting(binding);
+            MixedPort = 58991,
+            MixedReady = true,
+            ListenerBindings = previousBinding.ListenerBindings!.Select(listener =>
+                listener.Name.StartsWith("mixed-", StringComparison.Ordinal)
+                    ? listener with { Port = 58991 } : listener).ToArray()
+        };
+        runtime.SetRuntimeBindingForTesting(binding);
 
-            await runtime.SetSystemProxyAsync(true);
+        await runtime.SetSystemProxyAsync(true);
 
-            Assert.AreEqual(58991, proxy.EnabledPorts.Single());
-            Assert.AreNotEqual(settings.MixedPort, proxy.EnabledPorts.Single());
-        }
-        finally
-        {
-            if (Directory.Exists(root))
-            {
-                Directory.Delete(root, recursive: true);
-            }
-        }
+        Assert.AreEqual(58991, proxy.EnabledPorts.Single());
+        Assert.AreNotEqual(settings.MixedPort, proxy.EnabledPorts.Single());
     }
 
     [TestMethod]
     public async Task AppReopenRestoresSystemProxyToConfirmedServiceBindingAfterSettingsWereSavedBeforeRestart()
     {
-        string root = Path.Combine(Path.GetTempPath(), "ClashTrayTests", Guid.NewGuid().ToString("N"));
+        await using TestFixtureDirectory fixtureDirectory = new();
+        string root = fixtureDirectory.Root;
         AppPaths paths = new(Path.Combine(root, "local"), Path.Combine(root, "program"));
         AppSettings persistedSettings = RuntimeTestHelpers.CreatePortSafeSettings() with
         {
@@ -182,52 +148,33 @@ public sealed class RuntimeSystemProxyTests
             proxy,
             ownership: new FixtureCoreOwnershipObservationSource(), controllerApiFactory: () => api);
 
-        try
-        {
-            await runtime.InitializeAsync();
+        await runtime.InitializeAsync();
 
-            Assert.AreEqual(0, service.RestartCount, "App recovery should attach to the still-running service core without starting a restart.");
-            Assert.AreEqual(persistedSettings.MixedPort, runtime.Settings.MixedPort, "The newer saved preference remains intact.");
-            Assert.AreEqual(runningCoreMixedPort, runtime.ActiveRuntimeBinding!.MixedPort);
-            Assert.AreEqual(runningCoreMixedPort, proxy.EnabledPorts.Single(), "The proxy must target the confirmed running listener until core reconciliation.");
-            Assert.AreNotEqual(persistedSettings.MixedPort, proxy.EnabledPorts.Single());
-        }
-        finally
-        {
-            if (Directory.Exists(root))
-            {
-                Directory.Delete(root, recursive: true);
-            }
-        }
+        Assert.AreEqual(0, service.RestartCount, "App recovery should attach to the still-running service core without starting a restart.");
+        Assert.AreEqual(persistedSettings.MixedPort, runtime.Settings.MixedPort, "The newer saved preference remains intact.");
+        Assert.AreEqual(runningCoreMixedPort, runtime.ActiveRuntimeBinding!.MixedPort);
+        Assert.AreEqual(runningCoreMixedPort, proxy.EnabledPorts.Single(), "The proxy must target the confirmed running listener until core reconciliation.");
+        Assert.AreNotEqual(persistedSettings.MixedPort, proxy.EnabledPorts.Single());
     }
 
     [TestMethod]
     public async Task CoreUnavailableRestoresActualProxyButPreservesPreference()
     {
-        string root = Path.Combine(Path.GetTempPath(), "ClashTrayTests", Guid.NewGuid().ToString("N"));
+        await using TestFixtureDirectory fixtureDirectory = new();
+        string root = fixtureDirectory.Root;
         AppPaths paths = new AppPaths(Path.Combine(root, "local"), Path.Combine(root, "program"));
         TestSettingsStore settings = new TestSettingsStore(new AppSettings(SystemProxyEnabled: true));
         FakeSystemProxyController proxy = new FakeSystemProxyController(SystemProxyState.On);
         await using ClashTrayRuntime runtime = RuntimeTestBuilder.Create(paths, null, null, settings, proxy);
 
-        try
-        {
-            await runtime.InitializeAsync();
-            proxy.SetState(SystemProxyState.On);
-            await runtime.RevokeSystemProxyForTestingAsync();
+        await runtime.InitializeAsync();
+        proxy.SetState(SystemProxyState.On);
+        await runtime.RevokeSystemProxyForTestingAsync();
 
-            Assert.IsTrue(runtime.Settings.SystemProxyEnabled);
-            Assert.AreEqual(SystemProxyState.Off, proxy.State);
-            Assert.AreEqual(SystemProxyState.Off, runtime.Snapshot.SystemProxy);
-            Assert.IsGreaterThanOrEqualTo(2, proxy.DisableCount);
-        }
-        finally
-        {
-            if (Directory.Exists(root))
-            {
-                Directory.Delete(root, recursive: true);
-            }
-        }
+        Assert.IsTrue(runtime.Settings.SystemProxyEnabled);
+        Assert.AreEqual(SystemProxyState.Off, proxy.State);
+        Assert.AreEqual(SystemProxyState.Off, runtime.Snapshot.SystemProxy);
+        Assert.IsGreaterThanOrEqualTo(2, proxy.DisableCount);
     }
 
     private sealed class RunningServiceStatusClient(CoreRuntimeBinding binding) : IServicePipeClient

@@ -12,12 +12,15 @@ internal sealed class SnapshotPublicationQueue(object gate)
     private SnapshotPublication? _pending;
     private bool _dispatching;
 
-    public void Publish(Func<SnapshotPublication> capture)
+    public void PublishSingle(Func<Action> capture) => Publish(() => new(null, capture()));
+
+    public void Publish(Func<SnapshotPublication?> capture)
     {
         ArgumentNullException.ThrowIfNull(capture);
         lock (gate)
         {
-            SnapshotPublication publication = capture();
+            SnapshotPublication? publication = capture();
+            if (publication is null) { return; }
             // An app-only update must not erase a pending local notification.
             _pending = publication with { NotifyRuntime = publication.NotifyRuntime ?? _pending?.NotifyRuntime };
             if (_dispatching) { return; }

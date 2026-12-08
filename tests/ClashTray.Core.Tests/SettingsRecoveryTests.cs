@@ -183,6 +183,39 @@ public sealed class SettingsRecoveryTests
         finally { await TestDirectoryCleanup.DeleteAsync(root); }
     }
 
+    [TestMethod]
+    public async Task MissingOrNullRecoverySnapshotsReportTheDamagedRecordAndPreserveItsBytes()
+    {
+        await using TestFixtureDirectory fixture = new();
+        AppPaths paths = new(Path.Combine(fixture.Root, "local"), Path.Combine(fixture.Root, "program"));
+        paths.EnsureDirectories();
+        SettingsRecoveryJournal journal = new(paths);
+        string?[] shapes = [null, "null", "{}"];
+        foreach (string? previous in shapes)
+        {
+            foreach (string? attempted in shapes)
+            {
+                if (previous == "{}" && attempted == "{}") { continue; }
+                string json = "{\"schemaVersion\":1" + Member("previous", previous) + Member("attempted", attempted) + "}";
+                await File.WriteAllTextAsync(paths.SettingsRecoveryFile, json);
+                for (int attempt = 0; attempt < 2; attempt++)
+                {
+                    await Assert.ThrowsExactlyAsync<InvalidDataException>(() => journal.ReadAsync(CancellationToken.None), json);
+                    Assert.AreEqual(json, await File.ReadAllTextAsync(paths.SettingsRecoveryFile));
+                }
+            }
+        }
+        string lastRecord = await File.ReadAllTextAsync(paths.SettingsRecoveryFile);
+        TestSettingsStore store = new(new AppSettings(Theme: "dark"));
+        await using ClashTrayRuntime runtime = RuntimeTestBuilder.Create(paths, settingsStore: store);
+        await runtime.InitializeAsync();
+        StringAssert.Contains(runtime.Snapshot.ErrorMessage, "缺少原始或待保存的设置", StringComparison.Ordinal);
+        Assert.AreEqual("dark", store.Settings.Theme);
+        Assert.AreEqual(lastRecord, await File.ReadAllTextAsync(paths.SettingsRecoveryFile));
+
+        static string Member(string name, string? value) => value is null ? string.Empty : $",\"{name}\":{value}";
+    }
+
     private sealed class ConfirmedTunService : IServicePipeClient
     {
         public Task<ServiceResponse> SendAsync(ServiceCommand command, string? payload = null, CancellationToken cancellationToken = default) =>

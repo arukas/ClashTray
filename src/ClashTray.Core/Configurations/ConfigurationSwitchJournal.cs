@@ -22,7 +22,9 @@ public enum ConfigurationSwitchStage
     CoreRestarted,
     Committed,
     RollingBack,
-    RollbackFailed
+    RollbackFailed,
+    PreparingBackup,
+    RolledBack
 }
 
 public sealed record ConfigurationSwitchJournal(
@@ -42,6 +44,15 @@ public sealed record ConfigurationSwitchJournal(
     Guid? ContentBackupId = null)
 {
     public const int CurrentSchemaVersion = 1;
+
+    internal bool OnlyCleanupRemains => Stage is ConfigurationSwitchStage.Committed
+        or ConfigurationSwitchStage.RolledBack or ConfigurationSwitchStage.PreparingBackup;
+
+    internal static ConfigurationSwitchJournal Create(Guid operationId, ConfigurationSwitchSource source,
+        string candidateId, ConfigurationSwitchRuntimeState previous) =>
+        Create(operationId, source, previous.ActiveConfigurationId, candidateId, previous.CoreWasRunning,
+            previous.SystemProxyPreference, previous.SystemProxyState, previous.TunPreference,
+            previous.TunState, previous.ControllerGeneration);
 
     public static ConfigurationSwitchJournal Create(
         ConfigurationSwitchSource source,
@@ -150,31 +161,46 @@ public sealed class ConfigurationSwitchJournalStore
     public async Task<ConfigurationSwitchJournalLoadResult> LoadAsync(
         CancellationToken cancellationToken = default)
     {
-        if (!File.Exists(_paths.ConfigurationSwitchJournalFile))
-        {
-            return new ConfigurationSwitchJournalLoadResult(null, false, null);
-        }
-
         try
         {
-            if (new FileInfo(_paths.ConfigurationSwitchJournalFile).Length > MaxJournalBytes)
+            await using FileStream stream = File.OpenRead(_paths.ConfigurationSwitchJournalFile);
+            if (stream.Length > MaxJournalBytes)
             {
                 throw new InvalidDataException("Configuration switch journal exceeds the supported size.");
             }
 
-            await using FileStream stream = File.OpenRead(_paths.ConfigurationSwitchJournalFile);
-            ConfigurationSwitchJournal? journal =
-                await JsonSerializer.DeserializeAsync<ConfigurationSwitchJournal>(
-                    stream,
-                    _options,
-                    cancellationToken);
+            using JsonDocument document = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
+            JsonElement root = document.RootElement;
+            if (root.ValueKind == JsonValueKind.Object)
+            {
+                foreach (JsonProperty property in root.EnumerateObject())
+                {
+                    if (property.Name.Equals(nameof(ConfigurationSwitchJournal.SchemaVersion), StringComparison.OrdinalIgnoreCase)
+                        && property.Value.Deserialize<int>(_options) > ConfigurationSwitchJournal.CurrentSchemaVersion)
+                    {
+                        return UnsupportedJournal();
+                    }
+                }
+            }
+            ConfigurationSwitchJournal? journal = root.Deserialize<ConfigurationSwitchJournal>(_options);
             if (journal is null)
             {
                 throw new InvalidDataException("Configuration switch journal is empty.");
             }
 
+            if (!Enum.IsDefined(journal.Stage) || !Enum.IsDefined(journal.Source)) { return UnsupportedJournal(); }
+
             journal.Validate();
             return new ConfigurationSwitchJournalLoadResult(journal, false, null);
+        }
+        catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return new ConfigurationSwitchJournalLoadResult(null, false, null);
+        }
+        catch (JsonException exception) when (string.Equals(exception.Path, "$.stage", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(exception.Path, "$.source", StringComparison.OrdinalIgnoreCase))
+        {
+            return UnsupportedJournal();
         }
         catch (JsonException)
         {
@@ -200,6 +226,42 @@ public sealed class ConfigurationSwitchJournalStore
         }
     }
 
+    internal async Task<ConfigurationSwitchJournalLoadResult> LoadPendingAsync(CancellationToken cancellationToken)
+    {
+        ConfigurationSwitchJournalLoadResult loaded = await LoadAsync(cancellationToken);
+        if (loaded.Journal is not { OnlyCleanupRemains: true } terminal)
+        {
+            return loaded;
+        }
+
+        string? error = await TryClearCompletedAsync(terminal);
+        return new ConfigurationSwitchJournalLoadResult(error is null ? null : terminal, false, error);
+    }
+
+    internal async Task<string?> TryClearCompletedAsync(ConfigurationSwitchJournal journal)
+    {
+        if (!journal.OnlyCleanupRemains)
+        {
+            throw new InvalidOperationException("Configuration recovery has not finished.");
+        }
+
+        try
+        {
+            // Keep the durable owner until its backup is gone. Either deletion may be retried.
+            if (journal.ContentBackupId is Guid backupId)
+            {
+                await AtomicFile.DeleteAsync(_paths.ConfigurationSwitchBackupFile(backupId));
+            }
+
+            await ClearAsync();
+            return null;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return $"配置切换记录清理未完成，将重试：{ErrorSanitizer.Sanitize(exception)}";
+        }
+    }
+
     public async Task SaveAsync(
         ConfigurationSwitchJournal journal,
         CancellationToken cancellationToken = default)
@@ -213,15 +275,10 @@ public sealed class ConfigurationSwitchJournalStore
             cancellationToken);
     }
 
-    public Task ClearAsync()
-    {
-        if (File.Exists(_paths.ConfigurationSwitchJournalFile))
-        {
-            File.Delete(_paths.ConfigurationSwitchJournalFile);
-        }
+    public Task ClearAsync() => AtomicFile.DeleteAsync(_paths.ConfigurationSwitchJournalFile);
 
-        return Task.CompletedTask;
-    }
+    private static ConfigurationSwitchJournalLoadResult UnsupportedJournal() =>
+        new(null, false, "配置切换恢复记录使用当前版本不支持的格式或阶段。原记录已保留，请使用兼容版本恢复。");
 
     private ConfigurationSwitchJournalLoadResult QuarantineCorruptJournal(string message)
     {

@@ -14,8 +14,7 @@ public sealed record EndpointRemovalResult(
 public sealed class EndpointRemovalCoordinator
 {
     private readonly EndpointStore _endpointStore;
-    private readonly EndpointSecretStore _secretStore;
-    private readonly EndpointCertificateStore _certificateStore;
+    private readonly EndpointCredentialCleanup _cleanup;
     private readonly EndpointSessionManager? _sessionManager;
 
     public EndpointRemovalCoordinator(
@@ -25,8 +24,9 @@ public sealed class EndpointRemovalCoordinator
         EndpointSessionManager? sessionManager = null)
     {
         _endpointStore = endpointStore ?? throw new ArgumentNullException(nameof(endpointStore));
-        _secretStore = secretStore ?? throw new ArgumentNullException(nameof(secretStore));
-        _certificateStore = certificateStore ?? throw new ArgumentNullException(nameof(certificateStore));
+        ArgumentNullException.ThrowIfNull(secretStore);
+        ArgumentNullException.ThrowIfNull(certificateStore);
+        _cleanup = new(endpointStore, secretStore, certificateStore);
         _sessionManager = sessionManager;
     }
 
@@ -40,98 +40,29 @@ public sealed class EndpointRemovalCoordinator
             throw new ArgumentException("本机端点不能删除。", nameof(endpointId));
         }
 
-        EndpointStoreLoadResult loaded = await _endpointStore.LoadAsync(cancellationToken)
-            .ConfigureAwait(false);
-        if (loaded.Status is EndpointStoreLoadStatus.ReadFailed)
+        EndpointRecord? target;
+        EndpointStoreLoadResult committed;
+        EndpointCleanupReferences removed;
+        using (OperationGate.Lease lease = await EndpointStore.Transactions.AcquireAsync(cancellationToken).ConfigureAwait(false))
         {
-            throw new IOException(loaded.Message ?? "端点元数据无法读取。");
+            EndpointStoreLoadResult loaded = await _endpointStore.ReadForEditAsync(cancellationToken).ConfigureAwait(false);
+            target = loaded.Endpoints.FirstOrDefault(row => string.Equals(row.Descriptor.Id.Value, endpointId.Value, StringComparison.OrdinalIgnoreCase));
+            if (target is not null)
+            {
+                loaded = await _endpointStore.WriteUnderLeaseAsync(loaded.Endpoints.Where(row => !ReferenceEquals(row, target)).ToArray(),
+                    loaded.Pending.With(target.SecretReference, target.CertificateReference), cancellationToken).ConfigureAwait(false);
+            }
+            (committed, removed) = await _cleanup.RecoverUnderLeaseAsync(loaded).ConfigureAwait(false);
         }
-
-        EndpointRecord? target = loaded.Endpoints.FirstOrDefault(endpoint =>
-            endpoint.Descriptor.Id == endpointId);
-        if (target is null)
+        if (target is null) { return new(false, false, false, false); }
+        bool disconnected = _sessionManager is not null && await _sessionManager.DisconnectAsync(CancellationToken.None,
+            status => status.Endpoint.Id == target.Descriptor.Id).ConfigureAwait(false);
+        if (committed.Pending.Secrets.Contains(target.SecretReference, StringComparer.OrdinalIgnoreCase)
+            || committed.Pending.Certificates.Contains(target.CertificateReference, StringComparer.OrdinalIgnoreCase))
         {
-            return new EndpointRemovalResult(
-                Removed: false,
-                SessionDisconnected: false,
-                SecretRemoved: false,
-                CertificateRemoved: false);
+            throw new IOException("端点已删除，受保护的凭据文件暂时无法清理。重新加载端点目录时将重试。");
         }
-
-        bool sessionDisconnected = await DisconnectIfSelectedAsync(endpointId).ConfigureAwait(false);
-        bool removed = await _endpointStore.DeleteAsync(endpointId, cancellationToken)
-            .ConfigureAwait(false);
-        if (!removed)
-        {
-            return new EndpointRemovalResult(
-                Removed: false,
-                SessionDisconnected: sessionDisconnected,
-                SecretRemoved: false,
-                CertificateRemoved: false);
-        }
-
-        EndpointStoreLoadResult remainingLoad = await _endpointStore.LoadAsync(cancellationToken)
-            .ConfigureAwait(false);
-        if (remainingLoad.Status is EndpointStoreLoadStatus.ReadFailed)
-        {
-            throw new IOException(remainingLoad.Message ?? "端点元数据无法读取。凭据清理已延后。");
-        }
-
-        IReadOnlyList<EndpointRecord> remaining = remainingLoad.Endpoints;
-        bool secretRemoved = false;
-        if (target.SecretReference is not null
-            && !IsReferencedByAnotherEndpoint(target.SecretReference, remaining, static endpoint => endpoint.SecretReference))
-        {
-            secretRemoved = await _secretStore.DeleteAsync(
-                    target.SecretReference,
-                    cancellationToken)
-                .ConfigureAwait(false);
-        }
-
-        bool certificateRemoved = false;
-        if (target.CertificateReference is not null
-            && !IsReferencedByAnotherEndpoint(
-                target.CertificateReference,
-                remaining,
-                static endpoint => endpoint.CertificateReference))
-        {
-            certificateRemoved = await _certificateStore.DeleteAsync(
-                    target.CertificateReference,
-                    cancellationToken)
-                .ConfigureAwait(false);
-        }
-        return new EndpointRemovalResult(
-            removed,
-            sessionDisconnected,
-            secretRemoved,
-            certificateRemoved);
+        return new(true, disconnected, removed.Secrets.Contains(target.SecretReference, StringComparer.OrdinalIgnoreCase),
+            removed.Certificates.Contains(target.CertificateReference, StringComparer.OrdinalIgnoreCase));
     }
-
-    private async Task<bool> DisconnectIfSelectedAsync(EndpointId endpointId)
-    {
-        if (_sessionManager is null)
-        {
-            return false;
-        }
-
-        EndpointSessionStatusEventArgs status = _sessionManager.Status;
-        EndpointSession? current = _sessionManager.Current;
-        if (status.Endpoint.Id != endpointId
-            && current?.Endpoint.Id != endpointId)
-        {
-            return false;
-        }
-
-        await _sessionManager.DisconnectAsync().ConfigureAwait(false);
-        return true;
-    }
-
-    private static bool IsReferencedByAnotherEndpoint(
-        string reference,
-        IEnumerable<EndpointRecord> endpoints,
-        Func<EndpointRecord, string?> referenceSelector) =>
-        endpoints.Any(endpoint => string.Equals(
-            referenceSelector(endpoint),
-            reference,
-            StringComparison.OrdinalIgnoreCase));
 }

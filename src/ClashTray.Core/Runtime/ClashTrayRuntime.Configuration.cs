@@ -187,6 +187,11 @@ public sealed partial class ClashTrayRuntime
         await RecoverPendingSettingsAsync(cancellationToken);
         ConfigurationSwitchResult result = await _configurationSwitchCoordinator.ExecuteAsync(
             request, CreateConfigurationSwitchOperations(operationLease), cancellationToken);
+        if (result.CleanupWarning is { } warning)
+        {
+            _logs.AddApplicationLog(new LogEntry(DateTimeOffset.UtcNow, "ClashTray", "warning", warning));
+        }
+
         ThrowIfConfigurationSwitchFailed(result);
         return result;
     }
@@ -209,7 +214,7 @@ public sealed partial class ClashTrayRuntime
             case ConfigurationSwitchOutcome.Rejected when result.ErrorCode == ErrorCode.ConfigurationSwitchTargetNotFound:
                 throw new FileNotFoundException("Configuration profile not found.");
             case ConfigurationSwitchOutcome.Rejected when result.ErrorCode == ErrorCode.ConfigurationSwitchRecoveryRequired:
-                throw new InvalidOperationException("上一个配置切换尚未完成恢复，请先重启 ClashTray 后再试。");
+                throw new InvalidOperationException(result.Failure?.Message ?? "上一个配置切换尚未完成恢复，请先重启 ClashTray 后再试。", result.Failure);
             case ConfigurationSwitchOutcome.RolledBack when result.Failure is OperationCanceledException cancellation:
                 throw cancellation;
             case ConfigurationSwitchOutcome.RolledBack:
@@ -239,22 +244,26 @@ public sealed partial class ClashTrayRuntime
         bool publish = true)
     {
         IReadOnlyList<ConfigurationProfile> configurations = await _configurationStore.ListAsync(cancellationToken);
-        _stateStore.Update(snapshot => snapshot with
-        {
-            Configurations = configurations.Select(configuration => configuration with
-            {
-                IsActive = string.Equals(configuration.Id, _settings.ActiveConfigurationId, StringComparison.OrdinalIgnoreCase)
-            }).ToArray(),
-            Core = snapshot.Core with
-            {
-                ConfigurationName = configurations.FirstOrDefault(configuration =>
-                    string.Equals(configuration.Id, _settings.ActiveConfigurationId, StringComparison.OrdinalIgnoreCase))?.Name
-            }
-        });
+        _stateStore.Update(snapshot => ApplyConfigurationSelection(snapshot, configurations));
         if (publish)
         {
             Publish();
         }
+    }
+
+    private RuntimeSnapshot ApplyConfigurationSelection(RuntimeSnapshot snapshot, IReadOnlyList<ConfigurationProfile> configurations)
+    {
+        string? selectedId = _settings.ActiveConfigurationId;
+        ConfigurationProfile[] rows = configurations.Select(profile =>
+        {
+            bool selected = string.Equals(profile.Id, selectedId, StringComparison.OrdinalIgnoreCase);
+            return profile.IsActive == selected ? profile : profile with { IsActive = selected };
+        }).ToArray();
+        return snapshot with
+        {
+            Configurations = rows,
+            Core = snapshot.Core with { ConfigurationName = rows.FirstOrDefault(profile => profile.IsActive)?.Name }
+        };
     }
 
     private async Task PromoteConfigurationInMemoryAsync(
@@ -262,15 +271,7 @@ public sealed partial class ClashTrayRuntime
         CancellationToken cancellationToken)
     {
         _settings = _settings with { ActiveConfigurationId = candidate.Id };
-        IReadOnlyList<ConfigurationProfile> configurations = await _configurationStore.ListAsync(cancellationToken);
-        _stateStore.Update(snapshot => snapshot with
-        {
-            Configurations = configurations.Select(configuration => configuration with
-            {
-                IsActive = string.Equals(configuration.Id, candidate.Id, StringComparison.OrdinalIgnoreCase)
-            }).ToArray(),
-            Core = snapshot.Core with { ConfigurationName = candidate.Name }
-        });
+        await RefreshConfigurationSnapshotAsync(cancellationToken, publish: false);
     }
 
     private async Task CommitConfigurationSelectionAsync(
@@ -304,27 +305,30 @@ public sealed partial class ClashTrayRuntime
             }
 
             bool wasActive = string.Equals(current.Id, _settings.ActiveConfigurationId, StringComparison.OrdinalIgnoreCase);
-            if (wasActive && Snapshot.Core.State == CoreState.Running)
-            {
-                await StopCoreCoreAsync(operationLease, cancellationToken);
-            }
-
-            await _configurationStore.DeleteAsync(current, cancellationToken);
-            IReadOnlyList<ConfigurationProfile> configurations = await _configurationStore.ListAsync(cancellationToken);
             if (wasActive)
             {
+                if (Snapshot.Core.State == CoreState.Running) { await StopCoreCoreAsync(operationLease, cancellationToken); }
                 await SaveConfigurationSelectionAsync(null, cancellationToken);
             }
-
-            _stateStore.Update(snapshot => snapshot with
+            try
             {
-                Configurations = configurations.Select(configuration => configuration with
+                await _configurationStore.DeleteAsync(current, cancellationToken);
+            }
+            catch (Exception failure) when (wasActive)
+            {
+                try
                 {
-                    IsActive = configuration.Id == _settings.ActiveConfigurationId
-                }).ToArray(),
-                Core = wasActive ? snapshot.Core with { ConfigurationName = null } : snapshot.Core
-            });
-            Publish();
+                    if (File.Exists(current.Path)) { await SaveConfigurationSelectionAsync(current.Id, CancellationToken.None); }
+                    await RefreshConfigurationSnapshotAsync(CancellationToken.None);
+                }
+                catch (Exception recoveryFailure)
+                {
+                    throw new InvalidOperationException("删除配置失败，且无法确认当前配置选择。", new AggregateException(failure, recoveryFailure));
+                }
+                throw;
+            }
+
+            await RefreshConfigurationSnapshotAsync(CancellationToken.None);
         }
 
         _subscriptionScheduler.NotifyScheduleChanged();
@@ -332,7 +336,7 @@ public sealed partial class ClashTrayRuntime
 
     private ConfigurationProfile? GetActiveConfiguration() =>
         Snapshot.Configurations.FirstOrDefault(configuration => configuration.IsActive)
-        ?? Snapshot.Configurations.FirstOrDefault(configuration => configuration.Id == _settings.ActiveConfigurationId);
+        ?? Snapshot.Configurations.FirstOrDefault(configuration => string.Equals(configuration.Id, _settings.ActiveConfigurationId, StringComparison.OrdinalIgnoreCase));
 
     private void UpdateSubscriptionState(SubscriptionState state, string? error)
     {

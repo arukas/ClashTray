@@ -129,21 +129,7 @@ public sealed partial class MainWindow
         {
             try
             {
-                ContentDialog dialog = new ContentDialog
-                {
-                    Title = LocalizationService.Get("DialogDeleteConfigTitle"),
-                    Content = selected.IsActive
-                        ? LocalizationService.Format("DialogDeleteConfigActiveFormat", selected.Name)
-                        : LocalizationService.Format("DialogDeleteConfigFormat", selected.Name),
-                    PrimaryButtonText = LocalizationService.Get("DialogDelete"),
-                    CloseButtonText = LocalizationService.Get("DialogCancel"),
-                    DefaultButton = ContentDialogButton.Close,
-                    XamlRoot = RootGrid.XamlRoot
-                };
-                if (await dialog.ShowAsync() != ContentDialogResult.Primary)
-                {
-                    return;
-                }
+                if (!await ConfirmConfigurationDeletionAsync(selected)) { return; }
 
                 await _runtime.DeleteConfigurationAsync(selected);
             }
@@ -152,6 +138,22 @@ public sealed partial class MainWindow
                 ShowError(exception.Message);
             }
         }
+    }
+
+    private async Task<bool> ConfirmConfigurationDeletionAsync(ConfigurationProfile selected)
+    {
+        ContentDialog dialog = new ContentDialog
+        {
+            Title = LocalizationService.Get("DialogDeleteConfigTitle"),
+            Content = selected.IsActive
+                ? LocalizationService.Format("DialogDeleteConfigActiveFormat", selected.Name)
+                : LocalizationService.Format("DialogDeleteConfigFormat", selected.Name),
+            PrimaryButtonText = LocalizationService.Get("DialogDelete"),
+            CloseButtonText = LocalizationService.Get("DialogCancel"),
+            DefaultButton = ContentDialogButton.Close,
+            XamlRoot = RootGrid.XamlRoot
+        };
+        return await dialog.ShowAsync() == ContentDialogResult.Primary;
     }
 
     private async void ConfigurationsComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)

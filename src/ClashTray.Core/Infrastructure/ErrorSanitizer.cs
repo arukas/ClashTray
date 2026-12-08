@@ -33,79 +33,39 @@ public static partial class ErrorSanitizer
         return sanitized[..(MaxErrorCharacters - 1)] + "…";
     }
 
-    public static string? SanitizeNullable(string? message) =>
-        string.IsNullOrWhiteSpace(message) ? message : Sanitize(message);
+    public static string? SanitizeNullable(string? message)
+    {
+        if (!string.IsNullOrWhiteSpace(message)) { return Sanitize(message); }
+        return message is { Length: > MaxErrorCharacters } ? string.Empty : message;
+    }
 
     private static string RedactUrl(Match match)
     {
+        const string mask = "[已隐藏]";
         string value = match.Value;
-        int punctuationStart = value.Length;
-        int queryIndex = value.IndexOf('?', StringComparison.Ordinal);
-        int fragmentIndex = value.IndexOf('#', StringComparison.Ordinal);
-        int sensitiveIndex = queryIndex >= 0 && (fragmentIndex < 0 || queryIndex < fragmentIndex)
-            ? queryIndex
-            : fragmentIndex;
-        if (sensitiveIndex >= 0)
+        int authorityStart = value.IndexOf("://", StringComparison.Ordinal) + 3;
+        ReadOnlySpan<char> authority = value.AsSpan(authorityStart);
+        int delimiter = authority.IndexOfAny('/', '?', '#');
+        if (delimiter >= 0) { authority = authority[..delimiter]; }
+        int lastAt = authority.LastIndexOf('@');
+        if (lastAt >= 0)
         {
-            while (punctuationStart > sensitiveIndex && IsSentencePunctuation(value[punctuationStart - 1]))
-            {
-                punctuationStart--;
-            }
+            value = string.Concat(value.AsSpan(0, authorityStart), mask, value.AsSpan(authorityStart + lastAt));
         }
 
-        string punctuation = value[punctuationStart..];
-        string sanitized = value[..punctuationStart];
-        queryIndex = sanitized.IndexOf('?', StringComparison.Ordinal);
-        fragmentIndex = sanitized.IndexOf('#', StringComparison.Ordinal);
-        sensitiveIndex = queryIndex >= 0 && (fragmentIndex < 0 || queryIndex < fragmentIndex)
-            ? queryIndex
-            : fragmentIndex;
-        if (sensitiveIndex >= 0)
-        {
-            sanitized = sanitized[..sensitiveIndex]
-                + (queryIndex >= 0 && queryIndex == sensitiveIndex ? "?[已隐藏]" : "#[已隐藏]");
-        }
+        int sensitive = value.AsSpan().IndexOfAny('?', '#');
+        if (sensitive < 0) { return value; }
 
-        int schemeIndex = sanitized.IndexOf("://", StringComparison.Ordinal);
-        if (schemeIndex >= 0)
-        {
-            int authorityStart = schemeIndex + 3;
-            int authorityEnd = sanitized.Length;
-            int pathIndex = sanitized.IndexOf('/', authorityStart);
-            int queryBoundary = sanitized.IndexOf('?', authorityStart);
-            int fragmentBoundary = sanitized.IndexOf('#', authorityStart);
-            if (pathIndex >= 0)
-            {
-                authorityEnd = Math.Min(authorityEnd, pathIndex);
-            }
-
-            if (queryBoundary >= 0)
-            {
-                authorityEnd = Math.Min(authorityEnd, queryBoundary);
-            }
-
-            if (fragmentBoundary >= 0)
-            {
-                authorityEnd = Math.Min(authorityEnd, fragmentBoundary);
-            }
-
-            if (authorityEnd > authorityStart)
-            {
-                int userInfoSeparator = sanitized.LastIndexOf(
-                    '@',
-                    authorityEnd - 1,
-                    authorityEnd - authorityStart);
-                if (userInfoSeparator >= authorityStart)
-                {
-                    sanitized = sanitized[..authorityStart]
-                        + "[已隐藏]@"
-                        + sanitized[(userInfoSeparator + 1)..];
-                }
-            }
-        }
-
-        return sanitized + punctuation;
+        // A mask's closing bracket belongs to the mask. Only preserve punctuation after it.
+        int boundary = value.AsSpan(sensitive + 1).StartsWith(mask, StringComparison.Ordinal)
+            ? sensitive + 1 + mask.Length : sensitive;
+        int punctuation = value.Length;
+        while (punctuation > boundary && IsSentencePunctuation(value[punctuation - 1])) { punctuation--; }
+        return punctuation == sensitive
+            ? value
+            : string.Concat(value.AsSpan(0, sensitive + 1), mask, value.AsSpan(punctuation));
     }
+
     private static string RedactQuerySecret(Match match)
     {
         string value = match.Value;

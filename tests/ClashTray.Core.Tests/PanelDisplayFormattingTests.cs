@@ -7,6 +7,22 @@ namespace ClashTray.Core.Tests;
 public sealed class PanelDisplayFormattingTests
 {
     [TestMethod]
+    public void ChangingBuildMetadataNeverChangesTheDisplayedReleaseOrPrerelease()
+    {
+        string[] suffixes = ["", "-rc.1", "-alpha.12"];
+        for (int patch = 0; patch < 64; patch++)
+        {
+            foreach (string suffix in suffixes)
+            {
+                string release = $"1.12.{patch}{suffix}";
+                string version = $"{release}+git.{patch:x8}";
+                Assert.AreEqual(release, PanelDisplayFormatting.NormalizeInformationalVersion(version));
+                Assert.AreEqual(release, PanelDisplayFormatting.NormalizeInformationalVersion(release));
+            }
+        }
+    }
+
+    [TestMethod]
     [DataRow("0.3.9+28dbbb7e3448", "0.3.9")]
     [DataRow("0.3.10-alpha.1+abcdef", "0.3.10-alpha.1")]
     [DataRow("0.3.9", "0.3.9")]

@@ -23,11 +23,14 @@ public sealed class EndpointCertificateStore
         _paths.EnsureDirectories();
     }
 
+    public Task<EndpointCertificateStoreLoadResult> LoadAsync(CancellationToken cancellationToken = default) =>
+        EndpointStore.WithTransactionAsync(ReadUnderLeaseAsync, cancellationToken);
+
     [SuppressMessage(
         "Design",
         "CA1031:Do not catch general exception types",
         Justification = "Custom CA material is an input boundary; malformed certificate data is quarantined without being trusted.")]
-    public async Task<EndpointCertificateStoreLoadResult> LoadAsync(CancellationToken cancellationToken = default)
+    internal async Task<EndpointCertificateStoreLoadResult> ReadUnderLeaseAsync(CancellationToken cancellationToken)
     {
         if (!File.Exists(_paths.EndpointCertificatesFile))
         {
@@ -127,38 +130,40 @@ public sealed class EndpointCertificateStore
             : null;
     }
 
-    public async Task SetAsync(
-        string reference,
-        ReadOnlyMemory<byte> certificate,
-        CancellationToken cancellationToken = default)
+    public async Task SetAsync(string reference, ReadOnlyMemory<byte> certificate, CancellationToken cancellationToken = default)
+    {
+        byte[] der = NormalizeCertificate(certificate.Span);
+        using OperationGate.Lease lease = await EndpointStore.Transactions.AcquireAsync(cancellationToken).ConfigureAwait(false);
+        await SetCanonicalUnderLeaseAsync(reference, der, cancellationToken).ConfigureAwait(false);
+    }
+
+    internal async Task SetCanonicalUnderLeaseAsync(string reference, byte[] der, CancellationToken cancellationToken)
     {
         string normalizedReference = EndpointReferenceValidator.Normalize(reference, nameof(reference));
-        byte[] normalizedCertificate = NormalizeCertificate(certificate.ToArray());
-        EndpointCertificateStoreLoadResult loaded = await LoadAsync(cancellationToken);
+        EndpointCertificateStoreLoadResult loaded = await ReadUnderLeaseAsync(cancellationToken);
         if (loaded.Status is EndpointCertificateStoreLoadStatus.ReadFailed)
         {
             throw new IOException(loaded.Message);
         }
 
-        Dictionary<string, byte[]> certificates = loaded.Certificates
-            .ToDictionary(pair => pair.Key, pair => pair.Value.ToArray(), StringComparer.OrdinalIgnoreCase);
-        certificates[normalizedReference] = normalizedCertificate;
+        Dictionary<string, byte[]> certificates = new(loaded.Certificates, StringComparer.OrdinalIgnoreCase);
+        certificates[normalizedReference] = der;
         await SaveAsync(certificates, cancellationToken);
     }
 
-    public async Task<bool> DeleteAsync(
-        string reference,
-        CancellationToken cancellationToken = default)
+    public Task<bool> DeleteAsync(string reference, CancellationToken cancellationToken = default) =>
+        EndpointStore.WithTransactionAsync(token => DeleteUnderLeaseAsync(reference, token), cancellationToken);
+
+    internal async Task<bool> DeleteUnderLeaseAsync(string reference, CancellationToken cancellationToken)
     {
         string normalizedReference = EndpointReferenceValidator.Normalize(reference, nameof(reference));
-        EndpointCertificateStoreLoadResult loaded = await LoadAsync(cancellationToken);
+        EndpointCertificateStoreLoadResult loaded = await ReadUnderLeaseAsync(cancellationToken);
         if (loaded.Status is EndpointCertificateStoreLoadStatus.ReadFailed)
         {
             throw new IOException(loaded.Message);
         }
 
-        Dictionary<string, byte[]> certificates = loaded.Certificates
-            .ToDictionary(pair => pair.Key, pair => pair.Value.ToArray(), StringComparer.OrdinalIgnoreCase);
+        Dictionary<string, byte[]> certificates = new(loaded.Certificates, StringComparer.OrdinalIgnoreCase);
         bool removed = certificates.Remove(normalizedReference);
         if (removed)
         {
@@ -172,23 +177,16 @@ public sealed class EndpointCertificateStore
         IReadOnlyDictionary<string, byte[]> certificates,
         CancellationToken cancellationToken)
     {
-        Dictionary<string, string> encodedCertificates = new(StringComparer.OrdinalIgnoreCase);
-        foreach ((string reference, byte[] certificate) in certificates)
-        {
-            string normalizedReference = EndpointReferenceValidator.Normalize(reference, nameof(reference));
-            encodedCertificates[normalizedReference] = Convert.ToBase64String(NormalizeCertificate(certificate));
-        }
-
+        Dictionary<string, string> encodedCertificates = certificates.ToDictionary(pair => pair.Key,
+            pair => Convert.ToBase64String(pair.Value), StringComparer.OrdinalIgnoreCase);
         await AtomicFile.WriteJsonAsync(
             _paths.EndpointCertificatesFile,
             new PersistedCertificates(CurrentSchemaVersion, encodedCertificates),
-            _options,
-            cancellationToken);
+            _options, MaxStoreBytes, cancellationToken);
     }
 
-    private static byte[] NormalizeCertificate(byte[] certificateBytes)
+    internal static byte[] NormalizeCertificate(ReadOnlySpan<byte> certificateBytes)
     {
-        ArgumentNullException.ThrowIfNull(certificateBytes);
         if (certificateBytes.Length == 0 || certificateBytes.Length > MaxCertificateBytes)
         {
             throw new ArgumentException("Endpoint certificate size is invalid.", nameof(certificateBytes));
@@ -205,7 +203,7 @@ public sealed class EndpointCertificateStore
         return certificate.Export(X509ContentType.Cert);
     }
 
-    private static X509Certificate2 ParseCertificate(byte[] certificateBytes)
+    private static X509Certificate2 ParseCertificate(ReadOnlySpan<byte> certificateBytes)
     {
         try
         {

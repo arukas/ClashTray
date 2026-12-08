@@ -23,6 +23,11 @@ public static class AppSnapshotComposer
             lastConfirmedAt,
             endpoints,
             localControllerPort);
+        return WithActiveController(localProjection, activeController);
+    }
+
+    internal static AppSnapshot WithActiveController(AppSnapshot localProjection, ControllerSessionSnapshot? activeController)
+    {
         if (activeController is null)
         {
             return localProjection;

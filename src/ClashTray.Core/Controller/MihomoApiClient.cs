@@ -156,7 +156,6 @@ public sealed class MihomoApiClient
         return await SendJsonAsync(
             request,
             _restTimeout,
-            HttpCompletionOption.ResponseHeadersRead,
             cancellationToken).ConfigureAwait(false);
     }
 
@@ -169,7 +168,6 @@ public sealed class MihomoApiClient
             return await SendJsonAsync(
                 request,
                 _writeTimeout,
-                HttpCompletionOption.ResponseContentRead,
                 cancellationToken).ConfigureAwait(false);
         }
     }
@@ -187,7 +185,6 @@ public sealed class MihomoApiClient
             return await SendJsonAsync(
                 request,
                 _writeTimeout,
-                HttpCompletionOption.ResponseContentRead,
                 cancellationToken).ConfigureAwait(false);
         }
     }
@@ -201,7 +198,6 @@ public sealed class MihomoApiClient
             return await SendJsonAsync(
                 request,
                 _writeTimeout,
-                HttpCompletionOption.ResponseContentRead,
                 cancellationToken).ConfigureAwait(false);
         }
     }
@@ -209,10 +205,10 @@ public sealed class MihomoApiClient
     public async Task DeleteAsync(string path, CancellationToken cancellationToken = default)
     {
         using HttpRequestMessage request = CreateRequest(HttpMethod.Delete, path);
-        await SendAsync(
+        await SendToStreamAsync(
             request,
+            Stream.Null,
             _writeTimeout,
-            HttpCompletionOption.ResponseContentRead,
             cancellationToken).ConfigureAwait(false);
     }
 
@@ -245,6 +241,11 @@ public sealed class MihomoApiClient
 
     public Task<JsonDocument> GetRuleProvidersAsync(CancellationToken cancellationToken = default) =>
         GetAsync("/providers/rules", cancellationToken);
+
+    internal static async Task DisposeResponseAsync(Task<JsonDocument> request)
+    {
+        using JsonDocument response = await request.ConfigureAwait(false);
+    }
 
     public Task<JsonDocument> ClearDnsCacheAsync(CancellationToken cancellationToken = default) =>
         PostAsync("/cache/dns/flush", cancellationToken: cancellationToken);
@@ -396,11 +397,11 @@ public sealed class MihomoApiClient
         return new Uri(_controllerUri, path.TrimStart('/'));
     }
 
-    private static Task EnsureSuccessAsync(HttpResponseMessage response, CancellationToken cancellationToken)
+    private static void EnsureSuccess(HttpResponseMessage response)
     {
         if (response.IsSuccessStatusCode)
         {
-            return Task.CompletedTask;
+            return;
         }
 
         throw new HttpRequestException(
@@ -410,49 +411,34 @@ public sealed class MihomoApiClient
     }
 
     private async Task<JsonDocument> SendJsonAsync(
-        HttpRequestMessage request,
-        TimeSpan timeout,
-        HttpCompletionOption completionOption,
-        CancellationToken cancellationToken)
+        HttpRequestMessage request, TimeSpan timeout, CancellationToken cancellationToken)
     {
-        using CancellationTokenSource timeoutSource = CreateTimeoutSource(timeout, cancellationToken);
-        try
-        {
-            EnsureControllerOwnership();
-            using HttpResponseMessage response = await _httpClient.SendAsync(
-                    request,
-                    completionOption,
-                    timeoutSource.Token)
-                .ConfigureAwait(false);
-            await EnsureSuccessAsync(response, timeoutSource.Token).ConfigureAwait(false);
-            return await ReadJsonAsync(response.Content, timeoutSource.Token).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException exception)
-            when (!cancellationToken.IsCancellationRequested && timeoutSource.IsCancellationRequested)
-        {
-            throw new TimeoutException("Mihomo Controller 请求超时。", exception);
-        }
+        using MemoryStream body = new();
+        await SendToStreamAsync(request, body, timeout, cancellationToken).ConfigureAwait(false);
+        return body.Length == 0 ? JsonDocument.Parse("{}") : JsonDocument.Parse(body.ToArray());
     }
 
-    private async Task SendAsync(
-        HttpRequestMessage request,
-        TimeSpan timeout,
-        HttpCompletionOption completionOption,
-        CancellationToken cancellationToken)
+    private async Task SendToStreamAsync(
+        HttpRequestMessage request, Stream output, TimeSpan timeout, CancellationToken cancellationToken)
     {
-        using CancellationTokenSource timeoutSource = CreateTimeoutSource(timeout, cancellationToken);
+        const string limitMessage = "Mihomo controller response exceeded the maximum size.";
+        using CancellationTokenSource deadline = CreateTimeoutSource(timeout, cancellationToken);
         try
         {
             EnsureControllerOwnership();
             using HttpResponseMessage response = await _httpClient.SendAsync(
-                    request,
-                    completionOption,
-                    timeoutSource.Token)
+                request, HttpCompletionOption.ResponseHeadersRead, deadline.Token).ConfigureAwait(false);
+            EnsureSuccess(response);
+            if (response.Content.Headers.ContentLength > _maxJsonResponseBytes)
+            {
+                throw new InvalidDataException(limitMessage);
+            }
+            await using Stream input = await response.Content.ReadAsStreamAsync(deadline.Token).ConfigureAwait(false);
+            await BoundedStreamCopy.CopyAsync(input, output, _maxJsonResponseBytes, limitMessage, deadline.Token)
                 .ConfigureAwait(false);
-            await EnsureSuccessAsync(response, timeoutSource.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException exception)
-            when (!cancellationToken.IsCancellationRequested && timeoutSource.IsCancellationRequested)
+            when (!cancellationToken.IsCancellationRequested && deadline.IsCancellationRequested)
         {
             throw new TimeoutException("Mihomo Controller 请求超时。", exception);
         }
@@ -465,42 +451,6 @@ public sealed class MihomoApiClient
         CancellationTokenSource source = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         source.CancelAfter(timeout);
         return source;
-    }
-
-    private async Task<JsonDocument> ReadJsonAsync(HttpContent content, CancellationToken cancellationToken)
-    {
-        byte[] bytes = await ReadBytesAsync(content, _maxJsonResponseBytes, cancellationToken).ConfigureAwait(false);
-        return bytes.Length == 0 ? JsonDocument.Parse("{}") : JsonDocument.Parse(bytes);
-    }
-
-    private static async Task<byte[]> ReadBytesAsync(
-        HttpContent content,
-        int maxBytes,
-        CancellationToken cancellationToken)
-    {
-        if (content.Headers.ContentLength is > 0 && content.Headers.ContentLength > maxBytes)
-        {
-            throw new InvalidDataException("Mihomo controller response exceeded the maximum size.");
-        }
-
-        await using Stream input = await content.ReadAsStreamAsync(cancellationToken);
-        using MemoryStream buffer = new MemoryStream();
-        byte[] chunk = new byte[64 * 1024];
-        while (true)
-        {
-            int count = await input.ReadAsync(chunk.AsMemory(), cancellationToken);
-            if (count == 0)
-            {
-                return buffer.ToArray();
-            }
-
-            if (buffer.Length > maxBytes - count)
-            {
-                throw new InvalidDataException("Mihomo controller response exceeded the maximum size.");
-            }
-
-            await buffer.WriteAsync(chunk.AsMemory(0, count), cancellationToken);
-        }
     }
 
     private async Task<JsonDocument> GetStreamingSnapshotAsync(string path, CancellationToken cancellationToken)
@@ -517,7 +467,7 @@ public sealed class MihomoApiClient
                 request,
                 HttpCompletionOption.ResponseHeadersRead,
                 firstRecordTimeout.Token);
-            await EnsureSuccessAsync(response, firstRecordTimeout.Token).ConfigureAwait(false);
+            EnsureSuccess(response);
             return await ReadFirstJsonLineAsync(response.Content, path, firstRecordTimeout.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException exception)

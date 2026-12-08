@@ -1,4 +1,3 @@
-using ClashTray.Contracts;
 using ClashTray.Core;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
@@ -95,10 +94,6 @@ public sealed partial class MainWindow
         {
             return Task.CompletedTask;
         }
-        AppSnapshot latest = _runtime.AppSnapshot;
-        bool connected = latest.ActiveController.Endpoint.Kind == EndpointKind.Remote
-            ? latest.ActiveController.State == EndpointSessionState.Connected
-            : latest.LocalDevice.CoreState == CoreState.Running;
-        return connected ? _runtime.RefreshPanelDataAsync() : Task.CompletedTask;
+        return PanelSnapshotContext.CanRefreshPage(_runtime.AppSnapshot) ? _runtime.RefreshPanelDataAsync() : Task.CompletedTask;
     }
 }

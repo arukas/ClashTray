@@ -6,6 +6,31 @@ namespace ClashTray.Core.Tests;
 public sealed class TrafficSampleBufferTests
 {
     [TestMethod]
+    public void ControllerChangesAndMissingMetricsBreakHistoryInEveryShortEventSequence()
+    {
+        for (int pattern = 0; pattern < 256; pattern++)
+        {
+            ManualClock clock = new();
+            TrafficSampleBuffer buffer = new(clock);
+            List<TrafficSample> expected = [];
+            string? lastController = null;
+            for (int i = 0; i < 4; i++)
+            {
+                int flags = (pattern >> (2 * i)) & 3;
+                string controller = (flags & 1) == 0 ? "local" : "remote";
+                bool available = (flags & 2) != 0;
+                if (lastController != controller || !available) { expected.Clear(); }
+                if (available) { expected.Add(new(i, i * 2)); }
+                lastController = controller;
+                buffer.Observe(controller, new(ClashTray.Contracts.CoreState.Running, null, null,
+                    ClashTray.Contracts.ProxyMode.Rule, i, i * 2, 0, 0, 0, 0, null, TrafficAvailable: available));
+                CollectionAssert.AreEqual(expected, buffer.Samples.ToArray(), $"pattern={pattern} step={i}");
+                clock.Advance(TimeSpan.FromSeconds(1));
+            }
+        }
+    }
+
+    [TestMethod]
     public void FirstSampleIsImmediateAndSubsecondSampleIsCoalesced()
     {
         ManualClock clock = new ManualClock();

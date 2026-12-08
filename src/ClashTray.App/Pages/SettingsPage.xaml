@@ -38,6 +38,7 @@
                     <TextBlock Grid.Column="1" x:Name="SystemProxyStateText" x:Uid="SystemProxyStateText" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
                     <ToggleSwitch Grid.Column="2" x:Name="SystemProxySwitch" x:Uid="SystemProxySwitch" Width="46" MinWidth="0" MinHeight="0" Height="36" OnContent="" OffContent="" Toggled="SystemProxySwitch_Toggled" HorizontalAlignment="Right" />
                 </Grid>
+                <Button x:Name="RestoreSystemProxyButton" Style="{StaticResource ClashTrayCompactButtonStyle}" Visibility="Collapsed" HorizontalAlignment="Left" Click="RestoreSystemProxyButton_Click" />
                 <Grid MinHeight="36" ColumnSpacing="10">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />

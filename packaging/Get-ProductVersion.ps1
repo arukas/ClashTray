@@ -3,7 +3,8 @@
 # helper instead of keeping a local hardcoded copy.
 [CmdletBinding()]
 param(
-    [string] $ProjectPath
+    [string] $ProjectPath,
+    [string] $PackageVersion
 )
 
 $ErrorActionPreference = 'Stop'
@@ -26,7 +27,18 @@ if ($version -notmatch '^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$') {
     throw "MSBuild Version '$version' does not look like 1.2.3 or 1.2.3-alpha.1. Fix VersionPrefix/VersionSuffix in Directory.Build.props."
 }
 
+if (-not [string]::IsNullOrWhiteSpace($PackageVersion)) {
+    if ($PackageVersion -notmatch '^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$') {
+        throw "PackageVersion must look like 1.2.3 or 1.2.3-alpha.1; received '$PackageVersion'."
+    }
+    if (($PackageVersion -split '-', 2)[0] -ne $versionPrefix) {
+        throw "PackageVersion '$PackageVersion' is not compatible with VersionPrefix '$versionPrefix' in Directory.Build.props. Bump Directory.Build.props or pass the matching version."
+    }
+    $version = $PackageVersion
+}
+
 [pscustomobject]@{
     Version       = $version
     VersionPrefix = $versionPrefix
+    FileVersion   = ($version -split '-', 2)[0] + '.0'
 }

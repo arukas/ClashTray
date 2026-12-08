@@ -9,6 +9,59 @@ namespace ClashTray.Core.Tests;
 public sealed class RuntimeSubscriptionRefreshTests
 {
     [TestMethod]
+    [DataRow(false, false)]
+    [DataRow(false, true)]
+    [DataRow(true, false)]
+    [DataRow(true, true)]
+    public async Task ScheduledHttpFailureAndManualRecoveryReachTheDesktopAndDisk(bool initiallyActive, bool reimport)
+    {
+        await using TestFixtureDirectory fixture = new();
+        AppPaths paths = new(Path.Combine(fixture.Root, "local"), Path.Combine(fixture.Root, "program"));
+        using LoopbackSubscriptionServer server = new("proxies: []\nrules:\n  - MATCH,DIRECT\n"u8.ToArray());
+        Uri uri = new($"http://127.0.0.1:{server.Port}/scheduled.yaml");
+        ConfigurationStore store = new(paths, candidateValidator: new AcceptingCandidateValidator());
+        SubscriptionDownload download = await store.DownloadSubscriptionAsync(uri, "scheduled");
+        DateTimeOffset oldSuccess = DateTimeOffset.UtcNow.AddDays(-2);
+        ConfigurationProfile target = (await store.CommitSubscriptionDownloadAsync(
+            download with { DownloadedAt = oldSuccess }, null, CancellationToken.None)).Profile;
+        ConfigurationProfile sibling = await store.ImportSubscriptionAsync(new Uri(uri, "healthy.yaml"), "healthy");
+        byte[] accepted = await File.ReadAllBytesAsync(target.Path);
+        server.Unavailable = true;
+
+        TestSettingsStore settings = new(new AppSettings(ActiveConfigurationId: initiallyActive ? target.Id : sibling.Id,
+            SubscriptionRefreshHours: 1));
+        await using ClashTrayRuntime runtime = RuntimeTestBuilder.Create(paths, settingsStore: settings,
+            candidateValidator: new AcceptingCandidateValidator());
+        TaskCompletionSource<SubscriptionScheduleInfo> failed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        runtime.AppSnapshotChanged += (_, app) =>
+        {
+            SubscriptionScheduleInfo? schedule = app.LocalDevice.SubscriptionSchedules?.SingleOrDefault(row => row.ProfileId == target.Id);
+            if (schedule?.LastFailureAt is not null) { failed.TrySetResult(schedule); }
+        };
+
+        await runtime.InitializeAsync();
+        SubscriptionScheduleInfo retry = await failed.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.AreEqual(oldSuccess, retry.LastSuccessAt);
+        StringAssert.Contains(retry.LastFailureReason, "503", StringComparison.Ordinal);
+        Assert.IsTrue((retry.NextRefreshAt!.Value - retry.LastFailureAt!.Value - TimeSpan.FromMinutes(1)).Duration() < TimeSpan.FromSeconds(1));
+        CollectionAssert.AreEqual(accepted, await File.ReadAllBytesAsync(target.Path));
+        Assert.AreEqual(oldSuccess, (await store.FindAsync(target.Id))!.LastRefreshed);
+
+        server.Unavailable = false;
+        if (reimport) { await runtime.ImportSubscriptionAsync(uri, "renamed"); }
+        else { await runtime.RefreshSubscriptionAsync(target); }
+        ConfigurationProfile committed = (await store.FindAsync(target.Id))!;
+        Assert.IsTrue(committed.LastRefreshed > oldSuccess);
+        SubscriptionScheduleInfo recovered = runtime.AppSnapshot.LocalDevice.SubscriptionSchedules!.Single(row => row.ProfileId == target.Id);
+        Assert.AreEqual(committed.LastRefreshed, recovered.LastSuccessAt);
+        Assert.AreEqual(committed.LastRefreshed!.Value.AddHours(1), recovered.NextRefreshAt);
+        Assert.IsNull(recovered.LastFailureReason);
+        Assert.IsNull(recovered.LastFailureAt);
+        Assert.AreEqual(sibling.LastRefreshed, (await store.FindAsync(sibling.Id))!.LastRefreshed);
+        Assert.AreEqual(initiallyActive || reimport ? target.Id : sibling.Id, runtime.Settings.ActiveConfigurationId);
+    }
+
+    [TestMethod]
     public async Task SlowDownloadDoesNotBlockDisablingSystemProxy()
     {
         string root = TestFixtureDirectory.Create();

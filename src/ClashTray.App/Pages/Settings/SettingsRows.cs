@@ -6,6 +6,9 @@ namespace ClashTray.App;
 public sealed class EndpointSettingsRow
 {
     public EndpointSettingsRow(EndpointDescriptor endpoint, EndpointId activeId, EndpointId? testingId)
+        : this(endpoint, activeId, testingId, canRetryActive: false) { }
+
+    internal EndpointSettingsRow(EndpointDescriptor endpoint, EndpointId activeId, EndpointId? testingId, bool canRetryActive)
     {
         ArgumentNullException.ThrowIfNull(endpoint);
         Endpoint = endpoint;
@@ -14,10 +17,12 @@ public sealed class EndpointSettingsRow
             ? $"{endpoint.BaseUri.AbsoluteUri} · {FormatSecurity(endpoint.Security)}"
             : LocalizationService.Get("EndpointLocalSummary");
         TestVisibility = remote ? Visibility.Visible : Visibility.Collapsed;
-        TestEnabled = testingId is null;
+        TestEnabled = remote && endpoint.IsEnabled && testingId is null;
         TestLabel = LocalizationService.Get(testingId == endpoint.Id ? "EndpointTesting" : "EndpointTest");
-        SelectEnabled = endpoint.Id != activeId;
-        SelectLabel = LocalizationService.Get(!SelectEnabled ? "EndpointCurrent" : remote ? "EndpointConnect" : "EndpointReturnLocal");
+        bool current = endpoint.Id == activeId;
+        SelectEnabled = endpoint.IsEnabled && (!current || (remote && canRetryActive));
+        SelectLabel = LocalizationService.Get(!endpoint.IsEnabled ? "EndpointDisabled"
+            : current && !SelectEnabled ? "EndpointCurrent" : remote ? "EndpointConnect" : "EndpointReturnLocal");
     }
 
     public EndpointDescriptor Endpoint { get; }

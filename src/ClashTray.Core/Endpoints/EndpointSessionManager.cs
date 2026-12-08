@@ -55,6 +55,7 @@ public sealed class EndpointSessionStatusEventArgs : EventArgs
     Justification = "Backoff jitter is scheduling noise and is never used for security or identity.")]
 public sealed class EndpointSessionBackoffPolicy
 {
+    private const long MaximumDelayTicks = 30 * TimeSpan.TicksPerSecond;
     private static readonly TimeSpan[] DefaultDelays =
     [
         TimeSpan.FromSeconds(1),
@@ -93,10 +94,10 @@ public sealed class EndpointSessionBackoffPolicy
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(retryAttempt);
 
-        TimeSpan baseDelay = _delays[Math.Min(retryAttempt - 1, _delays.Length - 1)];
+        long baseTicks = _delays[Math.Min(retryAttempt - 1, _delays.Length - 1)].Ticks;
         if (_maxJitter == TimeSpan.Zero)
         {
-            return baseDelay;
+            return TimeSpan.FromTicks(Math.Min(baseTicks, MaximumDelayTicks));
         }
 
         double randomFactor;
@@ -106,17 +107,17 @@ public sealed class EndpointSessionBackoffPolicy
         }
 
         long jitterTicks = (long)(_maxJitter.Ticks * randomFactor);
-        long combinedTicks = Math.Clamp(
-            baseDelay.Ticks + jitterTicks,
-            TimeSpan.TicksPerMillisecond,
-            TimeSpan.MaxValue.Ticks);
-        return TimeSpan.FromTicks(combinedTicks);
+        // A larger base always saturates, even at the most negative jitter.
+        long boundedBase = Math.Min(baseTicks, MaximumDelayTicks + _maxJitter.Ticks);
+        return TimeSpan.FromTicks(Math.Clamp(boundedBase + jitterTicks, TimeSpan.TicksPerMillisecond, MaximumDelayTicks));
     }
 }
 
 public sealed class EndpointSessionManager : IAsyncDisposable
 {
     private readonly object _gate = new();
+    private readonly SnapshotPublicationQueue _publications;
+    private int _reportedObserverFailure;
     private readonly EndpointSessionBackoffPolicy _backoffPolicy;
     private readonly IEndpointSessionConnector _connector;
     private readonly Func<TimeSpan, CancellationToken, Task> _delayAsync;
@@ -135,8 +136,8 @@ public sealed class EndpointSessionManager : IAsyncDisposable
         EndpointSessionBackoffPolicy? backoffPolicy = null,
         Func<TimeSpan, CancellationToken, Task>? delayAsync = null)
     {
-        ArgumentNullException.ThrowIfNull(localEndpoint);
-        ValidateLocalEndpoint(localEndpoint);
+        EndpointDescriptorValidator.ValidatePermanentLocal(localEndpoint);
+        _publications = new SnapshotPublicationQueue(_gate);
         _localEndpoint = localEndpoint;
         _connector = connector ?? throw new ArgumentNullException(nameof(connector));
         _backoffPolicy = backoffPolicy ?? new EndpointSessionBackoffPolicy();
@@ -167,8 +168,7 @@ public sealed class EndpointSessionManager : IAsyncDisposable
 
     public void UpdateLocalEndpoint(EndpointDescriptor endpoint)
     {
-        ArgumentNullException.ThrowIfNull(endpoint);
-        ValidateLocalEndpoint(endpoint);
+        EndpointDescriptorValidator.ValidatePermanentLocal(endpoint);
         EndpointSessionStatusEventArgs? updatedStatus = null;
         lock (_gate)
         {
@@ -221,21 +221,26 @@ public sealed class EndpointSessionManager : IAsyncDisposable
         }
     }
 
+    internal (EndpointSessionStatusEventArgs Status, EndpointSession? Session) CaptureSelection()
+    {
+        lock (_gate) { return (_status, _current); }
+    }
+
     public Task<EndpointSession?> SelectAsync(
         EndpointDescriptor endpoint,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) => SelectAsync(endpoint, null, cancellationToken);
+
+    internal Task<EndpointSession?> SelectAsync(EndpointDescriptor endpoint, Action<long>? accepted, CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(endpoint);
-        ValidateTargetEndpoint(endpoint);
-        return SelectCoreAsync(endpoint, cancellationToken);
+        EndpointDescriptorValidator.ValidateForActiveSession(endpoint);
+        return SelectCoreAsync(endpoint, accepted, cancellationToken);
     }
 
     public async Task<EndpointHandshakeResult> TestAsync(
         EndpointDescriptor endpoint,
         CancellationToken cancellationToken = default)
     {
-        ArgumentNullException.ThrowIfNull(endpoint);
-        ValidateTargetEndpoint(endpoint);
+        EndpointDescriptorValidator.ValidateForActiveSession(endpoint);
 
         long probeGeneration;
         lock (_gate)
@@ -256,7 +261,10 @@ public sealed class EndpointSessionManager : IAsyncDisposable
         return session.Handshake;
     }
 
-    public async Task DisconnectAsync()
+    public Task DisconnectAsync() => DisconnectAsync(CancellationToken.None);
+
+    internal async Task<bool> DisconnectAsync(CancellationToken cancellationToken,
+        Func<EndpointSessionStatusEventArgs, bool>? matches = null, Action<long>? accepted = null)
     {
         EndpointSession? previousSession;
         SelectionOperation? previousOperation;
@@ -264,26 +272,27 @@ public sealed class EndpointSessionManager : IAsyncDisposable
         lock (_gate)
         {
             ThrowIfDisposed();
-            previousSession = _current;
-            _current = null;
-            previousOperation = _operation;
-            _operation = null;
-            long generation = Interlocked.Increment(ref _generation);
-            status = new EndpointSessionStatusEventArgs(
-                _localEndpoint,
-                EndpointSessionState.Disconnected,
-                generation,
-                _status.SelectionRevision + 1,
-                lastConfirmedAt: null,
-                attempt: 0,
-                nextRetryDelay: null,
-                errorMessage: null);
-            _status = status;
+            cancellationToken.ThrowIfCancellationRequested();
+            if (matches is not null && !matches(_status)) { return false; }
+            (previousSession, previousOperation, status) = DetachUnderLock();
         }
 
+        accepted?.Invoke(status.SelectionRevision);
         _ = CancelAndDisposeOperationAsync(previousOperation);
-        await DisposeSessionAsync(previousSession);
-        RaiseStatusChanged(status);
+        await ReleaseAndPublishAsync(previousSession, status).WaitAsync(cancellationToken).ConfigureAwait(false);
+        return true;
+    }
+
+    private (EndpointSession? Session, SelectionOperation? Operation, EndpointSessionStatusEventArgs Status) DetachUnderLock()
+    {
+        EndpointSession? session = _current;
+        SelectionOperation? operation = _operation;
+        _current = null;
+        _operation = null;
+        _status = new EndpointSessionStatusEventArgs(
+            _localEndpoint, EndpointSessionState.Disconnected, Interlocked.Increment(ref _generation),
+            _status.SelectionRevision + 1, lastConfirmedAt: null, attempt: 0, nextRetryDelay: null, errorMessage: null);
+        return (session, operation, _status);
     }
 
     public async ValueTask DisposeAsync()
@@ -299,27 +308,12 @@ public sealed class EndpointSessionManager : IAsyncDisposable
             }
 
             _disposed = true;
-            previousSession = _current;
-            _current = null;
-            previousOperation = _operation;
-            _operation = null;
-            long generation = Interlocked.Increment(ref _generation);
-            status = new EndpointSessionStatusEventArgs(
-                _localEndpoint,
-                EndpointSessionState.Disconnected,
-                generation,
-                _status.SelectionRevision + 1,
-                lastConfirmedAt: null,
-                attempt: 0,
-                nextRetryDelay: null,
-                errorMessage: null);
-            _status = status;
+            (previousSession, previousOperation, status) = DetachUnderLock();
         }
 
         _ = CancelAndDisposeOperationAsync(previousOperation);
         await _lifetimeCancellation.CancelAsync();
-        await DisposeSessionAsync(previousSession);
-        RaiseStatusChanged(status);
+        await ReleaseAndPublishAsync(previousSession, status).ConfigureAwait(false);
         _lifetimeCancellation.Dispose();
     }
 
@@ -329,7 +323,7 @@ public sealed class EndpointSessionManager : IAsyncDisposable
         Justification = "The selection operation owns this linked token source until its replacement or manager disposal.")]
     private async Task<EndpointSession?> SelectCoreAsync(
         EndpointDescriptor endpoint,
-        CancellationToken cancellationToken)
+        Action<long>? accepted, CancellationToken cancellationToken)
     {
         EndpointSession? previousSession;
         SelectionOperation? previousOperation;
@@ -338,12 +332,12 @@ public sealed class EndpointSessionManager : IAsyncDisposable
         lock (_gate)
         {
             ThrowIfDisposed();
+            cancellationToken.ThrowIfCancellationRequested();
             previousSession = _current;
             _current = null;
             previousOperation = _operation;
             long generation = Interlocked.Increment(ref _generation);
             long selectionRevision = _status.SelectionRevision + 1;
-            cancellationToken.ThrowIfCancellationRequested();
             CancellationTokenSource cancellation = CancellationTokenSource.CreateLinkedTokenSource(
                 _lifetimeCancellation.Token);
             operation = new SelectionOperation(endpoint, generation, selectionRevision, cancellation);
@@ -360,25 +354,26 @@ public sealed class EndpointSessionManager : IAsyncDisposable
             _status = connectingStatus;
         }
 
+        accepted?.Invoke(operation.SelectionRevision);
         _ = CancelAndDisposeOperationAsync(previousOperation);
-        await DisposeSessionAsync(previousSession);
-        RaiseStatusChanged(connectingStatus);
         // Selecting an endpoint is an accepted session-side effect. The caller
         // may stop waiting, but its token must not cancel the shared selection
         // or make a later caller observe a half-committed session.
-        return await RunSelectionAsync(operation)
+        return await RunSelectionAsync(operation, previousSession, connectingStatus)
             .WaitAsync(cancellationToken)
             .ConfigureAwait(false);
     }
 
-    private async Task<EndpointSession?> RunSelectionAsync(SelectionOperation operation)
+    private async Task<EndpointSession?> RunSelectionAsync(
+        SelectionOperation operation, EndpointSession? previousSession, EndpointSessionStatusEventArgs connectingStatus)
     {
         int attempt = 0;
         try
         {
+            await ReleaseAndPublishAsync(previousSession, connectingStatus).ConfigureAwait(false);
             while (true)
             {
-                operation.Cancellation.Token.ThrowIfCancellationRequested();
+                if (operation.Cancellation.IsCancellationRequested) { return null; }
                 attempt++;
                 try
                 {
@@ -419,7 +414,7 @@ public sealed class EndpointSessionManager : IAsyncDisposable
                     }
 
                     RaiseStatusChanged(connectedStatus);
-                    return session;
+                    lock (_gate) { return ReferenceEquals(_current, session) ? session : null; }
                 }
                 catch (OperationCanceledException) when (operation.Cancellation.IsCancellationRequested)
                 {
@@ -573,15 +568,35 @@ public sealed class EndpointSessionManager : IAsyncDisposable
         && ReferenceEquals(_operation, operation)
         && _generation == operation.Generation;
 
-    private void RaiseStatusChanged(EndpointSessionStatusEventArgs status) =>
-        StatusChanged?.Invoke(this, status);
+    private void RaiseStatusChanged(EndpointSessionStatusEventArgs status) => _publications.Publish(() =>
+        ReferenceEquals(_status, status) ? new SnapshotPublication(null, () => NotifyObservers(status)) : null);
 
-    private static async Task DisposeSessionAsync(EndpointSession? session)
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1031", Justification = "An observer cannot change the handshake outcome or interrupt delivery to subsequent observers.")]
+    private void NotifyObservers(EndpointSessionStatusEventArgs status)
     {
+        foreach (EventHandler<EndpointSessionStatusEventArgs> observer in Delegate.EnumerateInvocationList(StatusChanged))
+        {
+            try { observer(this, status); }
+            catch (Exception failure)
+            {
+                if (Interlocked.Exchange(ref _reportedObserverFailure, 1) == 0)
+                {
+                    System.Diagnostics.Trace.TraceError("Endpoint status observer failed: {0}", ErrorSanitizer.Sanitize(failure));
+                }
+            }
+        }
+    }
+
+    private async Task ReleaseAndPublishAsync(EndpointSession? session, EndpointSessionStatusEventArgs status)
+    {
+        // Both HttpClient disposal and status observers can invoke blocking callbacks.
+        // Hand the caller its cancellable wait before running either one.
+        await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
         if (session is not null)
         {
             await session.DisposeAsync().ConfigureAwait(false);
         }
+        RaiseStatusChanged(status);
     }
 
     private static async Task CancelAndDisposeOperationAsync(SelectionOperation? operation)
@@ -661,12 +676,6 @@ public sealed class EndpointSessionManager : IAsyncDisposable
 
         return (EndpointSessionState.Failed, true, ErrorCode.EndpointTransportFailed);
     }
-
-    private static void ValidateLocalEndpoint(EndpointDescriptor endpoint)
-        => EndpointDescriptorValidator.ValidateForActiveSession(endpoint);
-
-    private static void ValidateTargetEndpoint(EndpointDescriptor endpoint)
-        => EndpointDescriptorValidator.ValidateForActiveSession(endpoint);
 
     private void ThrowIfDisposed()
     {

@@ -6,7 +6,7 @@ public sealed class SnapshotPublishThrottleTests
     [TestMethod]
     public async Task BurstRequestsAreCoalescedToOnePublishPerInterval()
     {
-        ManualClock clock = new();
+        ManualTestClock clock = new();
         int publishCount = 0;
         await using SnapshotPublishThrottle throttle = new(
             () => Interlocked.Increment(ref publishCount), CancellationToken.None,
@@ -32,7 +32,7 @@ public sealed class SnapshotPublishThrottleTests
     [DataRow(365)]
     public async Task WallClockChangesDoNotAlterTheMonotonicPublishInterval(int days)
     {
-        ManualClock clock = new();
+        ManualTestClock clock = new();
         int publishCount = 0;
         await using SnapshotPublishThrottle throttle = new(
             () => Interlocked.Increment(ref publishCount), CancellationToken.None,
@@ -55,7 +55,7 @@ public sealed class SnapshotPublishThrottleTests
         int publishCount = 0;
         await using SnapshotPublishThrottle throttle = new(
             () => Interlocked.Increment(ref publishCount), CancellationToken.None,
-            timeProvider: new ManualClock());
+            timeProvider: new ManualTestClock());
         await throttle.RequestAsync().WaitAsync(TimeSpan.FromSeconds(2));
         Assert.AreEqual(1, Volatile.Read(ref publishCount));
     }
@@ -63,7 +63,7 @@ public sealed class SnapshotPublishThrottleTests
     [TestMethod]
     public async Task CancellingOneWaiterDoesNotCancelTheSharedPublish()
     {
-        ManualClock clock = new();
+        ManualTestClock clock = new();
         int publishCount = 0;
         await using SnapshotPublishThrottle throttle = new(
             () => Interlocked.Increment(ref publishCount), CancellationToken.None,
@@ -90,7 +90,7 @@ public sealed class SnapshotPublishThrottleTests
             {
                 Interlocked.Increment(ref publishCount);
                 throw new InvalidOperationException("synthetic publish failure");
-            }, CancellationToken.None, timeProvider: new ManualClock());
+            }, CancellationToken.None, timeProvider: new ManualTestClock());
         await Assert.ThrowsExactlyAsync<InvalidOperationException>(
             () => throttle.RequestAsync().WaitAsync(TimeSpan.FromSeconds(2)));
         await Assert.ThrowsExactlyAsync<InvalidOperationException>(
@@ -102,7 +102,7 @@ public sealed class SnapshotPublishThrottleTests
     [TestMethod]
     public async Task DisposeCancelsPendingAndFutureRequestsWithoutAnOrphanWaiter()
     {
-        ManualClock clock = new();
+        ManualTestClock clock = new();
         int publishCount = 0;
         await using SnapshotPublishThrottle throttle = new(
             () => Interlocked.Increment(ref publishCount), CancellationToken.None,
@@ -117,64 +117,38 @@ public sealed class SnapshotPublishThrottleTests
         Assert.AreEqual(1, Volatile.Read(ref publishCount));
     }
 
-    // One-shot timer scheduler for Task.Delay. Advancing time fires due timers
-    // synchronously; the tests await completion signals rather than real sleeps.
-    private sealed class ManualClock : TimeProvider
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task ShutdownDuringCallbackCancelsEveryReentrantWaiter(bool stop)
     {
-        private readonly object _gate = new();
-        private readonly List<ManualTimer> _timers = [];
-        private long _timestamp;
-        private DateTimeOffset _utc = new(2026, 11, 4, 0, 0, 0, TimeSpan.Zero);
-        public TaskCompletionSource<TimeSpan> DelayScheduled { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
-        public override long GetTimestamp() { lock (_gate) { return _timestamp; } }
-        public override DateTimeOffset GetUtcNow() { lock (_gate) { return _utc; } }
-        public void MoveWallClock(TimeSpan change) { lock (_gate) { _utc += change; } }
-
-        public void Advance(TimeSpan elapsed)
+        for (int mask = 0; mask < 8; mask++)
         {
-            List<ManualTimer> due;
-            lock (_gate)
+            ManualTestClock clock = new();
+            using CancellationTokenSource lifetime = new();
+            int calls = 0;
+            List<Task> reentrant = [];
+            SnapshotPublishThrottle? publisher = null;
+            await using SnapshotPublishThrottle throttle = new(() =>
             {
-                _timestamp += elapsed.Ticks;
-                _utc += elapsed;
-                due = _timers.Where(timer => timer.TakeDue(_timestamp)).ToList();
-            }
-            foreach (ManualTimer timer in due) { timer.Fire(); }
-        }
-
-        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
-        {
-            Assert.AreEqual(Timeout.InfiniteTimeSpan, period);
-            ManualTimer timer = new(this, callback, state);
-            timer.Change(dueTime, period);
-            lock (_gate) { _timers.Add(timer); }
-            DelayScheduled.TrySetResult(dueTime);
-            return timer;
-        }
-
-        private sealed class ManualTimer(ManualClock clock, TimerCallback callback, object? state) : ITimer
-        {
-            private bool _disposed;
-            private long? _due;
-            public bool TakeDue(long now)
-            {
-                if (_disposed || _due is not long due || due > now) { return false; }
-                _due = null;
-                return true;
-            }
-            public void Fire() => callback(state);
-            public bool Change(TimeSpan dueTime, TimeSpan period)
-            {
-                lock (clock._gate)
+                if (Interlocked.Increment(ref calls) != 1) { return; }
+                for (int i = 0; i < 3; i++)
                 {
-                    if (_disposed) { return false; }
-                    _due = dueTime == Timeout.InfiniteTimeSpan ? null : clock._timestamp + dueTime.Ticks;
-                    return true;
+                    if ((mask & (1 << i)) == 0) { publisher!.Queue(); }
+                    else { reentrant.Add(publisher!.RequestAsync()); }
                 }
+                reentrant.Add(publisher!.RequestAsync());
+                clock.Advance(TimeSpan.FromSeconds(1));
+                if (stop) { lifetime.Cancel(); }
+            }, lifetime.Token, TimeSpan.FromSeconds(1), clock);
+            publisher = throttle;
+            await throttle.RequestAsync().WaitAsync(TimeSpan.FromSeconds(3));
+            foreach (Task waiter in reentrant)
+            {
+                if (stop) { await Assert.ThrowsAsync<OperationCanceledException>(() => waiter.WaitAsync(TimeSpan.FromSeconds(3))); }
+                else { await waiter.WaitAsync(TimeSpan.FromSeconds(3)); }
             }
-            public void Dispose() { lock (clock._gate) { _disposed = true; _due = null; } }
-            public ValueTask DisposeAsync() { Dispose(); return ValueTask.CompletedTask; }
+            Assert.AreEqual(stop ? 1 : 2, Volatile.Read(ref calls), $"mask={mask}");
         }
     }
 }

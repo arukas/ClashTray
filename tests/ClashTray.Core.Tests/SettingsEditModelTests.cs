@@ -125,6 +125,53 @@ public sealed class SettingsEditModelTests
         Assert.IsFalse(model.IsModified);
     }
 
+    [TestMethod]
+    [DataRow("en-US")]
+    [DataRow("fr-FR")]
+    public void NonzeroFractionalDigitsCannotRoundIntoAValidIntegerSetting(string cultureName)
+    {
+        CultureInfo culture = CultureInfo.GetCultureInfo(cultureName);
+        AppSettings initial = new();
+        foreach (SettingsNumberField field in Enum.GetValues<SettingsNumberField>())
+        {
+            SettingsEditModel model = Loaded(initial);
+            double committed = model.Numbers[field].Input.Value;
+            foreach (int zeros in new[] { 16, 30, 50 })
+            {
+                string text = committed.ToString(culture) + culture.NumberFormat.NumberDecimalSeparator + new string('0', zeros) + "1";
+                SettingsNumberInput input = SettingsNumberInput.FromControl(committed, text, culture);
+                Assert.IsTrue(input.HasUncommittedText, text);
+                Capture(model, initial, field, input);
+                Assert.IsFalse(model.TryCreatePatch(initial, culture, out _, out SettingsEditValidationError? error),
+                    $"{field} accepted {text}");
+                Assert.AreEqual(field, error!.Field);
+                Assert.AreEqual(text, model.Numbers[field].Input.Text);
+            }
+        }
+    }
+
+    [TestMethod]
+    [DataRow("en-US")]
+    [DataRow("fr-FR")]
+    public void IntegerFormattingAndZeroFractionRemainValid(string cultureName)
+    {
+        CultureInfo culture = CultureInfo.GetCultureInfo(cultureName);
+        AppSettings initial = new();
+        SettingsEditModel model = Loaded(initial);
+        const int value = 7990;
+        foreach (string text in new[] { value.ToString(culture), value.ToString("N2", culture),
+            value + culture.NumberFormat.NumberDecimalSeparator + new string('0', 59) })
+        {
+            Assert.IsFalse(SettingsNumberInput.FromControl(value, text, culture).HasUncommittedText, text);
+            Capture(model, initial, SettingsNumberField.HttpPort, SettingsNumberInput.FromControl(initial.HttpPort, text, culture));
+            Assert.IsTrue(model.TryCreatePatch(initial, culture, out AppSettingsPatch patch, out _), text);
+            Assert.AreEqual(value, patch.HttpPort.Value);
+        }
+        string tooLong = value + culture.NumberFormat.NumberDecimalSeparator + new string('0', 60);
+        Capture(model, initial, SettingsNumberField.HttpPort, SettingsNumberInput.FromControl(value, tooLong, culture));
+        Assert.IsFalse(model.TryCreatePatch(initial, culture, out _, out _));
+    }
+
     private static SettingsEditModel Loaded(AppSettings settings)
     {
         SettingsEditModel model = new();

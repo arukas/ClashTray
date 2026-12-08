@@ -8,7 +8,8 @@ internal sealed record PageCommandResult(bool Admitted, bool Succeeded, string? 
 {
     // The UI continuation may be queued behind navigation after the operation
     // completes. Validate when presentation occurs, not just at completion.
-    public bool CanPresent => PresentationOwner?.CanPresent(PageGeneration) == true;
+    internal Func<bool>? IsCurrent { get; init; }
+    public bool CanPresent => PresentationOwner?.CanPresent(PageGeneration) == true && (IsCurrent?.Invoke() ?? true);
 }
 
 internal sealed class PageCommandRunner

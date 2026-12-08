@@ -16,6 +16,7 @@ public sealed partial class LogsPage : UserControl, IDisposable
     private IReadOnlyList<LogEntry> _logs = [];
     private string _controllerIdentity = EndpointId.Local.Value;
     private bool _controllerWritable;
+    private EndpointCommandTarget _commandTarget;
     private readonly DebouncedAction _searchDebounce;
     private long _viewRevision;
 
@@ -45,6 +46,7 @@ public sealed partial class LogsPage : UserControl, IDisposable
             controllerIdentity,
             StringComparison.Ordinal);
         _controllerIdentity = controllerIdentity;
+        _commandTarget = context.CommandTarget;
         if (controllerChanged) { _searchDebounce.Cancel(); }
         bool interactivityChanged = _controllerWritable != controllerWritable;
         _controllerWritable = controllerWritable;
@@ -111,7 +113,7 @@ public sealed partial class LogsPage : UserControl, IDisposable
     {
         if (_controllerWritable)
         {
-            _runtime.ClearLogs();
+            _runtime.ClearLogs(_commandTarget);
         }
     }
 }

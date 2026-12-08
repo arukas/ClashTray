@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text.Json;
+using ClashTray.Contracts;
 
 namespace ClashTray.Core;
 
@@ -12,7 +13,7 @@ public enum NetworkRuleStoreLoadStatus
 }
 
 public sealed record NetworkRuleStoreLoadResult(
-    ClashTray.Contracts.NetworkSwitchRuleSet Rules,
+    NetworkSwitchRuleSet Rules,
     NetworkRuleStoreLoadStatus Status,
     bool WasQuarantined,
     string? Message);
@@ -40,34 +41,30 @@ public sealed class NetworkRuleStore
 
     public async Task<NetworkRuleStoreLoadResult> LoadAsync(CancellationToken cancellationToken = default)
     {
-        if (!File.Exists(_paths.NetworkRulesFile))
-        {
-            return new NetworkRuleStoreLoadResult(
-                new ClashTray.Contracts.NetworkSwitchRuleSet(false, null, []),
-                NetworkRuleStoreLoadStatus.FirstRun,
-                false,
-                null);
-        }
-
+        cancellationToken.ThrowIfCancellationRequested();
         try
         {
-            if (new FileInfo(_paths.NetworkRulesFile).Length > MaxStoreBytes)
+            await using FileStream stream = File.OpenRead(_paths.NetworkRulesFile);
+            if (stream.Length > MaxStoreBytes)
             {
                 throw new InvalidDataException("网络规则文件超过支持的大小限制。");
             }
 
-            await using FileStream stream = File.OpenRead(_paths.NetworkRulesFile);
             PersistedNetworkRuleSet persisted = await JsonSerializer.DeserializeAsync<PersistedNetworkRuleSet>(
                     stream,
                     _options,
                     cancellationToken)
                 ?? throw new InvalidDataException("网络规则文件为空。");
-            ClashTray.Contracts.NetworkSwitchRuleSet rules = ToDomain(persisted);
+            NetworkSwitchRuleSet rules = ToDomain(persisted);
             return new NetworkRuleStoreLoadResult(
                 rules,
                 NetworkRuleStoreLoadStatus.Loaded,
                 false,
                 null);
+        }
+        catch (IOException error) when (error is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return new(new(false, null, []), NetworkRuleStoreLoadStatus.FirstRun, false, null);
         }
         catch (JsonException)
         {
@@ -88,7 +85,7 @@ public sealed class NetworkRuleStore
         catch (UnauthorizedAccessException)
         {
             return new NetworkRuleStoreLoadResult(
-                new ClashTray.Contracts.NetworkSwitchRuleSet(false, null, []),
+                new NetworkSwitchRuleSet(false, null, []),
                 NetworkRuleStoreLoadStatus.ReadFailed,
                 false,
                 "网络规则文件无权读取，已保留原文件；自动切换已停用。请检查权限后重试。" );
@@ -96,18 +93,26 @@ public sealed class NetworkRuleStore
         catch (IOException)
         {
             return new NetworkRuleStoreLoadResult(
-                new ClashTray.Contracts.NetworkSwitchRuleSet(false, null, []),
+                new NetworkSwitchRuleSet(false, null, []),
                 NetworkRuleStoreLoadStatus.ReadFailed,
                 false,
                 "网络规则文件无法读取，已保留原文件；自动切换已停用。请检查磁盘或文件权限。" );
         }
     }
 
-    public async Task SaveAsync(
-        ClashTray.Contracts.NetworkSwitchRuleSet rules,
-        CancellationToken cancellationToken = default)
+    public Task SaveAsync(NetworkSwitchRuleSet rules, CancellationToken cancellationToken = default) =>
+        SaveSnapshotAsync(rules, cancellationToken);
+
+    internal async Task<NetworkSwitchRuleSet> SaveSnapshotAsync(NetworkSwitchRuleSet rules, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(rules);
+        cancellationToken.ThrowIfCancellationRequested();
+        NetworkSwitchRule[]? snapshot = rules.Rules?.Take(MaxRules + 1).ToArray();
+        if (snapshot is null || snapshot.Length > MaxRules)
+        {
+            throw new ArgumentException("网络规则数量超过限制。", nameof(rules));
+        }
+        rules = rules with { Rules = Array.AsReadOnly(snapshot) };
         ValidateDomain(rules);
         PersistedNetworkRuleSet persisted = new(
             CurrentSchemaVersion,
@@ -124,10 +129,12 @@ public sealed class NetworkRuleStore
             _paths.NetworkRulesFile,
             persisted,
             _options,
+            MaxStoreBytes,
             cancellationToken);
+        return rules;
     }
 
-    private static ClashTray.Contracts.NetworkSwitchRuleSet ToDomain(PersistedNetworkRuleSet persisted)
+    private static NetworkSwitchRuleSet ToDomain(PersistedNetworkRuleSet persisted)
     {
         if (persisted.SchemaVersion != CurrentSchemaVersion
             || persisted.Rules is null
@@ -136,17 +143,15 @@ public sealed class NetworkRuleStore
             throw new InvalidDataException("网络规则 schema 或数量无效。");
         }
 
-        ClashTray.Contracts.NetworkSwitchRule[] rules = persisted.Rules
-            .Select(rule => new ClashTray.Contracts.NetworkSwitchRule(
-                rule.RuleId,
-                UnprotectSsid(rule.ProtectedSsid),
-                rule.ConfigurationId,
-                rule.Enabled))
+        NetworkSwitchRule[] rules = persisted.Rules
+            .Select(rule => rule is null
+                ? throw new InvalidDataException("网络规则行为空。")
+                : new NetworkSwitchRule(rule.RuleId, UnprotectSsid(rule.ProtectedSsid), rule.ConfigurationId, rule.Enabled))
             .ToArray();
-        ClashTray.Contracts.NetworkSwitchRuleSet result = new(
+        NetworkSwitchRuleSet result = new(
             persisted.AutomaticSwitchingEnabled,
             persisted.DefaultConfigurationId,
-            rules);
+            Array.AsReadOnly(rules));
         ValidateDomain(result);
         return result;
     }
@@ -162,13 +167,8 @@ public sealed class NetworkRuleStore
         return WindowsDataProtection.UnprotectString(protectedSsid);
     }
 
-    private static void ValidateDomain(ClashTray.Contracts.NetworkSwitchRuleSet rules)
+    private static void ValidateDomain(NetworkSwitchRuleSet rules)
     {
-        if (rules.Rules is null || rules.Rules.Count > MaxRules)
-        {
-            throw new ArgumentException("网络规则数量超过限制。", nameof(rules));
-        }
-
         if (rules.DefaultConfigurationId is not null
             && (string.IsNullOrWhiteSpace(rules.DefaultConfigurationId)
                 || rules.DefaultConfigurationId.Length > MaxConfigurationIdCharacters))
@@ -178,7 +178,7 @@ public sealed class NetworkRuleStore
 
         HashSet<string> ruleIds = new(StringComparer.OrdinalIgnoreCase);
         HashSet<string> enabledSsids = new(StringComparer.Ordinal);
-        foreach (ClashTray.Contracts.NetworkSwitchRule rule in rules.Rules)
+        foreach (NetworkSwitchRule rule in rules.Rules)
         {
             ArgumentNullException.ThrowIfNull(rule);
             ArgumentException.ThrowIfNullOrWhiteSpace(rule.RuleId);
@@ -219,7 +219,7 @@ public sealed class NetworkRuleStore
         {
             File.Move(_paths.NetworkRulesFile, quarantinePath);
             return new NetworkRuleStoreLoadResult(
-                new ClashTray.Contracts.NetworkSwitchRuleSet(false, null, []),
+                new NetworkSwitchRuleSet(false, null, []),
                 NetworkRuleStoreLoadStatus.Recovered,
                 true,
                 message);
@@ -227,7 +227,7 @@ public sealed class NetworkRuleStore
         catch (UnauthorizedAccessException)
         {
             return new NetworkRuleStoreLoadResult(
-                new ClashTray.Contracts.NetworkSwitchRuleSet(false, null, []),
+                new NetworkSwitchRuleSet(false, null, []),
                 NetworkRuleStoreLoadStatus.ReadFailed,
                 false,
                 "网络规则损坏但无权隔离，已停用自动切换；原文件未覆盖。" );
@@ -235,7 +235,7 @@ public sealed class NetworkRuleStore
         catch (IOException)
         {
             return new NetworkRuleStoreLoadResult(
-                new ClashTray.Contracts.NetworkSwitchRuleSet(false, null, []),
+                new NetworkSwitchRuleSet(false, null, []),
                 NetworkRuleStoreLoadStatus.ReadFailed,
                 false,
                 "网络规则损坏且无法隔离，已停用自动切换；原文件未覆盖。" );
@@ -246,7 +246,7 @@ public sealed class NetworkRuleStore
         int SchemaVersion,
         bool AutomaticSwitchingEnabled,
         string? DefaultConfigurationId,
-        IReadOnlyList<PersistedNetworkRule>? Rules);
+        IReadOnlyList<PersistedNetworkRule?>? Rules);
 
     private sealed record PersistedNetworkRule(
         string RuleId,

@@ -30,6 +30,7 @@ internal sealed class ServiceCoreUpdateHandler : IDisposable
         CoreUpdater.ValidateManifest(manifest);
         return manifest;
     }
+
     public async Task<ServiceCoreUpdateResult> InstallAsync(ServiceCoreUpdatePayload payload, CancellationToken cancellationToken)
     {
         if (_processManager.State == CoreState.Running)
@@ -37,51 +38,22 @@ internal sealed class ServiceCoreUpdateHandler : IDisposable
             return new(false, Error: "请先停止 Mihomo 核心再安装更新。");
         }
 
-
-        bool installed = false;
         try
         {
             CoreUpdateManifest manifest = ValidateCoreUpdatePayload(payload);
-            string path = await _coreUpdater.DownloadAndInstallAsync(manifest, cancellationToken);
-            installed = true;
-            if (!await ValidateInstalledCoreAsync(cancellationToken))
-            {
-                throw new InvalidDataException("新 Mihomo 核心未通过最小配置健康检查。");
-            }
-
+            string path = await _coreUpdater.DownloadAndInstallAsync(manifest, ValidateInstalledCoreAsync, cancellationToken);
             return new(true, path);
-        }
-        catch (OperationCanceledException exception)
-        {
-            if (installed)
-            {
-                string? rollbackError = await TryRollbackInstalledCoreAsync();
-                if (rollbackError is not null)
-                {
-                    throw new IOException($"核心更新取消，且自动回滚失败：{rollbackError}", exception);
-                }
-            }
-
-            throw;
         }
         catch (Exception exception) when (exception is ArgumentException
             or InvalidDataException
+            or TimeoutException
             or HttpRequestException
             or IOException
             or InvalidOperationException
             or UnauthorizedAccessException
             or System.ComponentModel.Win32Exception)
         {
-            string message = $"核心安装失败：{ErrorSanitizer.Sanitize(exception)}";
-            if (installed)
-            {
-                string? rollbackError = await TryRollbackInstalledCoreAsync();
-                message = rollbackError is null
-                    ? $"{message} 已自动回滚到上一个核心。"
-                    : $"{message}；自动回滚失败：{rollbackError}";
-            }
-
-            return new(false, Error: message);
+            return new(false, Error: $"核心安装失败：{ErrorSanitizer.Sanitize(exception)}");
         }
     }
 
@@ -107,7 +79,7 @@ internal sealed class ServiceCoreUpdateHandler : IDisposable
         }
     }
 
-    private async Task<bool> ValidateInstalledCoreAsync(CancellationToken cancellationToken)
+    private async Task ValidateInstalledCoreAsync(CancellationToken cancellationToken)
     {
         string runtimeDirectory = _paths.MihomoWorkingDirectory;
         Directory.CreateDirectory(runtimeDirectory);
@@ -129,43 +101,21 @@ internal sealed class ServiceCoreUpdateHandler : IDisposable
                 new UTF8Encoding(encoderShouldEmitUTF8Identifier: false),
                 cancellationToken);
             MihomoProcessOptions options = new(_paths.ManagedCoreExecutable, configurationPath, runtimeDirectory, _paths.ExternalUiRoot);
-            return await _processManager.ValidateAsync(options, cancellationToken);
+            if (!await _processManager.ValidateAsync(options, cancellationToken))
+            {
+                throw new InvalidDataException("新 Mihomo 核心未通过最小配置健康检查。");
+            }
         }
         finally
         {
+            if (_processManager.State == CoreState.Failed)
+            {
+                await _processManager.StopAsync(CancellationToken.None);
+            }
             if (File.Exists(configurationPath))
             {
                 File.Delete(configurationPath);
             }
         }
     }
-
-    private async Task<string?> TryRollbackInstalledCoreAsync()
-    {
-        string? error = null;
-        try
-        {
-            await _coreUpdater.RollbackLastInstallAsync(CancellationToken.None);
-        }
-        catch (Exception exception) when (exception is InvalidOperationException
-            or InvalidDataException
-            or IOException
-            or UnauthorizedAccessException)
-        {
-            error = ErrorSanitizer.Sanitize(exception);
-        }
-
-        try
-        {
-            await _processManager.StopAsync(CancellationToken.None);
-        }
-        catch (Exception exception) when (exception is InvalidOperationException or IOException)
-        {
-            string sanitized = ErrorSanitizer.Sanitize(exception);
-            error = error is null ? sanitized : $"{error}；{sanitized}";
-        }
-
-        return error;
-    }
-
 }

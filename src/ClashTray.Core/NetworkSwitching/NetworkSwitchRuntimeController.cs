@@ -6,6 +6,7 @@ namespace ClashTray.Core;
 public sealed class NetworkSwitchRuntimeController : IAsyncDisposable
 {
     private readonly NetworkRuleStore _store;
+    private readonly SnapshotPublicationQueue _publications;
     private readonly INetworkContextSource? _source;
     private readonly Func<NetworkContextSnapshot, NetworkSwitchRuleSet, NetworkSwitchPolicyInput> _inputFactory;
     private readonly Func<ConfigurationSwitchRequest, CancellationToken, Task<ConfigurationSwitchResult>> _switchExecutor;
@@ -34,6 +35,7 @@ public sealed class NetworkSwitchRuntimeController : IAsyncDisposable
         TimeSpan? cooldown = null,
         TimeProvider? timeProvider = null)
     {
+        _publications = new(_stateGate);
         _store = store ?? throw new ArgumentNullException(nameof(store));
         _source = source;
         _inputFactory = inputFactory ?? throw new ArgumentNullException(nameof(inputFactory));
@@ -129,7 +131,7 @@ public sealed class NetworkSwitchRuntimeController : IAsyncDisposable
             }
 
             await pipeline.StartAsync(cancellationToken);
-            PublishStatus(CreateStatusFromPipeline(pipeline));
+            PublishStatus();
         }
         catch (OperationCanceledException)
         {
@@ -149,7 +151,7 @@ public sealed class NetworkSwitchRuntimeController : IAsyncDisposable
     {
         ArgumentNullException.ThrowIfNull(rules);
         EnsureInitialized();
-        await _store.SaveAsync(rules, cancellationToken);
+        rules = await _store.SaveSnapshotAsync(rules, cancellationToken);
 
         NetworkSwitchEventPipeline? pipeline;
         lock (_stateGate)
@@ -160,7 +162,7 @@ public sealed class NetworkSwitchRuntimeController : IAsyncDisposable
 
         if (pipeline is null)
         {
-            PublishStatus(CreateStatusFromRules(null));
+            PublishStatus();
             return;
         }
 
@@ -168,9 +170,8 @@ public sealed class NetworkSwitchRuntimeController : IAsyncDisposable
         {
             pipeline.ClearManualOverride();
         }
-
-        pipeline.ReevaluateCurrentContext();
-        PublishStatus(CreateStatusFromPipeline(pipeline));
+        else { pipeline.ReevaluateCurrentContext(); }
+        PublishStatus();
     }
 
     public bool SetManualOverrideForCurrentNetwork(string configurationId)
@@ -184,15 +185,12 @@ public sealed class NetworkSwitchRuntimeController : IAsyncDisposable
             pipeline = _pipeline;
         }
 
-        NetworkContextSnapshot? context = pipeline?.LatestContext;
-        if (pipeline is null || context is null)
+        if (pipeline?.TrySetManualOverrideForCurrentNetwork(configurationId) != true)
         {
             return false;
         }
 
-        pipeline.SetManualOverride(configurationId, context.Revision);
-        pipeline.ReevaluateCurrentContext();
-        PublishStatus(CreateStatusFromPipeline(pipeline));
+        PublishStatus();
         return true;
     }
 
@@ -212,8 +210,7 @@ public sealed class NetworkSwitchRuntimeController : IAsyncDisposable
         }
 
         pipeline.ClearManualOverride();
-        pipeline.ReevaluateCurrentContext();
-        PublishStatus(CreateStatusFromPipeline(pipeline));
+        PublishStatus();
     }
 
     public async ValueTask DisposeAsync()
@@ -261,21 +258,15 @@ public sealed class NetworkSwitchRuntimeController : IAsyncDisposable
         }
 
         ConfigurationSwitchResult result = await _switchExecutor(request, cancellationToken);
-        bool succeeded = result.Outcome is ConfigurationSwitchOutcome.NoOp
-            or ConfigurationSwitchOutcome.Committed;
-        return new NetworkSwitchExecutionResult(true, succeeded);
-    }
-
-    private void OnDecisionChanged(object? sender, NetworkSwitchDecision decision)
-    {
-        NetworkSwitchEventPipeline? pipeline;
-        lock (_stateGate)
+        return result.Outcome switch
         {
-            pipeline = _pipeline;
-        }
-
-        PublishStatus(CreateStatusFromPipeline(pipeline, decision));
+            ConfigurationSwitchOutcome.NoOp => new(false, true),
+            ConfigurationSwitchOutcome.Committed => new(true, true),
+            _ => new(true, false)
+        };
     }
+
+    private void OnDecisionChanged(object? sender, NetworkSwitchDecision decision) => PublishStatus();
 
     private NetworkSwitchStatus CreateStatusFromRules(string? errorMessage)
     {
@@ -292,12 +283,10 @@ public sealed class NetworkSwitchRuntimeController : IAsyncDisposable
     }
 
     private NetworkSwitchStatus CreateStatusFromPipeline(
-        NetworkSwitchEventPipeline? pipeline,
-        NetworkSwitchDecision? decision = null)
+        NetworkSwitchEventPipeline pipeline)
     {
         NetworkSwitchRuleSet rules = Rules;
-        NetworkContextSnapshot? context = pipeline?.LatestContext;
-        NetworkSwitchDecision? lastDecision = decision ?? pipeline?.LastDecision;
+        (NetworkContextSnapshot? context, NetworkSwitchDecision? lastDecision) = pipeline.ReadState();
         NetworkSwitchState state = lastDecision?.State
             ?? (rules.AutomaticSwitchingEnabled
                 ? NetworkSwitchState.WaitingForNetwork
@@ -331,21 +320,17 @@ public sealed class NetworkSwitchRuntimeController : IAsyncDisposable
         null,
         errorMessage);
 
-    private void PublishStatus(NetworkSwitchStatus status)
+    private void PublishStatus(NetworkSwitchStatus? reported = null)
     {
-        EventHandler<NetworkSwitchStatus>? handler;
-        lock (_stateGate)
+        _publications.PublishSingle(() =>
         {
-            if (_disposed)
-            {
-                return;
-            }
-
-            _status = status;
-            handler = StatusChanged;
-        }
-
-        handler?.Invoke(this, status);
+            if (_disposed) { return static () => { }; }
+            NetworkSwitchStatus current = reported ?? (_pipeline is { } pipeline
+                ? CreateStatusFromPipeline(pipeline) : CreateStatusFromRules(null));
+            _status = current;
+            EventHandler<NetworkSwitchStatus>? handler = StatusChanged;
+            return () => handler?.Invoke(this, current);
+        });
     }
 
     private void EnsureInitialized()

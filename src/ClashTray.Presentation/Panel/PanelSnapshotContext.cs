@@ -10,23 +10,37 @@ internal sealed record PanelSnapshotContext
     private PanelSnapshotContext(AppSnapshot snapshot)
     {
         Device = snapshot.LocalDevice;
+        Endpoints = snapshot.Endpoints;
         ControllerSessionSnapshot controller = snapshot.ActiveController;
-        EndpointCapability capabilities = controller.Endpoint.Kind == EndpointKind.Remote
-            ? controller.Capabilities & EndpointCapabilityDefaults.Remote
-            : controller.Capabilities;
+        EndpointCapability supported = controller.Endpoint.Kind switch
+        {
+            EndpointKind.Local => EndpointCapabilityDefaults.Local,
+            EndpointKind.Remote => EndpointCapabilityDefaults.Remote,
+            _ => EndpointCapability.None
+        };
+        EndpointCapability capabilities = controller.Capabilities & supported;
         Controller = capabilities == controller.Capabilities ? controller : controller with { Capabilities = capabilities };
         Pages = RuntimeSnapshotAdapter.ToRuntimeSnapshot(snapshot with { ActiveController = Controller });
     }
 
     public LocalDeviceSnapshot Device { get; }
+    public IReadOnlyList<EndpointDescriptor> Endpoints { get; }
     public ControllerSessionSnapshot Controller { get; }
     public RuntimeSnapshot Pages { get; }
-    public bool ControllerWritable => Controller.Endpoint.Kind == EndpointKind.Local || Controller.State == EndpointSessionState.Connected;
+    public bool ControllerWritable => Controller.Endpoint.Kind == EndpointKind.Local
+        || (Controller.Endpoint.Kind == EndpointKind.Remote && Controller.State == EndpointSessionState.Connected);
     public EndpointCapability ControllerCapabilities => Controller.Capabilities;
     public string ControllerIdentity => $"{Controller.Endpoint.Id.Value}:{Controller.Generation}";
     public EndpointCommandTarget CommandTarget => new(Controller.Endpoint.Id, Controller.Generation);
     public bool AllowsModeSwitch => EndpointCapabilityPolicy.Allows(ControllerWritable, ControllerCapabilities, EndpointCapability.SwitchMode);
     public EndpointCommandTarget? ModeSwitchTarget => Pages.Core.State == CoreState.Running && AllowsModeSwitch ? CommandTarget : null;
+
+    internal static bool CanRefreshPage(AppSnapshot snapshot) => snapshot.ActiveController.Endpoint.Kind switch
+    {
+        EndpointKind.Local => snapshot.LocalDevice.CoreState == CoreState.Running,
+        EndpointKind.Remote => snapshot.ActiveController.State == EndpointSessionState.Connected,
+        _ => false
+    };
 
     public static PanelSnapshotContext Create(AppSnapshot snapshot)
     {

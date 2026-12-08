@@ -1,3 +1,4 @@
+using ClashTray.Testing;
 using ClashTray.Contracts;
 
 namespace ClashTray.Core.Tests;
@@ -8,7 +9,8 @@ public sealed class RuntimeStopCoreProxyRecoveryTests
     [TestMethod]
     public async Task StopCoreAsyncCallerCancellationStillRevokesOwnedSystemProxy()
     {
-        string root = Path.Combine(Path.GetTempPath(), "ClashTrayTests", Guid.NewGuid().ToString("N"));
+        await using TestFixtureDirectory fixtureDirectory = new();
+        string root = fixtureDirectory.Root;
         AppPaths paths = new(Path.Combine(root, "local"), Path.Combine(root, "program"));
         AppSettings settings = RuntimeTestHelpers.CreatePortSafeSettings() with { SystemProxyEnabled = true };
         using CancellationTokenSource stopCancellation = new();
@@ -25,33 +27,23 @@ public sealed class RuntimeStopCoreProxyRecoveryTests
             proxy,
             ownership: new FixtureCoreOwnershipObservationSource(), controllerApiFactory: () => api);
 
-        try
-        {
-            runtime.AttachControllerForTesting(api, usingServiceCore: true);
-            await runtime.SetSystemProxyAsync(true);
+        runtime.AttachControllerForTesting(api, usingServiceCore: true);
+        await runtime.SetSystemProxyAsync(true);
 
-            Assert.AreEqual(SystemProxyState.On, proxy.State);
-            Assert.AreEqual(SystemProxyState.On, runtime.Snapshot.SystemProxy);
+        Assert.AreEqual(SystemProxyState.On, proxy.State);
+        Assert.AreEqual(SystemProxyState.On, runtime.Snapshot.SystemProxy);
 
-            await runtime.StopCoreAsync(stopCancellation.Token);
+        await runtime.StopCoreAsync(stopCancellation.Token);
 
-            Assert.IsTrue(stopCancellation.IsCancellationRequested, "The fixture must cancel the caller token during StopCore to model a cancelled stop request.");
-            Assert.AreEqual(1, service.StopCount);
-            Assert.AreEqual(CoreState.Stopped, runtime.Snapshot.Core.State);
-            Assert.AreEqual(1, proxy.DisableCount, "Core-loss proxy revocation must run even though the caller token was cancelled.");
-            Assert.IsFalse(proxy.DisableObservedCancellation, "Disable must be invoked with a live cleanup token instead of the cancelled caller token.");
-            Assert.AreEqual(SystemProxyState.Off, proxy.State);
-            Assert.AreEqual(SystemProxyState.Off, runtime.Snapshot.SystemProxy);
-            Assert.IsNull(runtime.Snapshot.ErrorMessage, "A completed revocation must not leave the recovery-required error message behind.");
-            Assert.IsTrue(runtime.Settings.SystemProxyEnabled, "Revoking the proxy on core loss must preserve the saved preference.");
-        }
-        finally
-        {
-            if (Directory.Exists(root))
-            {
-                Directory.Delete(root, recursive: true);
-            }
-        }
+        Assert.IsTrue(stopCancellation.IsCancellationRequested, "The fixture must cancel the caller token during StopCore to model a cancelled stop request.");
+        Assert.AreEqual(1, service.StopCount);
+        Assert.AreEqual(CoreState.Stopped, runtime.Snapshot.Core.State);
+        Assert.AreEqual(1, proxy.DisableCount, "Core-loss proxy revocation must run even though the caller token was cancelled.");
+        Assert.IsFalse(proxy.DisableObservedCancellation, "Disable must be invoked with a live cleanup token instead of the cancelled caller token.");
+        Assert.AreEqual(SystemProxyState.Off, proxy.State);
+        Assert.AreEqual(SystemProxyState.Off, runtime.Snapshot.SystemProxy);
+        Assert.IsNull(runtime.Snapshot.ErrorMessage, "A completed revocation must not leave the recovery-required error message behind.");
+        Assert.IsTrue(runtime.Settings.SystemProxyEnabled, "Revoking the proxy on core loss must preserve the saved preference.");
     }
 
     private sealed class CancellingStopServiceClient(CancellationTokenSource stopCancellation) : IServicePipeClient

@@ -2,13 +2,18 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.ExceptionServices;
+using System.Security;
 using System.Security.AccessControl;
 using System.Security.Principal;
 
 namespace ClashTray.Testing;
 
-internal static class TestFixtureDirectory
+internal sealed class TestFixtureDirectory : IAsyncDisposable
 {
+    public string Root { get; } = Create();
+
+    public ValueTask DisposeAsync() => new(DeleteAsync(Root));
+
     private static readonly ConcurrentDictionary<string, byte> Owned = new(StringComparer.OrdinalIgnoreCase);
     private static readonly string Parent = Path.GetFullPath(Path.Combine(Path.GetTempPath(), "ClashTrayTests"));
 
@@ -50,15 +55,18 @@ internal static class TestFixtureDirectory
         ValidateAncestors(root);
         if (!Directory.Exists(root)) { return; }
         if (!Owned.ContainsKey(root)) { throw new InvalidOperationException("Cleanup requires a fixture created by this test process."); }
-        RestoreOwnedTree(root, root, 0, beforeEntryInspection);
         long start = Stopwatch.GetTimestamp();
         while (Directory.Exists(root))
         {
             ValidateAncestors(root);
-            try { Directory.Delete(root, recursive: true); }
+            try
+            {
+                RestoreOwnedTree(root, root, 0, beforeEntryInspection);
+                Directory.Delete(root, recursive: true);
+            }
             catch (Exception exception) when (IsTransientDeleteConflict(exception) && Stopwatch.GetElapsedTime(start) < TimeSpan.FromSeconds(2))
             {
-                sharingViolationObserved?.Invoke();
+                if (exception is not SecurityException) { sharingViolationObserved?.Invoke(); }
                 await Task.Delay(TimeSpan.FromMilliseconds(40)).ConfigureAwait(false);
             }
         }
@@ -95,8 +103,11 @@ internal static class TestFixtureDirectory
         using WindowsIdentity identity = WindowsIdentity.GetCurrent();
         SecurityIdentifier sid = identity.User ?? throw new InvalidOperationException("Fixture owner SID is unavailable.");
         FileSystemSecurity security = directory ? new DirectoryInfo(path).GetAccessControl() : new FileInfo(path).GetAccessControl();
-        if (!IsOwnedByCurrentToken(identity, sid, security.GetOwner(typeof(SecurityIdentifier))))
-        { throw new InvalidOperationException("Fixture cleanup refuses to modify a different owner's ACL."); }
+        IdentityReference? owner = security.GetOwner(typeof(SecurityIdentifier));
+        if (!IsOwnedByCurrentToken(identity, sid, owner))
+        {
+            throw new SecurityException($"Fixture cleanup refuses to change the ACL of '{Path.GetRelativePath(root, path)}' (owner {owner?.Value ?? "unknown"}).");
+        }
         security.SetAccessRule(new FileSystemAccessRule(sid, FileSystemRights.FullControl,
             directory ? InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit : InheritanceFlags.None,
             PropagationFlags.None, AccessControlType.Allow));
@@ -110,9 +121,9 @@ internal static class TestFixtureDirectory
     }
 
     private static bool IsTransientDeleteConflict(Exception exception) =>
-        // Antivirus scans and process teardown briefly deny deleting a
-        // just-executed binary even after its process has fully exited.
-        exception is UnauthorizedAccessException
+        // Temporary handles and foreign-owned scanner files can outlive the test action.
+        // Repeat the ownership check before every deletion attempt.
+        exception is UnauthorizedAccessException or SecurityException
         || (exception is IOException ioException && (ioException.HResult & 0xffff) == 32);
 
     private static bool IsOwnedByCurrentToken(WindowsIdentity identity, SecurityIdentifier user, object? owner)

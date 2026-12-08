@@ -47,7 +47,9 @@ public sealed partial class MainWindow
         DirectModeButton.IsChecked = header.SelectedMode == ProxyMode.Direct;
         CoreStateText.Text = LocalizationService.Get(header.StateKey);
         CoreActionButtonIcon.Glyph = header.IsRunning ? "\uF305" : "\uE768";
-        ToolTipService.SetToolTip(CoreActionButton, LocalizationService.Get(header.CoreActionHint));
+        string actionHint = LocalizationService.Get(header.CoreActionHint);
+        ToolTipService.SetToolTip(CoreActionButton, actionHint);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(CoreActionButton, actionHint);
         ApplyStatusTone(header.Tone);
         CoreVersionText.Text = string.IsNullOrWhiteSpace(core.Version)
             ? LocalizationService.Format("CoreVersionIdleFormat", AppVersion)

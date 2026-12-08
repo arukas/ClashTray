@@ -94,7 +94,7 @@ public sealed class LatestWinsOperation<T>
             }
 
             active.Lifetime.Dispose();
-            Complete(active.Completion, result, failure);
+            OperationCompletion.Set(active.Completion, result, failure);
 
             while (true)
             {
@@ -148,28 +148,6 @@ public sealed class LatestWinsOperation<T>
         }
 
         intent.Lifetime.Dispose();
-    }
-
-    private static void Complete(
-        TaskCompletionSource<T> completion,
-        T? result,
-        Exception? failure)
-    {
-        if (failure is OperationCanceledException canceledException)
-        {
-            CancellationToken token = canceledException.CancellationToken.CanBeCanceled
-                ? canceledException.CancellationToken
-                : new CancellationToken(canceled: true);
-            completion.TrySetCanceled(token);
-        }
-        else if (failure is not null)
-        {
-            completion.TrySetException(failure);
-        }
-        else
-        {
-            completion.TrySetResult(result!);
-        }
     }
 
     private sealed class ActiveIntent

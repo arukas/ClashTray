@@ -1,7 +1,7 @@
+using ClashTray.Testing;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.WebSockets;
-using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using ClashTray.Contracts;
@@ -239,22 +239,8 @@ public sealed class MihomoEndpointSessionConnectorTests
             bypassesSystemProxy: true);
     }
 
-    private static X509Certificate2 CreateCaCertificate(string commonName)
-    {
-        using RSA key = RSA.Create(2048);
-        CertificateRequest request = new(
-            $"CN={commonName}",
-            key,
-            HashAlgorithmName.SHA256,
-            RSASignaturePadding.Pkcs1);
-        request.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, true));
-        request.CertificateExtensions.Add(new X509KeyUsageExtension(
-            X509KeyUsageFlags.KeyCertSign | X509KeyUsageFlags.CrlSign,
-            critical: true));
-        return request.CreateSelfSigned(
-            DateTimeOffset.UtcNow.AddMinutes(-1),
-            DateTimeOffset.UtcNow.AddHours(1));
-    }
+    private static X509Certificate2 CreateCaCertificate(string commonName) =>
+        TestCertificateAuthority.Create($"CN={commonName}");
 
     private static EndpointDescriptor CreateEndpoint(string id) =>
         EndpointUriNormalizer.CreateRemoteDescriptor(

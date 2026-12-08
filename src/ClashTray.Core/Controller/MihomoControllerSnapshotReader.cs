@@ -15,7 +15,18 @@ public sealed record MihomoControllerSnapshotData(
     string? ErrorMessage,
     DateTimeOffset? LastConfirmedAt = null,
     ControllerListSummary? ConnectionsSummary = null,
-    ControllerListSummary? RulesSummary = null);
+    ControllerListSummary? RulesSummary = null)
+{
+    internal const string ConfigurationResource = "配置";
+    internal const string ProxyResource = "代理";
+    internal IReadOnlyDictionary<string, string>? ResourceErrors { get; init; }
+    internal ControllerDataDemand FailedDemand { get; init; }
+
+    internal static CoreStatus InitialStatus(CoreState state, string? version = null, string? error = null) =>
+        new(state, version, ConfigurationName: null, ProxyMode.Rule,
+            UploadBytesPerSecond: 0, DownloadBytesPerSecond: 0, UploadBytes: 0, DownloadBytes: 0,
+            ConnectionCount: 0, MemoryBytes: 0, ErrorMessage: error);
+}
 
 /// <summary>
 /// Reads the bounded, read-only Controller data used by an active endpoint snapshot.
@@ -49,18 +60,7 @@ public sealed class MihomoControllerSnapshotReader
         ArgumentException.ThrowIfNullOrWhiteSpace(logSource);
 
         CoreStatus previousStatus = previous?.Status
-            ?? new CoreStatus(
-                CoreState.Running,
-                version,
-                ConfigurationName: null,
-                ProxyMode.Rule,
-                UploadBytesPerSecond: 0,
-                DownloadBytesPerSecond: 0,
-                UploadBytes: 0,
-                DownloadBytes: 0,
-                ConnectionCount: 0,
-                MemoryBytes: 0,
-                ErrorMessage: null);
+            ?? MihomoControllerSnapshotData.InitialStatus(CoreState.Running, version);
         IReadOnlyList<ProxyGroup> previousGroups = previous?.ProxyGroups ?? [];
         IReadOnlyList<ProxyNode> previousNodes = previous?.ProxyNodes ?? [];
         IReadOnlyList<ConnectionInfo> previousConnections = previous?.Connections ?? [];
@@ -69,10 +69,10 @@ public sealed class MihomoControllerSnapshotReader
         IReadOnlyList<ProviderStatus> previousRuleProviders = previous?.RuleProviders ?? [];
         IReadOnlyList<LogEntry> previousLogs = previous?.Logs ?? [];
 
-        Task<ControllerResourceRead<(ProxyMode? Mode, bool? Tun)>> configurationTask = ControllerResourceSampler.ReadDocumentAsync(
+        Task<ControllerResourceRead<ProxyMode>> configurationTask = ControllerResourceSampler.ReadDocumentAsync(
             () => api.GetConfigurationAsync(force: false, cancellationToken),
-            document => (MihomoDataParser.ParseMode(document), MihomoDataParser.ParseTunEnabled(document)),
-            () => (previousStatus.Mode, (bool?)null),
+            MihomoDataParser.RequireMode,
+            () => previousStatus.Mode,
             cancellationToken);
         Task<ControllerResourceRead<(IReadOnlyList<ProxyGroup> Groups, IReadOnlyList<ProxyNode> Nodes)>> proxyTask = ControllerResourceSampler.ReadOptionalDocumentAsync(
             (demand & ControllerDataDemand.Proxies) != 0,
@@ -109,20 +109,16 @@ public sealed class MihomoControllerSnapshotReader
             MihomoDataParser.ParseRulesWithSummary,
             new ControllerListData<RuleInfo>(previousRules, previous?.RulesSummary),
             cancellationToken);
-        Task<ControllerResourceRead<(IReadOnlyList<ProviderStatus> Providers, IReadOnlyList<ProviderStatus> RuleProviders)>> providersTask =
-            (demand & ControllerDataDemand.Providers) != 0
-                ? ControllerResourceSampler.ReadProvidersAsync(api, () => (previousProviders, previousRuleProviders), cancellationToken)
-                : Task.FromResult(new ControllerResourceRead<(IReadOnlyList<ProviderStatus>, IReadOnlyList<ProviderStatus>)>(false, (previousProviders, previousRuleProviders)));
+        Task<(ControllerResourceRead<IReadOnlyList<ProviderStatus>> Proxy, ControllerResourceRead<IReadOnlyList<ProviderStatus>> Rule)> providersTask =
+            ControllerResourceSampler.ReadProvidersAsync(api, rules => rules ? previousRuleProviders : previousProviders,
+                (demand & ControllerDataDemand.Providers) != 0, cancellationToken);
         Task<ControllerResourceRead<IReadOnlyList<LogEntry>>> logsTask = includeLogs
             ? ControllerResourceSampler.ReadDocumentAsync(
                 () => api.GetLogsAsync(cancellationToken: cancellationToken),
                 document => MihomoDataParser.ParseLogs(document, logSource),
                 () => previousLogs,
                 cancellationToken)
-            : Task.FromResult(new ControllerResourceRead<IReadOnlyList<LogEntry>>(
-                true,
-                previousLogs,
-                ErrorMessage: null));
+            : Task.FromResult(new ControllerResourceRead<IReadOnlyList<LogEntry>>(false, previousLogs));
 
         await Task.WhenAll(
             configurationTask,
@@ -134,29 +130,30 @@ public sealed class MihomoControllerSnapshotReader
             providersTask,
             logsTask).ConfigureAwait(false);
 
-        ControllerResourceRead<(ProxyMode? Mode, bool? Tun)> configuration = await configurationTask.ConfigureAwait(false);
+        ControllerResourceRead<ProxyMode> configuration = await configurationTask.ConfigureAwait(false);
         ControllerResourceRead<(IReadOnlyList<ProxyGroup> Groups, IReadOnlyList<ProxyNode> Nodes)> proxies =
             await proxyTask.ConfigureAwait(false);
         ControllerResourceRead<TrafficSnapshot> traffic = await trafficTask.ConfigureAwait(false);
         ControllerResourceRead<long> memory = await memoryTask.ConfigureAwait(false);
         ControllerResourceRead<ControllerListData<ConnectionInfo>> connections = await connectionsTask.ConfigureAwait(false);
         ControllerResourceRead<ControllerListData<RuleInfo>> rules = await rulesTask.ConfigureAwait(false);
-        ControllerResourceRead<(IReadOnlyList<ProviderStatus> Providers, IReadOnlyList<ProviderStatus> RuleProviders)> providers =
+        (ControllerResourceRead<IReadOnlyList<ProviderStatus>> proxyProviders, ControllerResourceRead<IReadOnlyList<ProviderStatus>> ruleProviders) =
             await providersTask.ConfigureAwait(false);
         ControllerResourceRead<IReadOnlyList<LogEntry>> logs = await logsTask.ConfigureAwait(false);
 
-        List<string> errors = [];
-        AddError(errors, "配置", configuration);
-        AddError(errors, "代理", proxies);
-        AddError(errors, "流量", traffic);
-        AddError(errors, "内存", memory);
-        AddError(errors, "连接", connections);
-        AddError(errors, "规则", rules);
-        AddError(errors, "Provider", providers);
-        AddError(errors, "日志", logs);
-        string? errorMessage = errors.Count == 0
-            ? null
-            : $"远程 Controller 部分数据刷新失败：{string.Join("；", errors)}";
+        Dictionary<string, string>? errors = null;
+        ControllerDataDemand failedDemand = ControllerDataDemand.None;
+        Observe(MihomoControllerSnapshotData.ConfigurationResource, configuration);
+        Observe(MihomoControllerSnapshotData.ProxyResource, proxies, ControllerDataDemand.Proxies);
+        Observe("流量", traffic, ControllerDataDemand.Metrics);
+        Observe("内存", memory, ControllerDataDemand.Metrics);
+        Observe("连接", connections, ControllerDataDemand.Connections);
+        Observe("规则", rules, ControllerDataDemand.Rules);
+        Observe("代理 Provider", proxyProviders, ControllerDataDemand.Providers);
+        Observe("规则 Provider", ruleProviders, ControllerDataDemand.Providers);
+        Observe("日志", logs);
+        string? errorMessage = errors is null ? null
+            : $"远程 Controller 部分数据刷新失败：{string.Join("；", errors.Select(pair => $"{pair.Key}：{pair.Value}"))}";
         DateTimeOffset? lastConfirmedAt = errorMessage is null
             ? DateTimeOffset.UtcNow
             : previous?.LastConfirmedAt;
@@ -166,7 +163,7 @@ public sealed class MihomoControllerSnapshotReader
             CoreState.Running,
             version ?? previousStatus.Version,
             previousStatus.ConfigurationName,
-            configuration.Value.Mode ?? previousStatus.Mode,
+            configuration.Value,
             trafficValue.UploadBytesPerSecond,
             trafficValue.DownloadBytesPerSecond,
             trafficValue.UploadBytes,
@@ -179,27 +176,27 @@ public sealed class MihomoControllerSnapshotReader
 
         return new MihomoControllerSnapshotData(
             status,
-            proxies.Succeeded ? proxies.Value.Groups : previousGroups,
-            proxies.Succeeded ? proxies.Value.Nodes : previousNodes,
+            proxies.Value.Groups,
+            proxies.Value.Nodes,
             connections.Value.Items,
             rules.Value.Items,
-            providers.Succeeded ? providers.Value.Providers : previousProviders,
-            providers.Succeeded ? providers.Value.RuleProviders : previousRuleProviders,
-            logs.Succeeded ? logs.Value : previousLogs,
+            proxyProviders.Value,
+            ruleProviders.Value,
+            logs.Value,
             errorMessage,
             lastConfirmedAt,
             connections.Value.Summary,
-            rules.Value.Summary);
-    }
+            rules.Value.Summary) { ResourceErrors = errors, FailedDemand = failedDemand };
 
-    private static void AddError<T>(
-        List<string> errors,
-        string resource,
-        ControllerResourceRead<T> result)
-    {
-        if (!result.Succeeded && !string.IsNullOrWhiteSpace(result.ErrorMessage))
+        void Observe<T>(string resource, ControllerResourceRead<T> sample, ControllerDataDemand resourceDemand = ControllerDataDemand.None)
         {
-            errors.Add($"{resource}：{result.ErrorMessage}");
+            if (sample.Succeeded) { return; }
+            string? detail = sample.ErrorMessage ?? previous?.ResourceErrors?.GetValueOrDefault(resource);
+            if (detail is not null)
+            {
+                (errors ??= new(StringComparer.Ordinal))[resource] = detail;
+                failedDemand |= resourceDemand;
+            }
         }
     }
 }

@@ -58,6 +58,13 @@ public static class RuntimeSnapshotAdapter
             new Uri($"http://127.0.0.1:{localControllerPort ?? settings.ControllerPort}/"),
             EndpointTransportSecurity.Loopback);
 
+        return ProjectCatalog(snapshot, settings, BuildEndpointList(localEndpoint, endpoints).AsReadOnly(), controllerGeneration, lastConfirmedAt);
+    }
+
+    // Both callers supply a validated catalog with the current loopback endpoint in slot zero.
+    internal static AppSnapshot ProjectCatalog(RuntimeSnapshot snapshot, AppSettings settings,
+        IReadOnlyList<EndpointDescriptor> endpoints, long controllerGeneration, DateTimeOffset? lastConfirmedAt = null)
+    {
         EndpointSessionState sessionState = snapshot.Core.State switch
         {
             CoreState.Validating or CoreState.Starting or CoreState.Restarting => EndpointSessionState.Connecting,
@@ -83,7 +90,7 @@ public static class RuntimeSnapshotAdapter
             snapshot.SubscriptionSchedules);
 
         ControllerSessionSnapshot controller = new(
-            localEndpoint,
+            endpoints[0],
             sessionState,
             controllerGeneration,
             lastConfirmedAt,
@@ -103,7 +110,7 @@ public static class RuntimeSnapshotAdapter
         return new AppSnapshot(
             localDevice,
             controller,
-            BuildEndpointList(localEndpoint, endpoints),
+            endpoints,
             settings.Language,
             settings.Theme,
             snapshot.ErrorMessage);
@@ -123,18 +130,7 @@ public static class RuntimeSnapshotAdapter
             _ => CoreState.Stopped
         };
 
-        return new CoreStatus(
-            state,
-            Version: null,
-            ConfigurationName: null,
-            ProxyMode.Rule,
-            UploadBytesPerSecond: 0,
-            DownloadBytesPerSecond: 0,
-            UploadBytes: 0,
-            DownloadBytes: 0,
-            ConnectionCount: 0,
-            MemoryBytes: 0,
-            controller.ErrorMessage);
+        return MihomoControllerSnapshotData.InitialStatus(state, error: controller.ErrorMessage);
     }
 
     private static List<EndpointDescriptor> BuildEndpointList(

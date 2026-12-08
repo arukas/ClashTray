@@ -47,125 +47,114 @@ public sealed class CoreUpdater : IDisposable
         }
     }
 
-    public async Task<string> DownloadAndInstallAsync(
-        CoreUpdateManifest manifest,
-        CancellationToken cancellationToken = default)
+    public Task<string> DownloadAndInstallAsync(CoreUpdateManifest manifest, CancellationToken cancellationToken = default) =>
+        DownloadAndInstallAsync(manifest, validateInstalled: null, cancellationToken);
+
+    internal async Task<string> DownloadAndInstallAsync(CoreUpdateManifest manifest,
+        Func<CancellationToken, Task>? validateInstalled, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(manifest);
         ValidateManifest(manifest);
         _permissions.PrepareDirectories(_paths, _managedUserSid);
 
-        string stagingRoot = Path.Combine(_paths.ProgramRoot, "core-update", Guid.NewGuid().ToString("N"));
+        await using CoreUpdateTransaction transaction = await CoreUpdateTransaction.OpenAsync(_paths, cancellationToken);
+        string stagingRoot = transaction.StagingDirectory;
         Directory.CreateDirectory(stagingRoot);
         string archivePath = Path.Combine(stagingRoot, "mihomo.zip");
         string extractedCorePath = Path.Combine(stagingRoot, "mihomo.exe");
-        string coreDirectory = _paths.CoreRoot;
         string targetPath = _paths.ManagedCoreExecutable;
         string metadataPath = _paths.ManagedCoreMetadata;
-        string candidatePath = targetPath + ".new";
-        string candidateMetadataPath = metadataPath + ".new";
+        string candidateMetadataPath = Path.Combine(stagingRoot, "manifest.json");
         string backupPath = targetPath + ".previous";
         string backupMetadataPath = metadataPath + ".previous";
-        bool coreReplaced = false;
-        bool metadataReplaced = false;
         bool coreExisted = File.Exists(targetPath);
         bool metadataExisted = File.Exists(metadataPath);
 
-        try
+        if (coreExisted || metadataExisted)
         {
-            if (coreExisted || metadataExisted)
+            if (!coreExisted || !metadataExisted)
             {
-                if (!coreExisted || !metadataExisted)
-                {
-                    throw new InvalidDataException("现有 Mihomo 核心不是 ClashTray 管理的核心，服务不会覆盖它。");
-                }
-
-                await ManagedCoreVerifier.ValidateAsync(_paths, cancellationToken);
+                throw new InvalidDataException("现有 Mihomo 核心不是 ClashTray 管理的核心，服务不会覆盖它。");
             }
-
-            using HttpResponseMessage response = await _httpClient.GetAsync(
-                manifest.DownloadUri,
-                HttpCompletionOption.ResponseHeadersRead,
-                cancellationToken);
-            response.EnsureSuccessStatusCode();
-            await DownloadToFileAsync(response.Content, archivePath, cancellationToken);
-
-            if (!string.IsNullOrEmpty(manifest.Sha256))
-            {
-                await using FileStream hashStream = File.OpenRead(archivePath);
-                string archiveHash = Convert.ToHexString(await SHA256.HashDataAsync(hashStream, cancellationToken));
-                if (!archiveHash.Equals(manifest.Sha256, StringComparison.OrdinalIgnoreCase))
-                {
-                    throw new InvalidDataException("Mihomo core checksum validation failed.");
-                }
-            }
-
-            using ZipArchive archive = await ZipFile.OpenReadAsync(archivePath, cancellationToken);
-            ZipArchiveEntry[] namedCoreEntries = archive.Entries
-                .Where(entry => string.Equals(entry.Name, OfficialArchiveExecutableName, StringComparison.OrdinalIgnoreCase))
-                .ToArray();
-            if (namedCoreEntries.Length != 1
-                || !namedCoreEntries[0].FullName.Equals(OfficialArchiveExecutableName, StringComparison.Ordinal))
-            {
-                throw new InvalidDataException(
-                    $"The Mihomo archive must contain exactly one root {OfficialArchiveExecutableName} entry.");
-            }
-
-            await ExtractEntryAsync(namedCoreEntries[0], extractedCorePath, cancellationToken);
-            ManagedCoreVerifier.ValidateWindowsAmd64Executable(extractedCorePath);
-            string executableHash;
-            await using (FileStream executable = File.OpenRead(extractedCorePath))
-            {
-                executableHash = Convert.ToHexString(await SHA256.HashDataAsync(executable, cancellationToken));
-            }
-
-            ManagedCoreMetadata metadata = new(
-                manifest.Version,
-                manifest.DownloadUri,
-                manifest.Sha256,
-                executableHash);
-            await File.WriteAllTextAsync(
-                candidateMetadataPath,
-                JsonSerializer.Serialize(metadata, JsonOptions),
-                cancellationToken);
-            File.Copy(extractedCorePath, candidatePath, overwrite: true);
-
-            ReplaceWithBackup(candidatePath, targetPath, backupPath);
-            coreReplaced = true;
-            ReplaceWithBackup(candidateMetadataPath, metadataPath, backupMetadataPath);
-            metadataReplaced = true;
-
-            _permissions.ProtectInstalledFiles(_paths, _managedUserSid, protectDirectory: true);
 
             await ManagedCoreVerifier.ValidateAsync(_paths, cancellationToken);
-            return targetPath;
         }
-        catch
+
+        using HttpResponseMessage response = await _httpClient.GetAsync(
+            manifest.DownloadUri,
+            HttpCompletionOption.ResponseHeadersRead,
+            cancellationToken);
+        response.EnsureSuccessStatusCode();
+        await DownloadToFileAsync(response.Content, archivePath, cancellationToken);
+
+        if (!string.IsNullOrEmpty(manifest.Sha256))
         {
-            TryDelete(candidatePath);
-            TryDelete(candidateMetadataPath);
-
-            if (coreReplaced)
+            await using FileStream hashStream = File.OpenRead(archivePath);
+            string archiveHash = Convert.ToHexString(await SHA256.HashDataAsync(hashStream, cancellationToken));
+            if (!archiveHash.Equals(manifest.Sha256, StringComparison.OrdinalIgnoreCase))
             {
-                RestoreReplacedFile(targetPath, backupPath, coreExisted);
+                throw new InvalidDataException("Mihomo core checksum validation failed.");
             }
-
-            if (metadataReplaced)
-            {
-                RestoreReplacedFile(metadataPath, backupMetadataPath, metadataExisted);
-            }
-
-            throw;
         }
-        finally
+
+        using ZipArchive archive = await ZipFile.OpenReadAsync(archivePath, cancellationToken);
+        ZipArchiveEntry[] namedCoreEntries = archive.Entries
+            .Where(entry => string.Equals(entry.Name, OfficialArchiveExecutableName, StringComparison.OrdinalIgnoreCase))
+            .ToArray();
+        if (namedCoreEntries.Length != 1
+            || !namedCoreEntries[0].FullName.Equals(OfficialArchiveExecutableName, StringComparison.Ordinal))
         {
-            TryDeleteDirectory(stagingRoot);
+            throw new InvalidDataException(
+                $"The Mihomo archive must contain exactly one root {OfficialArchiveExecutableName} entry.");
         }
+
+        await ExtractEntryAsync(namedCoreEntries[0], extractedCorePath, cancellationToken);
+        ManagedCoreVerifier.ValidateWindowsAmd64Executable(extractedCorePath);
+        string executableHash;
+        await using (FileStream executable = File.OpenRead(extractedCorePath))
+        {
+            executableHash = Convert.ToHexString(await SHA256.HashDataAsync(executable, cancellationToken));
+        }
+
+        ManagedCoreMetadata metadata = new(
+            manifest.Version,
+            manifest.DownloadUri,
+            manifest.Sha256,
+            executableHash);
+        await File.WriteAllTextAsync(
+            candidateMetadataPath,
+            JsonSerializer.Serialize(metadata, JsonOptions),
+            cancellationToken);
+        string previousCore = Path.Combine(stagingRoot, "previous.exe");
+        string previousMetadata = Path.Combine(stagingRoot, "previous.json");
+        if (coreExisted)
+        {
+            File.Copy(targetPath, previousCore);
+            File.Copy(metadataPath, previousMetadata);
+        }
+        await transaction.ApplyAsync(async () =>
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            transaction.Replace(targetPath, extractedCorePath);
+            transaction.Replace(metadataPath, candidateMetadataPath);
+            _permissions.ProtectInstalledFiles(_paths, _managedUserSid, protectDirectory: true);
+            await ManagedCoreVerifier.ValidateFilesAsync(_paths, targetPath, metadataPath,
+                requireExactManagedPaths: true, cancellationToken);
+            if (validateInstalled is not null) { await validateInstalled(cancellationToken); }
+            if (coreExisted)
+            {
+                transaction.Replace(backupPath, previousCore);
+                transaction.Replace(backupMetadataPath, previousMetadata);
+            }
+            cancellationToken.ThrowIfCancellationRequested();
+        });
+        return targetPath;
     }
 
     public async Task<string> RollbackLastInstallAsync(CancellationToken cancellationToken = default)
     {
         _permissions.PrepareDirectories(_paths, _managedUserSid);
+        await using CoreUpdateTransaction transaction = await CoreUpdateTransaction.OpenAsync(_paths, cancellationToken);
 
         string targetPath = _paths.ManagedCoreExecutable;
         string metadataPath = _paths.ManagedCoreMetadata;
@@ -185,38 +174,25 @@ public sealed class CoreUpdater : IDisposable
             backupMetadataPath,
             cancellationToken: cancellationToken);
 
-        string displacedPath = targetPath + ".failed";
-        string displacedMetadataPath = metadataPath + ".failed";
-        bool coreSwapped = false;
-        bool metadataSwapped = false;
-        try
+        string stagingRoot = transaction.StagingDirectory;
+        Directory.CreateDirectory(stagingRoot);
+        string executable = Path.Combine(stagingRoot, "previous.exe");
+        string metadata = Path.Combine(stagingRoot, "previous.json");
+        File.Copy(backupPath, executable);
+        File.Copy(backupMetadataPath, metadata);
+        await transaction.ApplyAsync(async () =>
         {
-            ReplaceFromBackup(backupPath, targetPath, displacedPath);
-            coreSwapped = true;
-            ReplaceFromBackup(backupMetadataPath, metadataPath, displacedMetadataPath);
-            metadataSwapped = true;
-            await ManagedCoreVerifier.ValidateAsync(_paths, cancellationToken);
-
+            cancellationToken.ThrowIfCancellationRequested();
+            transaction.Replace(targetPath, executable);
+            transaction.Replace(metadataPath, metadata);
             _permissions.ProtectInstalledFiles(_paths, _managedUserSid, protectDirectory: false);
-
-            TryDelete(displacedPath);
-            TryDelete(displacedMetadataPath);
-            return targetPath;
-        }
-        catch
-        {
-            if (metadataSwapped)
-            {
-                RestoreSwappedFile(metadataPath, backupMetadataPath, displacedMetadataPath);
-            }
-
-            if (coreSwapped)
-            {
-                RestoreSwappedFile(targetPath, backupPath, displacedPath);
-            }
-
-            throw;
-        }
+            await ManagedCoreVerifier.ValidateFilesAsync(_paths, targetPath, metadataPath,
+                requireExactManagedPaths: true, cancellationToken);
+            transaction.Remove(backupPath);
+            transaction.Remove(backupMetadataPath);
+            cancellationToken.ThrowIfCancellationRequested();
+        });
+        return targetPath;
     }
 
     public static void ValidateManifest(CoreUpdateManifest manifest)
@@ -294,67 +270,6 @@ public sealed class CoreUpdater : IDisposable
     private static bool IsAsciiHexDigit(char value) =>
         value is >= '0' and <= '9' or >= 'a' and <= 'f' or >= 'A' and <= 'F';
 
-    private static void ReplaceWithBackup(string candidatePath, string targetPath, string backupPath)
-    {
-        if (File.Exists(backupPath))
-        {
-            File.Delete(backupPath);
-        }
-
-        if (File.Exists(targetPath))
-        {
-            File.Replace(candidatePath, targetPath, backupPath, ignoreMetadataErrors: true);
-        }
-        else
-        {
-            File.Move(candidatePath, targetPath);
-        }
-    }
-
-    private static void ReplaceFromBackup(string backupPath, string targetPath, string displacedPath)
-    {
-        TryDelete(displacedPath);
-        if (File.Exists(targetPath))
-        {
-            File.Replace(backupPath, targetPath, displacedPath, ignoreMetadataErrors: true);
-        }
-        else
-        {
-            File.Move(backupPath, targetPath);
-        }
-    }
-
-    private static void RestoreSwappedFile(string targetPath, string backupPath, string displacedPath)
-    {
-        if (!File.Exists(displacedPath))
-        {
-            return;
-        }
-
-        TryDelete(backupPath);
-        if (File.Exists(targetPath))
-        {
-            File.Replace(displacedPath, targetPath, backupPath, ignoreMetadataErrors: true);
-        }
-        else
-        {
-            File.Move(displacedPath, targetPath);
-        }
-    }
-
-    private static void RestoreReplacedFile(string targetPath, string backupPath, bool targetExisted)
-    {
-        if (File.Exists(backupPath))
-        {
-            TryDelete(targetPath);
-            File.Move(backupPath, targetPath);
-        }
-        else if (!targetExisted)
-        {
-            TryDelete(targetPath);
-        }
-    }
-
     private static async Task DownloadToFileAsync(
         HttpContent content,
         string destinationPath,
@@ -366,31 +281,8 @@ public sealed class CoreUpdater : IDisposable
         }
 
         await using Stream input = await content.ReadAsStreamAsync(cancellationToken);
-        await using FileStream output = new FileStream(
-            destinationPath,
-            FileMode.CreateNew,
-            FileAccess.Write,
-            FileShare.None,
-            64 * 1024,
-            FileOptions.Asynchronous);
-        byte[] buffer = new byte[64 * 1024];
-        long totalBytes = 0;
-        while (true)
-        {
-            int count = await input.ReadAsync(buffer.AsMemory(), cancellationToken);
-            if (count == 0)
-            {
-                return;
-            }
-
-            if (totalBytes > MaxArchiveBytes - count)
-            {
-                throw new InvalidDataException("The Mihomo archive exceeds the maximum allowed size.");
-            }
-
-            await output.WriteAsync(buffer.AsMemory(0, count), cancellationToken);
-            totalBytes += count;
-        }
+        await WriteNewFileAsync(input, destinationPath, MaxArchiveBytes,
+            "The Mihomo archive exceeds the maximum allowed size.", cancellationToken).ConfigureAwait(false);
     }
 
     private static async Task ExtractEntryAsync(
@@ -404,6 +296,13 @@ public sealed class CoreUpdater : IDisposable
         }
 
         await using Stream input = await entry.OpenAsync(cancellationToken);
+        await WriteNewFileAsync(input, destinationPath, MaxExecutableBytes,
+            "The Mihomo executable entry exceeds the maximum allowed size.", cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async Task WriteNewFileAsync(
+        Stream input, string destinationPath, long limit, string limitMessage, CancellationToken cancellationToken)
+    {
         await using FileStream output = new FileStream(
             destinationPath,
             FileMode.CreateNew,
@@ -411,57 +310,7 @@ public sealed class CoreUpdater : IDisposable
             FileShare.None,
             64 * 1024,
             FileOptions.Asynchronous);
-        byte[] buffer = new byte[64 * 1024];
-        long totalBytes = 0;
-        while (true)
-        {
-            int count = await input.ReadAsync(buffer.AsMemory(), cancellationToken);
-            if (count == 0)
-            {
-                return;
-            }
-
-            if (totalBytes > MaxExecutableBytes - count)
-            {
-                throw new InvalidDataException("The Mihomo executable entry exceeds the maximum allowed size.");
-            }
-
-            await output.WriteAsync(buffer.AsMemory(0, count), cancellationToken);
-            totalBytes += count;
-        }
+        await BoundedStreamCopy.CopyAsync(input, output, limit, limitMessage, cancellationToken).ConfigureAwait(false);
     }
 
-    private static void TryDelete(string path)
-    {
-        try
-        {
-            if (File.Exists(path))
-            {
-                File.Delete(path);
-            }
-        }
-        catch (IOException)
-        {
-        }
-        catch (UnauthorizedAccessException)
-        {
-        }
-    }
-
-    private static void TryDeleteDirectory(string path)
-    {
-        try
-        {
-            if (Directory.Exists(path))
-            {
-                Directory.Delete(path, recursive: true);
-            }
-        }
-        catch (IOException)
-        {
-        }
-        catch (UnauthorizedAccessException)
-        {
-        }
-    }
 }

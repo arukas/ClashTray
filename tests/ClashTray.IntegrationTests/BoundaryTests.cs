@@ -1,3 +1,4 @@
+using ClashTray.Testing;
 using ClashTray.Contracts;
 using ClashTray.Core;
 using ClashTray.Service;
@@ -113,7 +114,8 @@ public sealed class BoundaryTests
     [TestMethod]
     public async Task ServiceRejectsCoreOutsideManagedProgramDataLocation()
     {
-        string root = Path.Combine(Path.GetTempPath(), "ClashTrayIntegrationTests", Guid.NewGuid().ToString("N"));
+        await using TestFixtureDirectory fixtureDirectory = new();
+        string root = fixtureDirectory.Root;
         AppPaths paths = new AppPaths(Path.Combine(root, "local"), Path.Combine(root, "program"));
         paths.EnsureDirectories();
         string runtimeDirectory = Path.Combine(paths.RuntimeRoot, "mihomo");
@@ -124,34 +126,28 @@ public sealed class BoundaryTests
         Directory.CreateDirectory(Path.GetDirectoryName(localCore)!);
         File.Copy(Environment.ProcessPath!, localCore);
 
-        try
-        {
-            await using ServiceRuntimeController controller = CreateIsolatedController(paths);
-            ServiceRequest request = new ServiceRequest(
-                Guid.NewGuid(),
-                ServiceCommand.StartCore,
-                JsonSerializer.Serialize(new ServiceCorePayload(
-                    configurationPath,
-                    runtimeDirectory,
-                    9090,
-                    string.Empty)),
-                ProtocolVersion: ServiceProtocol.CurrentVersion);
+        await using ServiceRuntimeController controller = CreateIsolatedController(paths);
+        ServiceRequest request = new ServiceRequest(
+            Guid.NewGuid(),
+            ServiceCommand.StartCore,
+            JsonSerializer.Serialize(new ServiceCorePayload(
+                configurationPath,
+                runtimeDirectory,
+                9090,
+                string.Empty)),
+            ProtocolVersion: ServiceProtocol.CurrentVersion);
 
-            ServiceResponse response = await controller.HandleAsync(request, CancellationToken.None);
+        ServiceResponse response = await controller.HandleAsync(request, CancellationToken.None);
 
-            Assert.IsFalse(response.Succeeded);
-            StringAssert.Contains(response.Error, "受管 Mihomo 核心校验失败", StringComparison.Ordinal);
-        }
-        finally
-        {
-            Directory.Delete(root, recursive: true);
-        }
+        Assert.IsFalse(response.Succeeded);
+        StringAssert.Contains(response.Error, "受管 Mihomo 核心校验失败", StringComparison.Ordinal);
     }
 
     [TestMethod]
     public async Task ServiceRejectsManagedCoreWithUnapprovedSourceMetadata()
     {
-        string root = Path.Combine(Path.GetTempPath(), "ClashTrayIntegrationTests", Guid.NewGuid().ToString("N"));
+        await using TestFixtureDirectory fixtureDirectory = new();
+        string root = fixtureDirectory.Root;
         AppPaths paths = new AppPaths(Path.Combine(root, "local"), Path.Combine(root, "program"));
         paths.EnsureDirectories();
         string runtimeDirectory = Path.Combine(paths.RuntimeRoot, "mihomo");
@@ -169,27 +165,20 @@ public sealed class BoundaryTests
             paths.ManagedCoreMetadata,
             JsonSerializer.Serialize(metadata));
 
-        try
-        {
-            await using ServiceRuntimeController controller = CreateIsolatedController(paths);
-            ServiceRequest request = new ServiceRequest(
-                Guid.NewGuid(),
-                ServiceCommand.StartCore,
-                JsonSerializer.Serialize(new ServiceCorePayload(
-                    configurationPath,
-                    runtimeDirectory,
-                    9090,
-                    string.Empty)),
-                ProtocolVersion: ServiceProtocol.CurrentVersion);
+        await using ServiceRuntimeController controller = CreateIsolatedController(paths);
+        ServiceRequest request = new ServiceRequest(
+            Guid.NewGuid(),
+            ServiceCommand.StartCore,
+            JsonSerializer.Serialize(new ServiceCorePayload(
+                configurationPath,
+                runtimeDirectory,
+                9090,
+                string.Empty)),
+            ProtocolVersion: ServiceProtocol.CurrentVersion);
 
-            ServiceResponse response = await controller.HandleAsync(request, CancellationToken.None);
+        ServiceResponse response = await controller.HandleAsync(request, CancellationToken.None);
 
-            Assert.IsFalse(response.Succeeded);
-            StringAssert.Contains(response.Error, "受管 Mihomo 核心校验失败", StringComparison.Ordinal);
-        }
-        finally
-        {
-            Directory.Delete(root, recursive: true);
-        }
+        Assert.IsFalse(response.Succeeded);
+        StringAssert.Contains(response.Error, "受管 Mihomo 核心校验失败", StringComparison.Ordinal);
     }
 }

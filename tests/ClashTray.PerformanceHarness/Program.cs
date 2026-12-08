@@ -4,6 +4,30 @@ using System.Text;
 using ClashTray.Contracts;
 using ClashTray.Core;
 
+if (args.Contains("--endpoint-rows", StringComparer.Ordinal))
+{
+    ClashTray.PerformanceHarness.RefreshPathBenchmark.RunEndpointRows();
+    return;
+}
+
+if (args.Contains("--catalog-snapshot", StringComparer.Ordinal))
+{
+    await ClashTray.PerformanceHarness.RefreshPathBenchmark.RunCatalogAsync();
+    return;
+}
+
+if (args.Contains("--profile-lookup", StringComparer.Ordinal))
+{
+    await ClashTray.PerformanceHarness.ProfileLookupBenchmark.RunAsync();
+    return;
+}
+
+if (args.Contains("--refresh-paths", StringComparer.Ordinal))
+{
+    ClashTray.PerformanceHarness.RefreshPathBenchmark.Run();
+    return;
+}
+
 if (args.Contains("--listener-ownership", StringComparer.Ordinal))
 {
     ClashTray.PerformanceHarness.ListenerOwnershipBenchmark.Run();

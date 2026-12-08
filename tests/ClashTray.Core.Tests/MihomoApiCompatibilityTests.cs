@@ -367,6 +367,40 @@ public sealed class MihomoApiCompatibilityTests
     }
 
     [TestMethod]
+    [DataRow("GET")]
+    [DataRow("POST")]
+    [DataRow("PUT")]
+    [DataRow("PATCH")]
+    [DataRow("DELETE")]
+    public async Task EveryRestVerbStopsReadingAtTheFirstExcessByte(string verb)
+    {
+        foreach (int limit in new[] { 1, 47, 256 })
+        {
+            using ChunkedStream stream = new(new byte[4096], 127, holdOpen: false);
+            using StreamingHandler handler = new(stream);
+            using HttpClient client = new(handler, disposeHandler: false);
+            MihomoApiClient api = new(client, new Uri("http://127.0.0.1:9090/"), "", maxJsonResponseBytes: limit);
+            await Assert.ThrowsExactlyAsync<InvalidDataException>(async () =>
+            {
+                if (verb == "DELETE")
+                {
+                    await api.DeleteAsync("/test");
+                    return;
+                }
+                using JsonDocument response = await (verb switch
+                {
+                    "GET" => api.GetAsync("/test"),
+                    "POST" => api.PostAsync("/test"),
+                    "PUT" => api.PutAsync("/test", new { }),
+                    "PATCH" => api.PatchAsync("/test", new { }),
+                    _ => throw new ArgumentOutOfRangeException(nameof(verb))
+                });
+            });
+            Assert.AreEqual(limit + 1L, stream.Position, $"{verb}, limit={limit}");
+        }
+    }
+
+    [TestMethod]
     public async Task ApiRejectsOversizedJsonResponse()
     {
         using OversizedResponseHandler oversizedHandler = new OversizedResponseHandler();

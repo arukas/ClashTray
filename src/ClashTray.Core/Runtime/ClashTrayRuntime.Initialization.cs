@@ -5,42 +5,90 @@ namespace ClashTray.Core;
 
 public sealed partial class ClashTrayRuntime
 {
-    [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Startup recovery converts journal cleanup, backup restore, and health-confirmation failures into degraded-state messages so initialization always completes.")]
     public async Task InitializeAsync(CancellationToken cancellationToken = default)
     {
-        LocalCoreShutdownJournalResult localCoreRecovery = await _localCoreShutdownJournal.RecoverPendingStopAsync(
-            _localCoreRecoveryAction,
-            cancellationToken);
-        SettingsLoadResult settingsLoad = await _settingsCommits.LoadWithStatusAsync(cancellationToken);
-        _settings = settingsLoad.Settings;
-        await RecoverPendingSettingsAsync(cancellationToken, initializing: true);
-        await LoadEndpointCatalogAsync(cancellationToken);
+        using CancellationTokenSource lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _runtimeCts.Token);
+        cancellationToken = lifetime.Token;
+        LocalCoreShutdownJournalResult localCoreRecovery;
+        SettingsLoadResult settingsLoad;
+        ConfigurationRecoveryState recoveryState;
+        using (OperationGate.Lease lease = await _operationLock.AcquireAsync(cancellationToken))
+        {
+            localCoreRecovery = await _localCoreShutdownJournal.RecoverPendingStopAsync(
+                _localCoreRecoveryAction,
+                cancellationToken);
+            settingsLoad = await _settingsCommits.LoadWithStatusAsync(cancellationToken);
+            _settings = settingsLoad.Settings;
+            await RecoverPendingSettingsAsync(cancellationToken, initializing: true);
+            await LoadEndpointCatalogAsync(cancellationToken);
+            recoveryState = await RecoverLocalStateAsync(lease, localCoreRecovery.Succeeded,
+                settingsLoad.MayHaveLegacySelection, cancellationToken);
+        }
+
+        await _networkSwitchRuntimeController.InitializeAsync(cancellationToken);
+
+        if (settingsLoad.Status is SettingsLoadStatus.Recovered
+            or SettingsLoadStatus.ReadFailed
+            or SettingsLoadStatus.RecoveryFailed)
+        {
+            _stateStore.Update(snapshot => snapshot with { ErrorMessage = settingsLoad.Message });
+            Publish();
+        }
+
+        if (!localCoreRecovery.Succeeded)
+        {
+            string message = $"上次退出后的本地核心恢复未确认：{localCoreRecovery.Detail ?? "原因未知"}；本次启动已跳过自动启动。";
+            _stateStore.Update(snapshot => snapshot with { ErrorMessage = message });
+            Publish();
+        }
+
+        if (!string.IsNullOrWhiteSpace(recoveryState.Message))
+        {
+            _stateStore.Update(snapshot => snapshot with { ErrorMessage = recoveryState.Message });
+            Publish();
+        }
+
+        _subscriptionScheduler.Start();
+    }
+
+    [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Startup recovery converts journal cleanup, backup restore, and health-confirmation failures into degraded-state messages so initialization always completes.")]
+    private async Task<ConfigurationRecoveryState> RecoverLocalStateAsync(
+        OperationGate.Lease lease, bool allowAutomaticStart, bool mayHaveLegacySelection, CancellationToken cancellationToken)
+    {
         ConfigurationStartupRecovery recovery = new(
             _configurationStore, _configurationSwitchJournalStore, _settingsCommits,
-            new ConfigurationRecoveryCoreOperations(StartCoreAsync, StopCoreAsync, RestartCoreAsync, IsCoreHealthy));
+            new ConfigurationRecoveryCoreOperations(token => StartCoreCoreAsync(lease, token),
+                token => StopCoreCoreAsync(lease, token), token => RestartCoreCoreAsync(lease, token), IsCoreHealthy));
         ConfigurationRecoveryState recoveryState = await recovery.PrepareAsync(cancellationToken);
         IReadOnlyList<ConfigurationProfile> storedConfigurations =
             await _configurationStore.ListAsync(cancellationToken);
 
-        string? activeConfigurationId = _settings.ActiveConfigurationId
-            ?? storedConfigurations.FirstOrDefault(configuration => configuration.IsActive)?.Id;
-        ConfigurationProfile[] configurations = storedConfigurations
-            .Select(configuration => configuration with
-            {
-                IsActive = string.Equals(configuration.Id, activeConfigurationId, StringComparison.OrdinalIgnoreCase)
-            })
-            .ToArray();
-        _stateStore.Update(snapshot => snapshot with
+        if (mayHaveLegacySelection && _settings.ActiveConfigurationId is null && _settingsCommits.Failure is null
+            && recoveryState is { Journal: null, ContentRestored: true, SelectionRestored: true }
+            && storedConfigurations.FirstOrDefault(profile => profile.IsActive) is { } legacy)
         {
-            Configurations = configurations,
+            // Replay may already have saved an explicit empty selection. Consult the resulting file.
+            SettingsLoadResult loaded = await _settingsCommits.LoadWithStatusAsync(cancellationToken);
+            if (loaded.MayHaveLegacySelection && loaded.Settings.ActiveConfigurationId is null)
+            {
+                try { await SaveConfigurationSelectionAsync(legacy.Id, cancellationToken); }
+                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException)
+                {
+                    recoveryState = recoveryState with { SelectionRestored = false,
+                        Message = $"无法保存旧版配置选择：{ErrorSanitizer.Sanitize(exception)}" };
+                }
+            }
+        }
+        _stateStore.Update(snapshot => ApplyConfigurationSelection(snapshot with
+        {
             Core = snapshot.Core with
             {
                 State = _coreDiscovery.FindExecutable() is null ? CoreState.Missing : CoreState.Stopped,
                 Version = FindCoreVersion()
             },
             SystemProxy = _localDevice.DetectSystemProxyState()
-        });
-        await ApplyProgramOverridesWithLeaseAsync(coreRunning: false, cancellationToken: cancellationToken);
+        }, storedConfigurations));
+        await ApplyProgramOverridesAsync(coreRunning: false, lease, cancellationToken);
         try
         {
             ServiceResponse serviceStatus = await _localDevice.GetStatusAsync(cancellationToken);
@@ -80,9 +128,7 @@ public sealed partial class ClashTrayRuntime
                         MarkCoreHealthUnconfirmed("初始化", exception);
                     }
 
-                    await ApplyProgramOverridesWithLeaseAsync(
-                        coreRunning: IsCoreHealthy(),
-                        cancellationToken: cancellationToken);
+                    await ApplyProgramOverridesAsync(IsCoreHealthy(), lease, cancellationToken);
                     StartPolling();
                     StartOptionalRefreshInBackground(_api);
                 }
@@ -96,39 +142,17 @@ public sealed partial class ClashTrayRuntime
         }
         Publish();
 
-        if (localCoreRecovery.Succeeded
+        if (allowAutomaticStart
+            && recoveryState.ContentRestored && recoveryState.SelectionRestored
             && recoveryState.Journal is null
             && ShouldAutomaticallyStartCore(
                 _settings,
-                configurations.Any(configuration => configuration.IsActive),
+                Snapshot.Configurations.Any(configuration => configuration.IsActive),
                 Snapshot.Core.State))
         {
-            await StartCoreAsync(cancellationToken);
+            await StartCoreCoreAsync(lease, cancellationToken);
         }
 
-        await _networkSwitchRuntimeController.InitializeAsync(cancellationToken);
-
-        if (settingsLoad.Status is SettingsLoadStatus.Recovered
-            or SettingsLoadStatus.ReadFailed
-            or SettingsLoadStatus.RecoveryFailed)
-        {
-            _stateStore.Update(snapshot => snapshot with { ErrorMessage = settingsLoad.Message });
-            Publish();
-        }
-
-        if (!localCoreRecovery.Succeeded)
-        {
-            string message = $"上次退出后的本地核心恢复未确认：{localCoreRecovery.Detail ?? "原因未知"}；本次启动已跳过自动启动。";
-            _stateStore.Update(snapshot => snapshot with { ErrorMessage = message });
-            Publish();
-        }
-
-        if (!string.IsNullOrWhiteSpace(recoveryState.Message))
-        {
-            _stateStore.Update(snapshot => snapshot with { ErrorMessage = recoveryState.Message });
-            Publish();
-        }
-
-        _subscriptionScheduler.Start();
+        return recoveryState;
     }
 }

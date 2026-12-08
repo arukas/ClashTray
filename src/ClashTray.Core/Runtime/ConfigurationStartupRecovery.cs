@@ -27,20 +27,17 @@ internal sealed class ConfigurationStartupRecovery(
     [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Failed replay retains its evidence and suppresses automatic network enables while service observation continues.")]
     public async Task<ConfigurationRecoveryState> PrepareAsync(CancellationToken cancellationToken)
     {
-        ConfigurationSwitchJournalLoadResult loaded = await journals.LoadAsync(cancellationToken).ConfigureAwait(false);
+        ConfigurationSwitchJournalLoadResult loaded = await journals.LoadPendingAsync(cancellationToken).ConfigureAwait(false);
         ConfigurationSwitchJournal? journal = loaded.Journal;
         string? message = loaded.Message;
         bool contentRestored = true;
         bool selectionRestored = true;
-        if (journal is { Stage: ConfigurationSwitchStage.Committed })
+        if (journal is null || journal.OnlyCleanupRemains)
         {
-            try { await ClearAsync(journal).ConfigureAwait(false); }
-            catch (Exception exception)
-            { message = $"配置切换已完成，但无法清理恢复记录：{ErrorSanitizer.Sanitize(exception)}"; }
-            return new(null, true, true, message);
+            bool readable = journal is not null || message is null || loaded.WasQuarantined;
+            return new(null, readable, readable, message);
         }
 
-        if (journal is null) { return new(null, true, true, message); }
         if (journal.ContentBackupId is Guid backupId)
         {
             try
@@ -90,8 +87,7 @@ internal sealed class ConfigurationStartupRecovery(
             { return state with { Message = "配置切换恢复记录仍未完成，旧核心未能通过健康检查。" }; }
         }
 
-        await ClearAsync(journal).ConfigureAwait(false);
-        return state with { Journal = null };
+        return await FinishRollbackAsync(state, journal).ConfigureAwait(false);
     }
 
     public async Task<ConfigurationRecoveryState> DeferAsync(ConfigurationRecoveryState state)
@@ -99,8 +95,7 @@ internal sealed class ConfigurationStartupRecovery(
         if (state.Journal is not { } journal) { return state; }
         if (!journal.PreviousCoreWasRunning && state.ContentRestored && state.SelectionRestored)
         {
-            await ClearAsync(journal).ConfigureAwait(false);
-            return state with { Journal = null };
+            return await FinishRollbackAsync(state, journal).ConfigureAwait(false);
         }
         return state with { Message = "配置切换恢复记录仍未完成，服务状态暂时无法确认。" };
     }
@@ -126,10 +121,19 @@ internal sealed class ConfigurationStartupRecovery(
         return message;
     }
 
-    private async Task ClearAsync(ConfigurationSwitchJournal journal)
+    private async Task<ConfigurationRecoveryState> FinishRollbackAsync(ConfigurationRecoveryState state, ConfigurationSwitchJournal journal)
     {
-        await journals.ClearAsync().ConfigureAwait(false);
-        if (journal.ContentBackupId is Guid backupId)
-        { await configurations.ClearPersistentBackupAsync(backupId).ConfigureAwait(false); }
+        ConfigurationSwitchJournal terminal = journal.WithStage(ConfigurationSwitchStage.RolledBack);
+        try
+        {
+            await journals.SaveAsync(terminal, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return state with { Message = $"旧配置已恢复，无法保存恢复结果：{ErrorSanitizer.Sanitize(exception)}" };
+        }
+
+        string? warning = await journals.TryClearCompletedAsync(terminal).ConfigureAwait(false);
+        return state with { Journal = null, Message = warning ?? state.Message };
     }
 }

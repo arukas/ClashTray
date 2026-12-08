@@ -3,9 +3,13 @@ using ClashTray.Contracts;
 
 namespace ClashTray.Core;
 
-internal sealed record ModeIntent(ProxyMode Mode, bool RouteToRemote, EndpointCommandTarget Target);
+internal sealed record ModeIntent(ProxyMode Mode, bool RouteToRemote, EndpointCommandTarget Target) : MutationRefreshScope;
 
-internal sealed record ProxySelectionIntent(string Group, string Proxy, EndpointCommandTarget Target);
+internal sealed record ProxySelectionIntent(string Group, string Proxy, EndpointCommandTarget Target) : MutationRefreshScope
+{
+    internal bool IsConfirmedBy(IReadOnlyList<ProxyGroup> groups) =>
+        groups.Any(item => item.Name == Group && item.Current == Proxy);
+}
 
 /// <summary>
 /// Executes one controller mutation against the active local or remote
@@ -140,12 +144,12 @@ internal sealed class ProxyOperationCoordinator
                 EndpointCommand.SwitchMode,
                 "模式切换期间核心会话已切换，请重试。",
                 "远程端点模式切换结果无法确认，请重试。",
-                (api, _, token) => api.SetModeAsync(intent.Mode, token),
-                (session, token) => session.Api.SetModeAsync(intent.Mode, token),
+                (api, _, token) => MihomoApiClient.DisposeResponseAsync(api.SetModeAsync(intent.Mode, token)),
+                (session, token) => MihomoApiClient.DisposeResponseAsync(session.Api.SetModeAsync(intent.Mode, token)),
                 intent.Target,
                 routeToRemote: intent.RouteToRemote,
                 includeRulesAndProviders: true,
-                refreshScope: MutationRefreshScope.Mode,
+                refreshScope: intent,
                 cancellationToken: cancellationToken);
         }
 
@@ -173,7 +177,7 @@ internal sealed class ProxyOperationCoordinator
             {
                 // Keep the intent table bounded even if a remote endpoint
                 // returns attacker-controlled group names over time.
-                if (!TrimIdleLatestOperations(_proxyOperations))
+                if (!TrimIdleOperations(_proxyOperations, static operation => operation.IsBusy))
                 {
                     throw new OperationBusyException("节点");
                 }
@@ -201,7 +205,7 @@ internal sealed class ProxyOperationCoordinator
     [System.Diagnostics.CodeAnalysis.SuppressMessage(
         "Design",
         "CA1031",
-        Justification = "A failed best-effort connection cleanup after a successful node switch is captured into disconnectException and surfaced as a typed InvalidOperationException; it must not fault the mutation itself.")]
+        Justification = "A failed optional connection cleanup is reported as partial success after the node selection has been confirmed.")]
     private async Task<ProxySelectionIntent> SelectProxyIntentCoreAsync(
         ProxySelectionIntent intent,
         CancellationToken cancellationToken)
@@ -211,7 +215,7 @@ internal sealed class ProxyOperationCoordinator
             string? previousProxy = _stateStore.Snapshot.ProxyGroups
                 .FirstOrDefault(item => string.Equals(item.Name, intent.Group, StringComparison.Ordinal))
                 ?.Current;
-            Exception? disconnectException = null;
+            MihomoApiClient? localApi = null;
             bool selectionChanged = previousProxy is not null
                 && !string.Equals(previousProxy, intent.Proxy, StringComparison.Ordinal);
 
@@ -219,60 +223,38 @@ internal sealed class ProxyOperationCoordinator
                 EndpointCommand.SwitchProxy,
                 "节点切换期间核心会话已切换，请重新选择节点。",
                 "远程端点节点切换结果无法确认，请重试。",
-                async (api, generation, token) =>
+                async (api, _, token) =>
                 {
-                    await api.SelectProxyAsync(intent.Group, intent.Proxy, token);
-                    _controllerGuard.EnsureSession(
-                        api,
-                        generation,
-                        "节点切换期间核心会话已切换，请重新选择节点。");
-                    if (_settingsAccessor().DisconnectConnectionsAfterProxySwitch && selectionChanged)
-                    {
-                        try
-                        {
-                            _controllerGuard.EnsureCommand(
-                                api,
-                                generation,
-                                EndpointCommand.CloseConnection,
-                                "节点切换期间核心会话已切换，请重新选择节点。");
-                            await api.CloseAllConnectionsAsync(token);
-                        }
-                        catch (OperationCanceledException)
-                        {
-                            throw;
-                        }
-                        catch (Exception exception)
-                        {
-                            _controllerGuard.EnsureSession(
-                                api,
-                                generation,
-                                "节点切换期间核心会话已切换，请重新选择节点。");
-                            disconnectException = exception;
-                            _logs.AddApplicationLog(new LogEntry(
-                                DateTimeOffset.UtcNow,
-                                "ClashTray",
-                                "error",
-                                $"节点已切换，但未能断开旧连接：{ErrorSanitizer.Sanitize(exception)}"));
-                        }
-                    }
+                    using JsonDocument response = await api.SelectProxyAsync(intent.Group, intent.Proxy, token);
+                    localApi = api;
                 },
-                (session, token) => session.Api.SelectProxyAsync(intent.Group, intent.Proxy, token),
+                (session, token) => MihomoApiClient.DisposeResponseAsync(session.Api.SelectProxyAsync(intent.Group, intent.Proxy, token)),
                 intent.Target,
                 routeToRemote: true,
                 includeRulesAndProviders: true,
-                refreshScope: MutationRefreshScope.ProxySelection,
+                refreshScope: intent,
                 cancellationToken: cancellationToken);
 
-            if (disconnectException is not null)
+            if (localApi is not null && selectionChanged && _settingsAccessor().DisconnectConnectionsAfterProxySwitch)
             {
-                const string message = "节点已切换，但未能断开旧连接。";
-                _stateStore.Update(snapshot => snapshot with
+                const string stale = "节点切换期间核心会话已切换，请重新选择节点。";
+                if (_captureActiveTarget() != intent.Target) { throw new InvalidOperationException(stale); }
+                try
                 {
-                    ErrorMessage = message,
-                    Logs = _logs.Snapshot()
-                });
-                _publish();
-                throw new InvalidOperationException(message, disconnectException);
+                    _controllerGuard.EnsureCommand(localApi, intent.Target.Generation, EndpointCommand.CloseConnection, stale);
+                    await localApi.CloseAllConnectionsAsync(cancellationToken);
+                    _controllerGuard.EnsureSession(localApi, intent.Target.Generation, stale);
+                }
+                catch (Exception exception) when (exception is not OperationCanceledException)
+                {
+                    _controllerGuard.EnsureSession(localApi, intent.Target.Generation, stale);
+                    const string message = "节点已切换，但未能断开旧连接。";
+                    _logs.AddApplicationLog(new LogEntry(DateTimeOffset.UtcNow, "ClashTray", "error",
+                        $"节点已切换，但未能断开旧连接：{ErrorSanitizer.Sanitize(exception)}"));
+                    _stateStore.Update(snapshot => snapshot with { ErrorMessage = message, Logs = _logs.Snapshot() });
+                    _publish();
+                    throw new InvalidOperationException(message, exception);
+                }
             }
         }
 
@@ -294,7 +276,7 @@ internal sealed class ProxyOperationCoordinator
         {
             if (!_proxyDelayOperations.TryGetValue(proxy, out SingleFlightOperation<int?>? operation))
             {
-                if (!TrimIdleOperations(_proxyDelayOperations))
+                if (!TrimIdleOperations(_proxyDelayOperations, static operation => operation.IsBusy))
                 {
                     throw new OperationBusyException("节点测速");
                 }
@@ -333,12 +315,7 @@ internal sealed class ProxyOperationCoordinator
                     "测速期间远程端点会话已切换，请重新测速。");
             }
 
-            int? remoteDelay = remoteResponse.RootElement.TryGetProperty(
-                    "delay",
-                    out JsonElement remoteDelayElement)
-                && remoteDelayElement.TryGetInt32(out int remoteMilliseconds)
-                ? remoteMilliseconds
-                : null;
+            int? remoteDelay = MihomoDataParser.ParseDelay(remoteResponse.RootElement);
             if (!await _remoteRefresh.RefreshSnapshotAsync(
                     remoteSession,
                     remoteStatus,
@@ -365,13 +342,7 @@ internal sealed class ProxyOperationCoordinator
             5000,
             cancellationToken);
         _controllerGuard.EnsureSession(api, generation, "测速期间核心会话已切换，请重新测速。");
-        if (response.RootElement.TryGetProperty("delay", out JsonElement delay)
-            && delay.TryGetInt32(out int milliseconds))
-        {
-            return milliseconds;
-        }
-
-        return null;
+        return MihomoDataParser.ParseDelay(response.RootElement);
     }
 
     public Task<IReadOnlyDictionary<string, int?>> TestProxyGroupDelayAsync(
@@ -391,7 +362,7 @@ internal sealed class ProxyOperationCoordinator
         {
             if (!_proxyGroupDelayOperations.TryGetValue(group, out SingleFlightOperation<IReadOnlyDictionary<string, int?>>? operation))
             {
-                if (!TrimIdleOperations(_proxyGroupDelayOperations))
+                if (!TrimIdleOperations(_proxyGroupDelayOperations, static operation => operation.IsBusy))
                 {
                     throw new OperationBusyException("代理组测速");
                 }
@@ -457,7 +428,7 @@ internal sealed class ProxyOperationCoordinator
         return delays;
     }
 
-    private static bool TrimIdleOperations<T>(Dictionary<string, SingleFlightOperation<T>> operations)
+    private static bool TrimIdleOperations<T>(Dictionary<string, T> operations, Func<T, bool> isBusy)
     {
         const int MaxRetainedOperations = 256;
         if (operations.Count < MaxRetainedOperations)
@@ -466,28 +437,7 @@ internal sealed class ProxyOperationCoordinator
         }
 
         string? idleKey = operations
-            .FirstOrDefault(entry => !entry.Value.IsBusy)
-            .Key;
-        if (idleKey is not null)
-        {
-            operations.Remove(idleKey);
-            return true;
-        }
-
-        return false;
-    }
-
-    private static bool TrimIdleLatestOperations(
-        Dictionary<string, LatestWinsOperation<ProxySelectionIntent>> operations)
-    {
-        const int MaxRetainedOperations = 256;
-        if (operations.Count < MaxRetainedOperations)
-        {
-            return true;
-        }
-
-        string? idleKey = operations
-            .FirstOrDefault(entry => !entry.Value.IsBusy)
+            .FirstOrDefault(entry => !isBusy(entry.Value))
             .Key;
         if (idleKey is not null)
         {

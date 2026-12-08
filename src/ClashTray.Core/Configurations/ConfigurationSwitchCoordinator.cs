@@ -63,7 +63,10 @@ public sealed record ConfigurationSwitchResult(
     ConfigurationSwitchStage Stage,
     ErrorCode ErrorCode,
     Exception? Failure = null,
-    Exception? RollbackFailure = null);
+    Exception? RollbackFailure = null)
+{
+    public string? CleanupWarning { get; init; }
+}
 
 public interface IConfigurationSwitchOperations
 {
@@ -120,8 +123,9 @@ public sealed class ConfigurationSwitchContext
         ConfigurationSwitchStage stage,
         CancellationToken cancellationToken = default)
     {
-        Journal = Journal.WithStage(stage);
-        await _persistJournalAsync(Journal, cancellationToken);
+        ConfigurationSwitchJournal next = Journal.WithStage(stage);
+        await _persistJournalAsync(next, cancellationToken);
+        Journal = next;
     }
 }
 
@@ -150,17 +154,31 @@ public sealed class ConfigurationSwitchCoordinator : IAsyncDisposable
         await _operationLock.WaitAsync(cancellationToken);
         try
         {
+            ConfigurationSwitchJournalLoadResult pending = await _journalStore.LoadPendingAsync(cancellationToken);
+            ConfigurationSwitchJournal? prepared = pending.Journal;
+            if ((pending.Message is not null && !pending.WasQuarantined)
+                || (prepared is not null && (prepared.OperationId != request.OperationId
+                    || prepared.Stage != ConfigurationSwitchStage.Prepared || prepared.Source != request.Source
+                    || !string.Equals(prepared.CandidateConfigurationId, request.TargetConfigurationId, StringComparison.OrdinalIgnoreCase))))
+            {
+                return new ConfigurationSwitchResult(request.OperationId, ConfigurationSwitchOutcome.Rejected,
+                    prepared?.Stage ?? ConfigurationSwitchStage.Prepared, ErrorCode.ConfigurationSwitchRecoveryRequired,
+                    pending.Message is null ? null : new InvalidOperationException(pending.Message));
+            }
+
             if (!request.ForceApply
                 && string.Equals(
                     operations.CurrentConfigurationId,
                     request.TargetConfigurationId,
                     StringComparison.OrdinalIgnoreCase))
             {
-                return new ConfigurationSwitchResult(
-                    request.OperationId,
-                    ConfigurationSwitchOutcome.NoOp,
-                    ConfigurationSwitchStage.Committed,
-                    ErrorCode.None);
+                ConfigurationSwitchResult noOp = new(request.OperationId, ConfigurationSwitchOutcome.NoOp,
+                    ConfigurationSwitchStage.Committed, ErrorCode.None);
+                if (prepared is null) { return noOp; }
+
+                ConfigurationSwitchJournal committed = prepared.WithStage(ConfigurationSwitchStage.Committed);
+                await _journalStore.SaveAsync(committed, cancellationToken);
+                return noOp with { CleanupWarning = await _journalStore.TryClearCompletedAsync(committed) };
             }
 
             ConfigurationProfile? candidate = await operations.ResolveCandidateAsync(
@@ -179,44 +197,12 @@ public sealed class ConfigurationSwitchCoordinator : IAsyncDisposable
             ConfigurationSwitchRuntimeState previousState =
                 await operations.CaptureStateAsync(cancellationToken);
             ConfigurationSwitchJournal journal = ConfigurationSwitchJournal.Create(
-                request.OperationId,
-                request.Source,
-                previousState.ActiveConfigurationId,
-                candidate.Id,
-                previousState.CoreWasRunning,
-                previousState.SystemProxyPreference,
-                previousState.SystemProxyState,
-                previousState.TunPreference,
-                previousState.TunState,
-                previousState.ControllerGeneration);
-            ConfigurationSwitchJournalLoadResult preparedJournal =
-                await _journalStore.LoadAsync(CancellationToken.None);
-            if (preparedJournal.Journal is { } existingJournal
-                && existingJournal.OperationId != request.OperationId)
+                request.OperationId, request.Source, candidate.Id, previousState);
+            if (prepared is not null)
             {
-                return new ConfigurationSwitchResult(
-                    request.OperationId,
-                    ConfigurationSwitchOutcome.Rejected,
-                    existingJournal.Stage,
-                    ErrorCode.ConfigurationSwitchRecoveryRequired);
+                journal = journal with { ContentBackupId = prepared.ContentBackupId, StartedAtUtc = prepared.StartedAtUtc };
             }
 
-            if (preparedJournal.Journal is { } sameOperationJournal)
-            {
-                journal = sameOperationJournal with
-                {
-                    Source = request.Source,
-                    Stage = ConfigurationSwitchStage.Prepared,
-                    PreviousConfigurationId = previousState.ActiveConfigurationId,
-                    CandidateConfigurationId = candidate.Id,
-                    PreviousCoreWasRunning = previousState.CoreWasRunning,
-                    PreviousSystemProxyPreference = previousState.SystemProxyPreference,
-                    PreviousSystemProxyState = previousState.SystemProxyState,
-                    PreviousTunPreference = previousState.TunPreference,
-                    PreviousTunState = previousState.TunState,
-                    PreviousControllerGeneration = previousState.ControllerGeneration
-                };
-            }
             ConfigurationSwitchContext context = new(
                 request,
                 candidate,
@@ -230,6 +216,7 @@ public sealed class ConfigurationSwitchCoordinator : IAsyncDisposable
             try
             {
                 await operations.ApplyAsync(context, cancellationToken);
+                await context.SetStageAsync(ConfigurationSwitchStage.Committed, CancellationToken.None);
             }
             catch (Exception failure)
             {
@@ -258,7 +245,7 @@ public sealed class ConfigurationSwitchCoordinator : IAsyncDisposable
                 {
                     try
                     {
-                        await _journalStore.ClearAsync();
+                        await context.SetStageAsync(ConfigurationSwitchStage.RolledBack, CancellationToken.None);
                     }
                     catch (Exception cleanupFailure)
                     {
@@ -273,7 +260,7 @@ public sealed class ConfigurationSwitchCoordinator : IAsyncDisposable
                         ConfigurationSwitchOutcome.RolledBack,
                         ConfigurationSwitchStage.RollingBack,
                         ErrorCode.ConfigurationSwitchFailed,
-                        failure);
+                        failure) { CleanupWarning = await _journalStore.TryClearCompletedAsync(context.Journal) };
                 }
 
                 try
@@ -296,15 +283,11 @@ public sealed class ConfigurationSwitchCoordinator : IAsyncDisposable
                     rollbackFailure);
             }
 
-            await context.SetStageAsync(
-                ConfigurationSwitchStage.Committed,
-                CancellationToken.None);
-            await _journalStore.ClearAsync();
             return new ConfigurationSwitchResult(
                 request.OperationId,
                 ConfigurationSwitchOutcome.Committed,
                 ConfigurationSwitchStage.Committed,
-                ErrorCode.None);
+                ErrorCode.None) { CleanupWarning = await _journalStore.TryClearCompletedAsync(context.Journal) };
         }
         finally
         {

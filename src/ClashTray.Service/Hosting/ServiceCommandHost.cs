@@ -3,7 +3,6 @@ using System.Diagnostics.CodeAnalysis;
 using System.IO.Pipes;
 using System.Security.AccessControl;
 using System.Security.Principal;
-using System.Text;
 using System.Text.Json;
 using ClashTray.Contracts;
 using ClashTray.Core;
@@ -14,11 +13,11 @@ namespace ClashTray.Service;
 
 internal sealed class ServiceCommandHost : IAsyncDisposable
 {
-    private const int MaxRequestCharacters = ServiceProtocol.MaximumRequestCharacters;
     private const int MaxServerInstances = 32;
     private static readonly TimeSpan RequestIdleTimeout = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan ResponseWriteTimeout = TimeSpan.FromSeconds(5);
     private readonly string _userSid;
+    private readonly AppPaths _paths = new();
     private readonly CancellationTokenSource _cts = new();
     private readonly ServiceRuntimeController _controller;
     private readonly ILogger _logger;
@@ -32,7 +31,7 @@ internal sealed class ServiceCommandHost : IAsyncDisposable
     {
         _userSid = userSid;
         _logger = loggerFactory?.CreateLogger<ServiceCommandHost>() ?? NullLogger<ServiceCommandHost>.Instance;
-        _controller = new ServiceRuntimeController(managedUserSid: userSid, loggerFactory: loggerFactory);
+        _controller = new ServiceRuntimeController(paths: _paths, managedUserSid: userSid, loggerFactory: loggerFactory);
     }
 
     public void Start()
@@ -68,6 +67,15 @@ internal sealed class ServiceCommandHost : IAsyncDisposable
     [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "The shutdown join only observes client tasks while cancellation is requested; individual pipe failures are already handled by HandleClientAsync.")]
     private async Task RunAsync()
     {
+        try
+        {
+            await CoreUpdateTransaction.RecoverIfPendingAsync(_paths, _cts.Token);
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException)
+        {
+            _logger.LogWarning("Pending core update recovery failed: {Reason}", ErrorSanitizer.Sanitize(error));
+        }
+
         while (!_cts.IsCancellationRequested)
         {
             try
@@ -159,7 +167,7 @@ internal sealed class ServiceCommandHost : IAsyncDisposable
                 {
                     using CancellationTokenSource requestTimeout = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
                     requestTimeout.CancelAfter(RequestIdleTimeout);
-                    line = await ReadLineLimitedAsync(reader, requestTimeout.Token);
+                    line = await ServiceMessageReader.ReadLineAsync(reader, ServiceProtocol.MaximumRequestCharacters, requestTimeout.Token);
                 }
                 catch (OperationCanceledException) when (!_cts.IsCancellationRequested)
                 {
@@ -234,36 +242,6 @@ internal sealed class ServiceCommandHost : IAsyncDisposable
         if (serialized.Length > ServiceProtocol.MaximumResponseCharacters) { throw new InvalidDataException("Service response exceeded the size limit."); }
         await writer.WriteLineAsync(serialized)
             .WaitAsync(ResponseWriteTimeout, cancellationToken);
-    }
-
-    private static async Task<string?> ReadLineLimitedAsync(StreamReader reader, CancellationToken cancellationToken)
-    {
-        StringBuilder builder = new System.Text.StringBuilder();
-        char[] buffer = new char[1024];
-        while (true)
-        {
-            int count = await reader.ReadAsync(buffer.AsMemory(), cancellationToken);
-            if (count == 0)
-            {
-                return builder.Length == 0 ? null : builder.ToString().TrimEnd('\r');
-            }
-
-            for (int index = 0; index < count; index++)
-            {
-                char character = buffer[index];
-                if (character == '\n')
-                {
-                    return builder.ToString().TrimEnd('\r');
-                }
-
-                if (builder.Length >= MaxRequestCharacters)
-                {
-                    throw new InvalidDataException("Service request exceeded the maximum message size.");
-                }
-
-                builder.Append(character);
-            }
-        }
     }
 
     private NamedPipeServerStream CreatePipe()

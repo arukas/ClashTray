@@ -90,7 +90,6 @@ public partial class App : Application, IAsyncDisposable
         _mainWindow.Activate();
         _mainWindow.HidePanel();
         _trayIcon = new TrayIconService(_mainWindow, OnTrayInteraction, _mainWindow.HandleDeactivation);
-        _trayIcon.MenuItemSelected += OnMenuItemSelected;
 #if DEBUG
         if (_smokeDirectory is null)
         {
@@ -226,10 +225,6 @@ public partial class App : Application, IAsyncDisposable
         _disposed = true;
         _instanceCoordinator.ActivationRequested -= OnActivationRequested;
         _runtime.AppSnapshotChanged -= OnAppSnapshotChanged;
-        if (_trayIcon is not null)
-        {
-            _trayIcon.MenuItemSelected -= OnMenuItemSelected;
-        }
 
         lock (_snapshotDispatchGate)
         {
@@ -242,87 +237,6 @@ public partial class App : Application, IAsyncDisposable
         await _runtime.DisposeAsync();
         _instanceCoordinator.Dispose();
         GC.SuppressFinalize(this);
-    }
-
-    internal async Task ToggleCoreAsync()
-    {
-        if (_runtime.Snapshot.Core.State is CoreState.Validating
-            or CoreState.Starting
-            or CoreState.Stopping
-            or CoreState.Restarting)
-        {
-            return;
-        }
-
-        try
-        {
-            if (_runtime.Snapshot.Core.State == CoreState.Running)
-            {
-                await _runtime.RestartCoreAsync();
-            }
-            else
-            {
-                await _runtime.StartCoreAsync();
-            }
-        }
-        catch (Exception exception)
-        {
-            ShowCommandError(exception);
-        }
-    }
-
-    private async Task StopCoreAsync()
-    {
-        try
-        {
-            await _runtime.StopCoreAsync();
-        }
-        catch (Exception exception)
-        {
-            ShowCommandError(exception);
-        }
-    }
-
-    internal async Task ToggleSystemProxyAsync()
-    {
-        SystemProxyState currentState = _runtime.Snapshot.SystemProxy;
-        if (currentState is SystemProxyState.Enabling or SystemProxyState.Disabling)
-        {
-            return;
-        }
-
-        bool enabled = currentState is not (SystemProxyState.On or SystemProxyState.RestoreRequired);
-        try
-        {
-            await _runtime.SetSystemProxyAsync(enabled);
-        }
-        catch (Exception exception)
-        {
-            ShowCommandError(exception);
-        }
-    }
-
-    internal async Task ToggleTunAsync()
-    {
-        if (_runtime.Snapshot.Tun is TunState.Enabling or TunState.Disabling)
-        {
-            return;
-        }
-
-        if (_runtime.Snapshot.Tun is TunState.Unknown or TunState.Failed or TunState.Unavailable)
-        {
-            _mainWindow?.ShowError(LocalizationService.Get("TunStateUnknown"));
-            return;
-        }
-
-        try
-        {
-            await _runtime.SetTunAsync(_runtime.Snapshot.Tun is not TunState.On);
-        }
-        catch (Exception exception)
-        {
-            ShowCommandError(exception);
-        }
     }
 
     internal async Task SetModeAsync(ProxyMode mode, EndpointCommandTarget? expectedTarget = null)
@@ -375,66 +289,65 @@ public partial class App : Application, IAsyncDisposable
         }
         else
         {
-            _trayIcon?.ShowContextMenu(
-            [
-                (1001, LocalizationService.Get("MenuOpenPanel")),
-                (1002, _runtime.Snapshot.Core.State == CoreState.Running ? LocalizationService.Get("MenuRestartCore") : LocalizationService.Get("MenuStartCore")),
-                (1003, LocalizationService.Get("MenuStopCore")),
-                (0, string.Empty),
-                (1004, _runtime.Snapshot.SystemProxy == SystemProxyState.On ? LocalizationService.Get("MenuDisableSystemProxy") : _runtime.Snapshot.SystemProxy == SystemProxyState.RestoreRequired ? LocalizationService.Get("MenuRestoreSystemProxy") : LocalizationService.Get("MenuEnableSystemProxy")),
-                (1005, _runtime.Snapshot.Tun == TunState.On ? LocalizationService.Get("MenuDisableTun") : LocalizationService.Get("MenuEnableTun")),
-                (0, string.Empty),
-                (1006, LocalizationService.Get("MenuModeRule")),
-                (1007, LocalizationService.Get("MenuModeGlobal")),
-                (1008, LocalizationService.Get("MenuModeDirect")),
-                (0, string.Empty),
-                (1009, LocalizationService.Get("MenuQuit"))
-            ]);
+            TrayCommand command = _trayIcon?.ShowContextMenu(TrayMenu.Create(_runtime.Snapshot)) ?? TrayCommand.Separator;
+            if (command != TrayCommand.Separator)
+            {
+                _dispatcherQueue?.TryEnqueue(() => _ = ExecuteTrayCommandAsync(command));
+            }
         }
     }
 
-    private void OnMenuItemSelected(uint id)
+    internal async Task ExecuteTrayCommandAsync(TrayCommand command)
     {
-        _dispatcherQueue?.TryEnqueue(() =>
+        RuntimeSnapshot current = _runtime.Snapshot;
+        if (!TrayMenu.CanExecute(command, current))
         {
-            switch (id)
+            if (command is TrayCommand.EnableTun or TrayCommand.DisableTun
+                && current.Tun is TunState.Unavailable or TunState.Unknown or TunState.Failed)
             {
-                case 1001:
-                    _mainWindow?.ShowPanel();
-                    break;
-                case 1002:
-                    _ = ToggleCoreAsync();
-                    break;
-                case 1003:
-                    _ = StopCoreAsync();
-                    break;
-                case 1004:
-                    _ = ToggleSystemProxyAsync();
-                    break;
-                case 1005:
-                    _ = ToggleTunAsync();
-                    break;
-                 case 1006:
-                    _ = SetLocalModeFromTrayAsync(ProxyMode.Rule);
-                    break;
-                 case 1007:
-                    _ = SetLocalModeFromTrayAsync(ProxyMode.Global);
-                    break;
-                 case 1008:
-                    _ = SetLocalModeFromTrayAsync(ProxyMode.Direct);
-                    break;
-                case 1009:
-                    _ = RequestQuitEnsuringExitAsync();
-                    break;
+                _mainWindow?.ShowError(LocalizationService.Get("TunStateUnknown"));
             }
-        });
-    }
+            return;
+        }
 
-    private async Task SetLocalModeFromTrayAsync(ProxyMode mode)
-    {
         try
         {
-            await _runtime.SetLocalModeAsync(mode);
+            switch (command)
+            {
+                case TrayCommand.OpenPanel:
+                    _mainWindow?.ShowPanel();
+                    break;
+                case TrayCommand.StartCore:
+                    await _runtime.StartCoreAsync();
+                    break;
+                case TrayCommand.RestartCore:
+                    await _runtime.RestartCoreAsync();
+                    break;
+                case TrayCommand.StopCore:
+                    await _runtime.StopCoreAsync();
+                    break;
+                case TrayCommand.EnableSystemProxy:
+                case TrayCommand.DisableSystemProxy:
+                case TrayCommand.RestoreSystemProxy:
+                    await _runtime.SetSystemProxyAsync(command == TrayCommand.EnableSystemProxy);
+                    break;
+                case TrayCommand.EnableTun:
+                case TrayCommand.DisableTun:
+                    await _runtime.SetTunAsync(command == TrayCommand.EnableTun);
+                    break;
+                case TrayCommand.Rule:
+                    await _runtime.SetLocalModeAsync(ProxyMode.Rule);
+                    break;
+                case TrayCommand.Global:
+                    await _runtime.SetLocalModeAsync(ProxyMode.Global);
+                    break;
+                case TrayCommand.Direct:
+                    await _runtime.SetLocalModeAsync(ProxyMode.Direct);
+                    break;
+                case TrayCommand.Quit:
+                    await RequestQuitEnsuringExitAsync();
+                    break;
+            }
         }
         catch (Exception exception)
         {
@@ -447,7 +360,7 @@ public partial class App : Application, IAsyncDisposable
         _dispatcherQueue?.TryEnqueue(() => _mainWindow?.ShowPanel());
     }
 
-    private void OnAppSnapshotChanged(object? sender, AppSnapshot snapshot)
+    internal void OnAppSnapshotChanged(object? sender, AppSnapshot snapshot)
     {
         DispatcherQueue? dispatcher = _dispatcherQueue;
         if (dispatcher is null)

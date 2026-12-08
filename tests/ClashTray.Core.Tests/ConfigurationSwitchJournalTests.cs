@@ -1,4 +1,6 @@
+using System.Text.Json.Nodes;
 using ClashTray.Contracts;
+using ClashTray.Testing;
 
 namespace ClashTray.Core.Tests;
 
@@ -45,6 +47,40 @@ public sealed class ConfigurationSwitchJournalTests
                 Directory.Delete(root, recursive: true);
             }
         }
+    }
+
+    [TestMethod]
+    [DataRow(2, false, false)]
+    [DataRow(2, true, false)]
+    [DataRow(1, true, false)]
+    [DataRow(1, true, true)]
+    public async Task FutureRecoveryRecordsKeepTheirOriginalBytesAndBlockNewSwitches(int schema, bool unknownStage, bool numericStage)
+    {
+        await using TestFixtureDirectory fixture = new();
+        AppPaths paths = new(Path.Combine(fixture.Root, "local"), Path.Combine(fixture.Root, "program"));
+        ConfigurationSwitchJournalStore store = new(paths);
+        ConfigurationSwitchJournal original = ConfigurationSwitchJournal.Create(ConfigurationSwitchSource.Manual, "old", "candidate",
+            false, false, SystemProxyState.Off, false, TunState.Off, 0);
+        await store.SaveAsync(original);
+        JsonObject record = JsonNode.Parse(await File.ReadAllBytesAsync(paths.ConfigurationSwitchJournalFile))!.AsObject();
+        record["schemaVersion"] = schema;
+        if (unknownStage) { record["stage"] = numericStage ? JsonValue.Create(214) : JsonValue.Create("FutureStage"); }
+        await File.WriteAllTextAsync(paths.ConfigurationSwitchJournalFile, record.ToJsonString());
+        byte[] originalBytes = await File.ReadAllBytesAsync(paths.ConfigurationSwitchJournalFile);
+
+        for (int replay = 0; replay < 2; replay++)
+        {
+            ConfigurationSwitchJournalLoadResult pending = await store.LoadPendingAsync(CancellationToken.None);
+            Assert.IsNotNull(pending.Message);
+            Assert.IsFalse(pending.WasQuarantined);
+            Assert.IsNull(pending.Journal);
+            CollectionAssert.AreEqual(originalBytes, await File.ReadAllBytesAsync(paths.ConfigurationSwitchJournalFile));
+        }
+        await using ClashTrayRuntime runtime = RuntimeTestBuilder.Create(paths);
+        InvalidOperationException rejected = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => runtime.SetActiveConfigurationAsync("candidate"));
+        StringAssert.Contains(rejected.Message, "恢复", StringComparison.Ordinal);
+        CollectionAssert.AreEqual(originalBytes, await File.ReadAllBytesAsync(paths.ConfigurationSwitchJournalFile));
+        Assert.IsEmpty(Directory.GetFiles(paths.LocalRoot, "*.corrupt-*"));
     }
 
     [TestMethod]

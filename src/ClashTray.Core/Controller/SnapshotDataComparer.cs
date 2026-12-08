@@ -3,44 +3,77 @@ using ClashTray.Contracts;
 namespace ClashTray.Core;
 
 /// <summary>
-/// Snapshot list reconciliation helpers: incoming controller data replaces the
-/// published list only when an element actually changed, so an unchanged poll
-/// neither allocates a new snapshot graph nor notifies subscribers.
+/// Reuses published lists when the controller returns the same contents.
 /// </summary>
-internal static class SnapshotDataComparer
+public static class SnapshotDataComparer
 {
-    public static IReadOnlyList<T> ReuseIfEqual<T>(
+    public static bool HasSameEndpoints(ReadOnlySpan<EndpointDescriptor> displayed, IReadOnlyList<EndpointDescriptor> current)
+    {
+        ArgumentNullException.ThrowIfNull(current);
+        if (displayed.Length != current.Count) { return false; }
+        for (int i = 0; i < displayed.Length; i++)
+        {
+            if (displayed[i] != current[i]) { return false; }
+        }
+        return true;
+    }
+
+    public static bool HasSameProxyData(RuntimeSnapshot? previous, RuntimeSnapshot current)
+    {
+        ArgumentNullException.ThrowIfNull(current);
+        return ReferenceEquals(previous, current) || previous is not null
+            && SequenceEqual(previous.ProxyGroups, current.ProxyGroups, ProxyGroupsEqual)
+            && SequenceEqual(previous.ProxyNodes, current.ProxyNodes, ProxyNodesEqual)
+            && SequenceEqual(previous.Providers, current.Providers, static (a, b) => a == b);
+    }
+
+    internal static IReadOnlyList<T> ReuseIfEqual<T>(
+        IReadOnlyList<T> previous, IReadOnlyList<T> current) =>
+        ReferenceEquals(previous, current) || previous.SequenceEqual(current) ? previous : current;
+
+    internal static IReadOnlyList<T> ReuseIfEqual<T>(
+        IReadOnlyList<T> previous,
+        IReadOnlyList<T> current,
+        Func<T, T, bool> equals) =>
+        SequenceEqual(previous, current, equals) ? previous : current;
+
+    private static bool SequenceEqual<T>(
         IReadOnlyList<T> previous,
         IReadOnlyList<T> current,
         Func<T, T, bool> equals)
     {
+        if (ReferenceEquals(previous, current))
+        {
+            return true;
+        }
+
         if (previous.Count != current.Count)
         {
-            return current;
+            return false;
         }
 
         for (int index = 0; index < previous.Count; index++)
         {
             if (!equals(previous[index], current[index]))
             {
-                return current;
+                return false;
             }
         }
 
-        return previous;
+        return true;
     }
 
-    public static bool ProxyGroupsEqual(ProxyGroup left, ProxyGroup right) =>
+    internal static bool ProxyGroupsEqual(ProxyGroup left, ProxyGroup right) =>
         string.Equals(left.Name, right.Name, StringComparison.Ordinal)
         && string.Equals(left.Type, right.Type, StringComparison.Ordinal)
         && string.Equals(left.Current, right.Current, StringComparison.Ordinal)
         && string.Equals(left.Delay, right.Delay, StringComparison.Ordinal)
-        && left.Members.SequenceEqual(right.Members, StringComparer.Ordinal);
+        && SequenceEqual(left.Members, right.Members, static (a, b) => a == b);
 
-    public static bool ProxyNodesEqual(ProxyNode left, ProxyNode right) =>
+    internal static bool ProxyNodesEqual(ProxyNode left, ProxyNode right) =>
         string.Equals(left.Name, right.Name, StringComparison.Ordinal)
         && string.Equals(left.Type, right.Type, StringComparison.Ordinal)
         && string.Equals(left.Delay, right.Delay, StringComparison.Ordinal)
         && left.IsCurrent == right.IsCurrent
-        && left.Providers.SequenceEqual(right.Providers, StringComparer.Ordinal);
+        && SequenceEqual(left.Providers, right.Providers, static (a, b) => a == b);
 }

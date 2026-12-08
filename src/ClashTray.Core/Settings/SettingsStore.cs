@@ -22,13 +22,18 @@ public enum SettingsLoadStatus
 public sealed record SettingsLoadResult(
     AppSettings Settings,
     SettingsLoadStatus Status,
-    string? Message);
+    string? Message)
+{
+    internal bool MayHaveLegacySelection { get; init; } = Status == SettingsLoadStatus.FirstRun;
+}
 
 public sealed class SettingsStore : ISettingsStore
 {
+    private sealed record StartupPreferences(string? Language);
+
     private const int MaxSettingsBytes = 256 * 1024;
     private readonly AppPaths _paths;
-    private readonly JsonSerializerOptions _options = new(JsonSerializerDefaults.Web) { WriteIndented = true };
+    private static readonly JsonSerializerOptions IndentedJson = new(JsonSerializerDefaults.Web) { WriteIndented = true };
     private IDictionary<string, JsonElement>? _preservedFields;
 
     public SettingsStore(AppPaths paths)
@@ -42,27 +47,31 @@ public sealed class SettingsStore : ISettingsStore
 
     public async Task<SettingsLoadResult> LoadWithStatusAsync(CancellationToken cancellationToken = default)
     {
-        if (!File.Exists(_paths.SettingsFile))
-        {
-            return new SettingsLoadResult(new AppSettings(), SettingsLoadStatus.FirstRun, null);
-        }
-
         try
         {
-            if (new FileInfo(_paths.SettingsFile).Length > MaxSettingsBytes)
+            await using FileStream stream = File.OpenRead(_paths.SettingsFile);
+            if (stream.Length > MaxSettingsBytes)
             {
                 throw new InvalidDataException("设置文件超过支持的大小限制。");
             }
 
-            await using FileStream stream = File.OpenRead(_paths.SettingsFile);
-            SettingsFileDto dto = await JsonSerializer.DeserializeAsync<SettingsFileDto>(stream, _options, cancellationToken)
-                ?? new SettingsFileDto();
+            SettingsFileDto dto = await JsonSerializer.DeserializeAsync<SettingsFileDto>(stream, IndentedJson, cancellationToken)
+                ?? throw new InvalidDataException("设置文件必须包含 JSON 对象。");
             AppSettings settings = dto.ToDomain();
             SettingsValidator.Validate(settings);
             _preservedFields = dto.AdditionalFields is null
                 ? null
                 : new Dictionary<string, JsonElement>(dto.AdditionalFields);
-            return new SettingsLoadResult(settings, SettingsLoadStatus.Loaded, null);
+            return new SettingsLoadResult(settings, SettingsLoadStatus.Loaded, null) { MayHaveLegacySelection = dto.SchemaVersion < SettingsFileDto.ExplicitSelectionSchemaVersion };
+        }
+        catch (IOException exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
+        {
+            _preservedFields = null;
+            // A previous recovery also leaves the main file absent, across any number of launches.
+            bool firstRun;
+            try { firstRun = !Directory.EnumerateFiles(_paths.LocalRoot, "settings.json.corrupt-*").Any(); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { firstRun = false; }
+            return new SettingsLoadResult(new AppSettings(), SettingsLoadStatus.FirstRun, null) { MayHaveLegacySelection = firstRun };
         }
         catch (JsonException)
         {
@@ -95,9 +104,16 @@ public sealed class SettingsStore : ISettingsStore
     public async Task SaveAsync(AppSettings settings, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(settings);
+        cancellationToken.ThrowIfCancellationRequested();
         SettingsValidator.Validate(settings);
         SettingsFileDto dto = SettingsFileDto.FromDomain(settings, _preservedFields);
-        await AtomicFile.WriteJsonAsync(_paths.SettingsFile, dto, _options, cancellationToken);
+        byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(dto, IndentedJson);
+        if (bytes.Length > MaxSettingsBytes)
+        {
+            bytes = JsonSerializer.SerializeToUtf8Bytes(dto, JsonSerializerOptions.Web);
+            if (bytes.Length > MaxSettingsBytes) { throw new InvalidDataException("设置文件超过支持的大小限制。"); }
+        }
+        await AtomicFile.WriteBytesAsync(_paths.SettingsFile, bytes, cancellationToken);
     }
 
     /// <summary>
@@ -111,21 +127,15 @@ public sealed class SettingsStore : ISettingsStore
         ArgumentNullException.ThrowIfNull(paths);
         try
         {
-            if (!File.Exists(paths.SettingsFile)
-                || new FileInfo(paths.SettingsFile).Length > MaxSettingsBytes)
+            using FileStream stream = File.OpenRead(paths.SettingsFile);
+            if (stream.Length > MaxSettingsBytes)
             {
                 return null;
             }
 
-            using JsonDocument document = JsonDocument.Parse(File.ReadAllBytes(paths.SettingsFile));
-            if (document.RootElement.TryGetProperty("language", out JsonElement language)
-                && language.ValueKind == JsonValueKind.String)
-            {
-                string? value = language.GetString();
-                return value is "zh-CN" or "en-US" ? value : null;
-            }
-
-            return null;
+            StartupPreferences? preferences = JsonSerializer.Deserialize<StartupPreferences>(stream, JsonSerializerOptions.Web);
+            string? language = SettingsValidator.NormalizeLanguage(preferences?.Language);
+            return language == "system" ? null : language;
         }
         catch (JsonException)
         {
@@ -147,6 +157,7 @@ public sealed class SettingsStore : ISettingsStore
         try
         {
             File.Move(_paths.SettingsFile, backupPath);
+            _preservedFields = null;
             return new SettingsLoadResult(
                 new AppSettings(),
                 SettingsLoadStatus.Recovered,

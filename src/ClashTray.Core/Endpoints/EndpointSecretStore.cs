@@ -20,11 +20,14 @@ public sealed class EndpointSecretStore
         _paths.EnsureDirectories();
     }
 
+    public Task<EndpointSecretStoreLoadResult> LoadAsync(CancellationToken cancellationToken = default) =>
+        EndpointStore.WithTransactionAsync(ReadUnderLeaseAsync, cancellationToken);
+
     [SuppressMessage(
         "Design",
         "CA1031:Do not catch general exception types",
         Justification = "Protected endpoint secrets are an input boundary; malformed or undecryptable data is quarantined without returning secret material.")]
-    public async Task<EndpointSecretStoreLoadResult> LoadAsync(CancellationToken cancellationToken = default)
+    internal async Task<EndpointSecretStoreLoadResult> ReadUnderLeaseAsync(CancellationToken cancellationToken)
     {
         if (!File.Exists(_paths.EndpointSecretsFile))
         {
@@ -119,14 +122,14 @@ public sealed class EndpointSecretStore
         return loaded.Secrets.TryGetValue(normalizedReference, out string? secret) ? secret : null;
     }
 
-    public async Task SetAsync(
-        string reference,
-        string secret,
-        CancellationToken cancellationToken = default)
+    public Task SetAsync(string reference, string secret, CancellationToken cancellationToken = default) =>
+        EndpointStore.WithTransactionAsync(token => SetUnderLeaseAsync(reference, secret, token), cancellationToken);
+
+    internal async Task SetUnderLeaseAsync(string reference, string secret, CancellationToken cancellationToken)
     {
         string normalizedReference = EndpointReferenceValidator.Normalize(reference, nameof(reference));
         ValidateSecret(secret);
-        EndpointSecretStoreLoadResult loaded = await LoadAsync(cancellationToken);
+        EndpointSecretStoreLoadResult loaded = await ReadUnderLeaseAsync(cancellationToken);
         if (loaded.Status is EndpointSecretStoreLoadStatus.ReadFailed)
         {
             throw new IOException(loaded.Message);
@@ -139,12 +142,13 @@ public sealed class EndpointSecretStore
         await SaveAsync(secrets, cancellationToken);
     }
 
-    public async Task<bool> DeleteAsync(
-        string reference,
-        CancellationToken cancellationToken = default)
+    public Task<bool> DeleteAsync(string reference, CancellationToken cancellationToken = default) =>
+        EndpointStore.WithTransactionAsync(token => DeleteUnderLeaseAsync(reference, token), cancellationToken);
+
+    internal async Task<bool> DeleteUnderLeaseAsync(string reference, CancellationToken cancellationToken)
     {
         string normalizedReference = EndpointReferenceValidator.Normalize(reference, nameof(reference));
-        EndpointSecretStoreLoadResult loaded = await LoadAsync(cancellationToken);
+        EndpointSecretStoreLoadResult loaded = await ReadUnderLeaseAsync(cancellationToken);
         if (loaded.Status is EndpointSecretStoreLoadStatus.ReadFailed)
         {
             throw new IOException(loaded.Message);
@@ -164,19 +168,12 @@ public sealed class EndpointSecretStore
         IReadOnlyDictionary<string, string> secrets,
         CancellationToken cancellationToken)
     {
-        Dictionary<string, string> protectedSecrets = new(StringComparer.OrdinalIgnoreCase);
-        foreach ((string reference, string secret) in secrets)
-        {
-            string normalizedReference = EndpointReferenceValidator.Normalize(reference, nameof(reference));
-            ValidateSecret(secret);
-            protectedSecrets[normalizedReference] = WindowsDataProtection.ProtectString(secret);
-        }
-
+        Dictionary<string, string> protectedSecrets = secrets.ToDictionary(pair => pair.Key,
+            pair => WindowsDataProtection.ProtectString(pair.Value), StringComparer.OrdinalIgnoreCase);
         await AtomicFile.WriteJsonAsync(
             _paths.EndpointSecretsFile,
             new PersistedSecrets(CurrentSchemaVersion, protectedSecrets),
-            _options,
-            cancellationToken);
+            _options, MaxStoreBytes, cancellationToken);
     }
 
     private static void ValidateSecret(string secret)

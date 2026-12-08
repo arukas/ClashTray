@@ -1,3 +1,4 @@
+using ClashTray.Testing;
 using System.Net;
 using System.Net.WebSockets;
 using System.Security.Cryptography;
@@ -145,6 +146,19 @@ public sealed class RemoteEndpointTransportTests
         }
     }
 
+    [TestMethod]
+    [DataRow(2000, 1)]
+    [DataRow(2049, 2)]
+    [DataRow(2050, 3600)]
+    public void LoopbackLeafValidityFollowsItsIssuerAcrossClockChanges(int year, int seconds)
+    {
+        DateTimeOffset start = new(year, 12, 31, 23, 59, 59, TimeSpan.Zero);
+        using X509Certificate2 ca = LocalControllerFixture.CreateCertificateAuthority("Validity test",
+            start, start.AddSeconds(seconds));
+        using X509Certificate2 leaf = LocalControllerFixture.CreateServerCertificate(ca);
+        Assert.IsTrue(ca.NotBefore <= leaf.NotBefore && leaf.NotBefore < leaf.NotAfter && leaf.NotAfter <= ca.NotAfter);
+    }
+
     private sealed class LocalControllerFixture : IAsyncDisposable
     {
         private readonly WebApplication _app;
@@ -216,24 +230,10 @@ public sealed class RemoteEndpointTransportTests
             return fixture;
         }
 
-        public static X509Certificate2 CreateCertificateAuthority(string subject)
-        {
-            using RSA key = RSA.Create(2048);
-            CertificateRequest request = new(
-                $"CN={subject}",
-                key,
-                HashAlgorithmName.SHA256,
-                RSASignaturePadding.Pkcs1);
-            request.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 1, true));
-            request.CertificateExtensions.Add(new X509KeyUsageExtension(
-                X509KeyUsageFlags.KeyCertSign | X509KeyUsageFlags.CrlSign,
-                critical: true));
-            return request.CreateSelfSigned(
-                DateTimeOffset.UtcNow.AddMinutes(-5),
-                DateTimeOffset.UtcNow.AddHours(1));
-        }
+        public static X509Certificate2 CreateCertificateAuthority(string subject, DateTimeOffset? start = null, DateTimeOffset? end = null) =>
+            TestCertificateAuthority.Create($"CN={subject}", start: start ?? DateTimeOffset.UtcNow.AddMinutes(-5), end: end);
 
-        private static X509Certificate2 CreateServerCertificate(X509Certificate2 certificateAuthority)
+        public static X509Certificate2 CreateServerCertificate(X509Certificate2 certificateAuthority)
         {
             using RSA key = RSA.Create(2048);
             CertificateRequest request = new(
@@ -252,16 +252,12 @@ public sealed class RemoteEndpointTransportTests
             request.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(
                 [new Oid("1.3.6.1.5.5.7.3.1")],
                 critical: true));
-            using X509Certificate2 certificate = request.Create(
-                certificateAuthority,
-                DateTimeOffset.UtcNow.AddMinutes(-5),
-                DateTimeOffset.UtcNow.AddMinutes(45),
-                RandomNumberGenerator.GetBytes(16));
+            using X509Certificate2 certificate = TestCertificateAuthority.Issue(request, certificateAuthority, RandomNumberGenerator.GetBytes(16));
             using X509Certificate2 certificateWithKey = certificate.CopyWithPrivateKey(key);
             return X509CertificateLoader.LoadPkcs12(
                 certificateWithKey.Export(X509ContentType.Pfx),
                 string.Empty,
-                X509KeyStorageFlags.UserKeySet | X509KeyStorageFlags.PersistKeySet);
+                X509KeyStorageFlags.UserKeySet);
         }
 
         public async ValueTask DisposeAsync()

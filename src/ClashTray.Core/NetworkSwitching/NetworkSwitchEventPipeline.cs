@@ -30,9 +30,13 @@ public sealed class NetworkSwitchEventPipeline : IAsyncDisposable
     private readonly CancellationTokenSource _cancellation = new();
     private readonly object _stateGate = new();
     private Task? _worker;
+    [SuppressMessage("Usage", "CA2213:Disposable fields should be disposed",
+        Justification = "EvaluateStableContextAsync owns and disposes this borrowed source after its cancellation callbacks finish.")]
+    private CancellationTokenSource? _evaluation;
+    private Task? _cancelEvaluation;
     private NetworkSwitchDecision? _lastDecision;
     private NetworkContextSnapshot? _latestContext;
-    private DateTimeOffset? _cooldownUntilUtc;
+    private long? _lastAttemptTimestamp;
     private string? _manualOverrideConfigurationId;
     private long? _manualOverrideRevision;
     private long _lastProcessedRevision = -1;
@@ -96,23 +100,27 @@ public sealed class NetworkSwitchEventPipeline : IAsyncDisposable
         }
     }
 
+    internal (NetworkContextSnapshot? Context, NetworkSwitchDecision? Decision) ReadState()
+    {
+        lock (_stateGate) { return (_latestContext, _lastDecision); }
+    }
+
     public void ReevaluateCurrentContext()
     {
-        NetworkContextSnapshot? current;
         lock (_stateGate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            current = _latestContext;
-            if (current is not null)
-            {
-                _lastProcessedRevision = current.Revision - 1;
-            }
+            QueueCurrentLocked();
         }
+    }
 
-        if (current is not null)
-        {
-            Enqueue(current);
-        }
+    private void QueueCurrentLocked()
+    {
+        if (_latestContext is not { } context) { return; }
+        _lastDecision = null;
+        _lastProcessedRevision = context.Revision - 1;
+        _cancelEvaluation ??= _evaluation?.CancelAsync();
+        _contexts.Writer.TryWrite(context);
     }
 
     public async Task StartAsync(CancellationToken cancellationToken = default)
@@ -142,6 +150,16 @@ public sealed class NetworkSwitchEventPipeline : IAsyncDisposable
         }
     }
 
+    internal bool TrySetManualOverrideForCurrentNetwork(string configurationId)
+    {
+        lock (_stateGate)
+        {
+            if (_disposed || _latestContext is null) { return false; }
+            SetManualOverride(configurationId, _latestContext.Revision);
+            return true;
+        }
+    }
+
     public void SetManualOverride(string configurationId, long networkRevision)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(configurationId);
@@ -152,6 +170,7 @@ public sealed class NetworkSwitchEventPipeline : IAsyncDisposable
             ObjectDisposedException.ThrowIf(_disposed, this);
             _manualOverrideConfigurationId = configurationId;
             _manualOverrideRevision = networkRevision;
+            if (_latestContext?.Revision == networkRevision) { QueueCurrentLocked(); }
         }
     }
 
@@ -162,6 +181,7 @@ public sealed class NetworkSwitchEventPipeline : IAsyncDisposable
             ObjectDisposedException.ThrowIf(_disposed, this);
             _manualOverrideConfigurationId = null;
             _manualOverrideRevision = null;
+            QueueCurrentLocked();
         }
     }
 
@@ -209,13 +229,9 @@ public sealed class NetworkSwitchEventPipeline : IAsyncDisposable
 
         lock (_stateGate)
         {
-            if (_disposed)
-            {
-                return;
-            }
-
+            if (_disposed || (_latestContext is { } latest && context.Revision <= latest.Revision)) { return; }
             _latestContext = context;
-            _contexts.Writer.TryWrite(context);
+            QueueCurrentLocked();
         }
     }
 
@@ -241,33 +257,15 @@ public sealed class NetworkSwitchEventPipeline : IAsyncDisposable
     {
         while (true)
         {
-            Task delay = Task.Delay(_debounce, _timeProvider, cancellationToken);
-            using CancellationTokenSource waitCancellation =
-                CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            Task<bool> contextAvailable = _contexts.Reader.WaitToReadAsync(waitCancellation.Token).AsTask();
-            Task completed = await Task.WhenAny(delay, contextAvailable);
-            if (completed == contextAvailable)
-            {
-                if (!await contextAvailable)
-                {
-                    return latest;
-                }
-
-                latest = DrainLatest(latest);
-
-                continue;
-            }
-
-            await waitCancellation.CancelAsync();
-            try
-            {
-                await contextAvailable;
-            }
-            catch (OperationCanceledException) when (waitCancellation.IsCancellationRequested)
-            {
-            }
-
-            return DrainLatest(latest);
+            using CancellationTokenSource wait = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            Task delay = Task.Delay(_debounce, _timeProvider, wait.Token);
+            Task<bool> changed = _contexts.Reader.WaitToReadAsync(wait.Token).AsTask();
+            await Task.WhenAny(delay, changed);
+            await wait.CancelAsync();
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!_contexts.Reader.TryRead(out NetworkContextSnapshot? newer)) { return latest; }
+            // An observation arriving at the timer boundary needs its own full stability interval.
+            latest = DrainLatest(newer);
         }
     }
 
@@ -289,82 +287,109 @@ public sealed class NetworkSwitchEventPipeline : IAsyncDisposable
         NetworkContextSnapshot context,
         CancellationToken cancellationToken)
     {
+        using CancellationTokenSource evaluation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         lock (_stateGate)
         {
-            if (context.Revision <= _lastProcessedRevision)
+            if (_disposed || _latestContext?.Revision != context.Revision || context.Revision <= _lastProcessedRevision)
             {
                 return;
             }
-
-            if (_manualOverrideRevision is long manualRevision && manualRevision != context.Revision)
+            if (_manualOverrideRevision < context.Revision)
             {
                 _manualOverrideConfigurationId = null;
                 _manualOverrideRevision = null;
             }
-
             _lastProcessedRevision = context.Revision;
+            _evaluation = evaluation;
         }
 
-        NetworkSwitchPolicyInput input = _inputFactory(context);
-        lock (_stateGate)
-        {
-            input = input with
-            {
-                ManualOverrideConfigurationId = _manualOverrideConfigurationId,
-                ManualOverrideRevision = _manualOverrideRevision,
-                CoolingDownUntilUtc = _cooldownUntilUtc
-            };
-        }
-
-        NetworkSwitchDecision decision = NetworkSwitchPolicyEngine.Evaluate(input);
-        PublishDecision(decision);
-        if (decision.Kind is not (NetworkSwitchDecisionKind.SwitchToMappedConfiguration
-            or NetworkSwitchDecisionKind.SwitchToDefaultConfiguration))
-        {
-            return;
-        }
-
-        NetworkSwitchExecutionResult execution;
         try
         {
-            execution = await _decisionHandler(decision, cancellationToken);
-        }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-        {
-            execution = new NetworkSwitchExecutionResult(true, false);
-        }
-        catch (Exception)
-        {
-            execution = new NetworkSwitchExecutionResult(true, false);
-        }
-
-        if (execution.Attempted)
-        {
-            lock (_stateGate)
+            while (!evaluation.IsCancellationRequested)
             {
-                _cooldownUntilUtc = _timeProvider.GetUtcNow().Add(_cooldown);
+                NetworkSwitchPolicyInput input = _inputFactory(context);
+                lock (_stateGate)
+                {
+                    input = input with
+                    {
+                        ManualOverrideConfigurationId = _manualOverrideConfigurationId,
+                        ManualOverrideRevision = _manualOverrideRevision
+                    };
+                }
+                TimeSpan remaining = _lastAttemptTimestamp is long started
+                    ? _cooldown - _timeProvider.GetElapsedTime(started) : TimeSpan.Zero;
+                NetworkSwitchDecision decision = NetworkSwitchPolicyEngine.Evaluate(input, remaining > TimeSpan.Zero);
+                if (!PublishDecision(decision, evaluation.Token)) { return; }
+                if (decision.State == NetworkSwitchState.CoolingDown)
+                {
+                    await Task.Delay(remaining, _timeProvider, evaluation.Token);
+                    continue;
+                }
+                if (decision.Kind is not (NetworkSwitchDecisionKind.SwitchToMappedConfiguration
+                    or NetworkSwitchDecisionKind.SwitchToDefaultConfiguration)) { return; }
+
+                evaluation.Token.ThrowIfCancellationRequested();
+                NetworkSwitchExecutionResult execution;
+                try { execution = await _decisionHandler(decision, evaluation.Token); }
+                catch (Exception)
+                {
+                    evaluation.Token.ThrowIfCancellationRequested();
+                    execution = new NetworkSwitchExecutionResult(true, false);
+                }
+
+                if (execution.Attempted)
+                {
+                    _lastAttemptTimestamp = _timeProvider.GetTimestamp();
+                }
+                if (execution.Succeeded)
+                {
+                    PublishDecision(decision with
+                    {
+                        Kind = NetworkSwitchDecisionKind.NoAction,
+                        State = NetworkSwitchState.WaitingForNetwork,
+                        Reason = NetworkSwitchReason.TargetAlreadyActive,
+                        Message = "目标配置已生效。"
+                    }, evaluation.Token);
+                }
+                else if (execution.Attempted)
+                {
+                    PublishDecision(decision with
+                    {
+                        Kind = NetworkSwitchDecisionKind.KeepCurrentWithWarning,
+                        State = NetworkSwitchState.Failed,
+                        Reason = NetworkSwitchReason.ExecutionFailed,
+                        Message = "自动切换失败，请检查当前配置。"
+                    }, evaluation.Token);
+                }
+                return;
             }
         }
-
-        if (!execution.Succeeded)
+        catch (OperationCanceledException) when (evaluation.IsCancellationRequested)
         {
-            PublishDecision(decision with
+            // A newer observation or manual choice owns the next evaluation.
+        }
+        finally
+        {
+            Task? cancellation;
+            lock (_stateGate)
             {
-                Kind = NetworkSwitchDecisionKind.KeepCurrentWithWarning,
-                State = NetworkSwitchState.Failed,
-                Reason = NetworkSwitchReason.ExecutionFailed,
-                Message = "自动切换执行失败，已保持当前配置。"
-            });
+                _evaluation = null;
+                cancellation = _cancelEvaluation;
+                _cancelEvaluation = null;
+            }
+            if (cancellation is not null) { await cancellation; }
         }
     }
 
-    private void PublishDecision(NetworkSwitchDecision decision)
+    private bool PublishDecision(NetworkSwitchDecision decision, CancellationToken token)
     {
         lock (_stateGate)
         {
+            if (_disposed || token.IsCancellationRequested) { return false; }
             _lastDecision = decision;
         }
 
         DecisionChanged?.Invoke(this, decision);
+        return true;
     }
 }

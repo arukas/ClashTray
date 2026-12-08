@@ -89,6 +89,10 @@ const
   ServiceExecutableName = 'ClashTray.Service.exe';
   StartupKey = 'Software\Microsoft\Windows\CurrentVersion\Run';
   StartupValueName = 'ClashTray';
+  Utf16CharBytes = 2;
+  RrfRegSz = $00000002;
+  RrfNoExpand = $10000000;
+  Rrf64BitView = $00010000;
   ErrorServiceDoesNotExist = 1060;
   ErrorServiceAlreadyRunning = 1056;
   ErrorServiceNotActive = 1062;
@@ -135,6 +139,27 @@ function QueryServiceStatus(Service: NativeUInt; var Status: TServiceStatus): Bo
   external 'QueryServiceStatus@advapi32.dll stdcall';
 function CloseServiceHandle(Handle: NativeUInt): Boolean;
   external 'CloseServiceHandle@advapi32.dll stdcall';
+
+function ReadRegistryString(Root: HKEY; SubKey, ValueName: string; Flags: Cardinal;
+  var ValueType: Cardinal; Buffer: string; var BufferBytes: Cardinal): Integer;
+  external 'RegGetValueW@advapi32.dll stdcall';
+
+procedure RemoveOwnedStartupEntry();
+var
+  Expected, Buffer: string;
+  ValueType, Bytes: Cardinal;
+begin
+  Expected := '"' + ExpandConstant('{app}\App\ClashTray.App.exe') + '" --startup';
+  SetLength(Buffer, Length(Expected) + 1);
+  Bytes := Length(Buffer) * Utf16CharBytes;
+  if ReadRegistryString(HKCU, StartupKey, StartupValueName, RrfRegSz or RrfNoExpand or Rrf64BitView,
+      ValueType, Buffer, Bytes) <> 0 then
+    exit;
+  if (ValueType = 1) and (Bytes = (Length(Expected) + 1) * Utf16CharBytes)
+      and (Copy(Buffer, 1, Length(Expected)) = Expected) then
+    if not RegDeleteValue(HKCU64, StartupKey, StartupValueName) then
+      Log('Uninstall: could not remove the owned startup entry.');
+end;
 
 function RunSc(const Params: string; var ResultCode: Integer): Boolean;
 begin
@@ -949,7 +974,7 @@ begin
   end
   else if CurUninstallStep = usPostUninstall then
   begin
-    RegDeleteValue(HKCU, StartupKey, StartupValueName);
+    RemoveOwnedStartupEntry();
     if DeleteUserData then
     begin
       DelTree(ExpandConstant('{localappdata}\ClashTray'), True, True, True);

@@ -1,6 +1,7 @@
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using Microsoft.Win32;
+using Microsoft.Win32.SafeHandles;
 
 namespace ClashTray.Core;
 
@@ -41,7 +42,6 @@ public static class SystemProxyRecovery
 {
     private const string InternetSettingsPath = "Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings";
     private const string ProfileListPath = "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList";
-    private readonly static JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
     public static SystemProxyRecoveryResult RestoreOwnedStatesForLoadedUsers()
     {
@@ -86,19 +86,19 @@ public static class SystemProxyRecovery
                 profilePath = Environment.ExpandEnvironmentVariables(profilePath);
                 string localRoot = Path.Combine(profilePath, "AppData", "Local", "ClashTray");
                 AppPaths paths = new(localRoot, localRoot);
-                bool hasRecoveryEvidence = File.Exists(paths.ProxyBackupFile)
-                    || File.Exists(paths.ProxyOwnershipFile)
-                    || File.Exists(paths.ProxyTransactionFile);
+                using ProxyRecoveryDirectory? directory = ProxyRecoveryDirectory.TryOpen(localRoot);
+                if (directory is null) { continue; }
+                bool hasRecoveryEvidence = SystemProxyEvidence.Exists(paths.ProxyBackupFile)
+                    || SystemProxyEvidence.Exists(paths.ProxyOwnershipFile)
+                    || SystemProxyEvidence.Exists(paths.ProxyTransactionFile);
 
+                if (!hasRecoveryEvidence) { continue; }
                 using RegistryKey? internetSettings =
                     Registry.Users.OpenSubKey($"{sid}\\{InternetSettingsPath}", writable: true);
                 if (internetSettings is null)
                 {
-                    if (hasRecoveryEvidence)
-                    {
-                        failed++;
-                        lastError = "无法打开用户的 Windows 代理设置，恢复记录已保留。";
-                    }
+                    failed++;
+                    lastError = "无法打开用户的 Windows 代理设置，恢复记录已保留。";
 
                     continue;
                 }
@@ -132,25 +132,11 @@ public static class SystemProxyRecovery
             }
         }
 
-        if (failed > 0)
-        {
-            return new(
-                SystemProxyRecoveryOutcome.Failed,
-                restored,
-                conflicts,
-                failed,
-                lastError);
-        }
-
-        if (restored > 0)
-        {
-            NotifyAllUsers();
-            return new(SystemProxyRecoveryOutcome.Restored, restored, conflicts, 0);
-        }
-
-        return conflicts > 0
-            ? new(SystemProxyRecoveryOutcome.Conflict, 0, conflicts, 0)
-            : new(SystemProxyRecoveryOutcome.NothingToRestore);
+        if (restored > 0) { NotifyAllUsers(); }
+        SystemProxyRecoveryOutcome aggregate = failed > 0 ? SystemProxyRecoveryOutcome.Failed
+            : conflicts > 0 ? SystemProxyRecoveryOutcome.Conflict
+            : restored > 0 ? SystemProxyRecoveryOutcome.Restored : SystemProxyRecoveryOutcome.NothingToRestore;
+        return new(aggregate, restored, conflicts, failed, lastError);
     }
 
     /// <summary>
@@ -161,64 +147,61 @@ public static class SystemProxyRecovery
         AppPaths paths,
         ISystemProxyRegistry registry)
     {
-        ArgumentNullException.ThrowIfNull(paths);
-        ArgumentNullException.ThrowIfNull(registry);
-
-        SystemProxyTransactionRecoveryResult transactionResult =
-            SystemProxyTransactionRecovery.RecoverAsync(paths, registry)
-                .GetAwaiter()
-                .GetResult();
-        if (transactionResult == SystemProxyTransactionRecoveryResult.Restored)
+        try
         {
-            return SystemProxyRecoveryOutcome.Restored;
+            return RestoreProfileAsync(paths, registry, allowOwnershipOnly: false).GetAwaiter().GetResult();
         }
-
-        if (transactionResult == SystemProxyTransactionRecoveryResult.Conflict)
-        {
-            return SystemProxyRecoveryOutcome.Conflict;
-        }
-
-        bool hasBackup = File.Exists(paths.ProxyBackupFile);
-        bool hasOwnership = File.Exists(paths.ProxyOwnershipFile);
-        if (!hasBackup && !hasOwnership)
-        {
-            return SystemProxyRecoveryOutcome.NothingToRestore;
-        }
-
-        if (hasBackup != hasOwnership)
+        catch (Exception exception) when (exception is IOException or InvalidDataException
+            or UnauthorizedAccessException or JsonException or System.Security.SecurityException)
         {
             return SystemProxyRecoveryOutcome.Failed;
         }
+    }
 
-        ProxyRegistryState? backup =
-            JsonSerializer.Deserialize<ProxyRegistryState>(File.ReadAllText(paths.ProxyBackupFile), JsonOptions);
-        ProxyOwnershipState? ownership =
-            JsonSerializer.Deserialize<ProxyOwnershipState>(File.ReadAllText(paths.ProxyOwnershipFile), JsonOptions);
-        if (backup is null || ownership is null)
+    internal static async Task<SystemProxyRecoveryOutcome> RestoreProfileAsync(
+        AppPaths paths, ISystemProxyRegistry registry, bool allowOwnershipOnly, CancellationToken cancellationToken = default)
+    {
+        if (!SystemProxyEvidence.Exists(paths.LocalRoot)) { return SystemProxyRecoveryOutcome.NothingToRestore; }
+        using SafeFileHandle operation = await ProxyRecoveryDirectory.LockOperationAsync(paths, cancellationToken).ConfigureAwait(false);
+        SystemProxyTransactionRecoveryResult pending = await SystemProxyTransactionRecovery
+            .RecoverAsync(paths, registry, cancellationToken).ConfigureAwait(false);
+        if (pending == SystemProxyTransactionRecoveryResult.Conflict) { return SystemProxyRecoveryOutcome.Conflict; }
+
+        ProxyRegistryState? backup;
+        ProxyOwnershipState? ownership;
+        try
+        {
+            backup = await SystemProxyEvidence.ReadAsync<ProxyRegistryState>(paths.ProxyBackupFile, cancellationToken).ConfigureAwait(false);
+            ownership = await SystemProxyEvidence.ReadAsync<ProxyOwnershipState>(paths.ProxyOwnershipFile, cancellationToken).ConfigureAwait(false);
+        }
+        catch (JsonException)
+        {
+            return SystemProxyRecoveryOutcome.Failed;
+        }
+        if (ownership is null && backup is null)
+        {
+            return pending == SystemProxyTransactionRecoveryResult.Restored
+                ? SystemProxyRecoveryOutcome.Restored : SystemProxyRecoveryOutcome.NothingToRestore;
+        }
+        if (string.IsNullOrWhiteSpace(ownership?.ProxyServer) || (backup is null && !allowOwnershipOnly))
         {
             return SystemProxyRecoveryOutcome.Failed;
         }
 
         ProxyRegistryState current = registry.ReadCurrentState();
-        if (!SystemProxyOwnershipPolicy.CanRestore(current, backup, ownership))
-        {
-            return SystemProxyRecoveryOutcome.Conflict;
-        }
+        bool eligible = backup is null ? SystemProxyOwnershipPolicy.IsOwnedByClashTray(current, ownership)
+            : SystemProxyOwnershipPolicy.CanRestore(current, backup, ownership);
+        if (!eligible) { return SystemProxyRecoveryOutcome.Conflict; }
 
-        registry.WriteState(backup);
-        if (registry.ReadCurrentState() != backup)
-        {
-            return SystemProxyRecoveryOutcome.Failed;
-        }
-
-        File.Delete(paths.ProxyBackupFile);
-        File.Delete(paths.ProxyOwnershipFile);
-        if (File.Exists(paths.ProxyTransactionFile))
-        {
-            File.Delete(paths.ProxyTransactionFile);
-        }
-
-        return SystemProxyRecoveryOutcome.Restored;
+        backup ??= current.WithEndpoint(0, null, null);
+        ProxyRegistryState applied = current;
+        SystemProxyTransitionJournal release = SystemProxyTransitionJournal.Create(backup, applied, null, createdBackup: true)
+            with { Stage = SystemProxyTransitionStage.Releasing, LastWriteStarted = SystemProxyRegistryField.ProxyOverride };
+        await new SystemProxyTransactionJournalStore(paths).SaveAsync(release, cancellationToken).ConfigureAwait(false);
+        SystemProxyTransactionRecoveryResult result = await SystemProxyTransactionRecovery
+            .RecoverAsync(paths, registry, CancellationToken.None).ConfigureAwait(false);
+        return result == SystemProxyTransactionRecoveryResult.Restored
+            ? SystemProxyRecoveryOutcome.Restored : SystemProxyRecoveryOutcome.Conflict;
     }
 
     private static void NotifyAllUsers()

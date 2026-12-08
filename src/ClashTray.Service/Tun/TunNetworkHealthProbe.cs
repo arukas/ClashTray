@@ -30,8 +30,7 @@ internal sealed record TunNetworkHealth(
     public bool MeetsDisabled =>
         ProbeSucceeded
         && RouteStateKnown
-        && (!InterfaceFound
-            || (!HasValidAddress && !HasActiveRoute && !HasActiveDns));
+        && !HasValidAddress && !HasActiveRoute && !HasActiveDns;
 }
 
 internal interface ITunNetworkHealthProbe
@@ -115,9 +114,7 @@ internal sealed class WindowsTunRouteTableReader : ITunRouteTableReader
             {
                 int offset = checked(FirstRowOffsetX64 + checked((int)index) * rowSize);
                 MibIpForwardRow2 row = Marshal.PtrToStructure<MibIpForwardRow2>(table + offset);
-                if (row.InterfaceIndex != 0
-                    && row.Loopback == 0
-                    && row.Protocol != LocalRouteProtocol)
+                if (IsActiveRoute(row.InterfaceIndex, row.Loopback, row.Protocol))
                 {
                     activeInterfaces.Add(row.InterfaceIndex);
                 }
@@ -138,6 +135,9 @@ internal sealed class WindowsTunRouteTableReader : ITunRouteTableReader
             }
         }
     }
+
+    internal static bool IsActiveRoute(uint index, byte loopback, uint protocol) =>
+        index != 0 && loopback == 0 && protocol != LocalRouteProtocol;
 
     [StructLayout(LayoutKind.Explicit, Size = 28)]
     private struct SockaddrInet
@@ -269,10 +269,12 @@ internal sealed class WindowsTunNetworkHealthProbe : ITunNetworkHealthProbe
     {
         IPInterfaceProperties properties = networkInterface.GetIPProperties();
         bool hasAddress = properties.UnicastAddresses.Any(address => IsLegalAddress(address));
-        bool hasActiveRoute = ReadInterfaceIndices(properties).Any(activeRouteInterfaces.Contains);
+        bool? route = MatchActiveRoute(ReadInterfaceIndices(properties), activeRouteInterfaces, routeStateKnown);
+        routeStateKnown = route.HasValue;
+        bool hasActiveRoute = route == true;
         bool hasRequiredRoute = !configuration.AutoRoute || routeStateKnown && hasActiveRoute;
         bool hasActiveDns = configuration.RequiresDnsHealth
-            && properties.DnsAddresses.Any(IsLegalDnsAddress);
+            && properties.DnsAddresses.Any(IsLegalAddress);
         bool hasRequiredDns = !configuration.RequiresDnsHealth || hasActiveDns;
         bool interfaceFound = networkInterface.OperationalStatus == OperationalStatus.Up
             || hasAddress
@@ -294,6 +296,9 @@ internal sealed class WindowsTunNetworkHealthProbe : ITunNetworkHealthProbe
             ProbeSucceeded: !configuration.AutoRoute || routeStateKnown,
             RouteStateKnown: routeStateKnown);
     }
+
+    internal static bool? MatchActiveRoute(IReadOnlyList<uint> indices, IReadOnlySet<uint> activeRoutes, bool tableRead) =>
+        !tableRead || (indices.Count == 0 && activeRoutes.Count != 0) ? null : indices.Any(activeRoutes.Contains);
 
     private static List<uint> ReadInterfaceIndices(IPInterfaceProperties properties)
     {
@@ -354,8 +359,4 @@ internal sealed class WindowsTunNetworkHealthProbe : ITunNetworkHealthProbe
         && !address.Equals(IPAddress.Any)
         && !address.Equals(IPAddress.IPv6Any);
 
-    private static bool IsLegalDnsAddress(IPAddress address) =>
-        !IPAddress.IsLoopback(address)
-        && !address.Equals(IPAddress.Any)
-        && !address.Equals(IPAddress.IPv6Any);
 }

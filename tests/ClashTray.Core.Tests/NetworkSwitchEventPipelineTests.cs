@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics.CodeAnalysis;
 using ClashTray.Contracts;
 
@@ -13,10 +14,10 @@ public sealed class NetworkSwitchEventPipelineTests
     [TestMethod]
     public async Task RapidNetworkEventsProduceOnlyTheLatestStableDecision()
     {
-        ManualTimeProvider time = new ManualTimeProvider();
+        ManualTestClock time = new ManualTestClock();
         // Context timestamps use the same virtual clock as the pipeline so the
         // policy engine's cooldown comparison is deterministic.
-        FakeNetworkContextSource source = new FakeNetworkContextSource(CreateContext(0, stable: false, observedAtUtc: time.GetUtcNow()));
+        TestNetworkContextSource source = new TestNetworkContextSource(CreateContext(0, stable: false, observedAtUtc: time.GetUtcNow()));
         List<long> executedRevisions = [];
         TaskCompletionSource<NetworkSwitchDecision> switching =
             new TaskCompletionSource<NetworkSwitchDecision>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -50,9 +51,9 @@ public sealed class NetworkSwitchEventPipelineTests
     [TestMethod]
     public async Task AttemptedSwitchStartsCooldownAndBlocksTheNextRevision()
     {
-        ManualTimeProvider time = new ManualTimeProvider();
-        FakeNetworkContextSource source = new FakeNetworkContextSource(CreateContext(0, stable: false, observedAtUtc: time.GetUtcNow()));
-        List<NetworkSwitchDecision> decisions = [];
+        ManualTestClock time = new ManualTestClock();
+        TestNetworkContextSource source = new TestNetworkContextSource(CreateContext(0, stable: false, observedAtUtc: time.GetUtcNow()));
+        ConcurrentQueue<NetworkSwitchDecision> decisions = new();
         List<long> executedRevisions = [];
         TaskCompletionSource<NetworkSwitchDecision> firstSwitch =
             new TaskCompletionSource<NetworkSwitchDecision>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -63,17 +64,13 @@ public sealed class NetworkSwitchEventPipelineTests
             (decision, _) =>
             {
                 executedRevisions.Add(decision.NetworkRevision);
+                if (decision.NetworkRevision == 1) { firstSwitch.TrySetResult(decision); }
                 return Task.FromResult(new NetworkSwitchExecutionResult(true, true));
             },
             time);
         pipeline.DecisionChanged += (_, decision) =>
         {
-            decisions.Add(decision);
-            if (decision.NetworkRevision == 1 && decision.State == NetworkSwitchState.Switching)
-            {
-                firstSwitch.TrySetResult(decision);
-            }
-
+            decisions.Enqueue(decision);
             if (decision.NetworkRevision == 2 && decision.State == NetworkSwitchState.CoolingDown)
             {
                 cooldown.TrySetResult(decision);
@@ -99,8 +96,8 @@ public sealed class NetworkSwitchEventPipelineTests
     [TestMethod]
     public async Task ManualOverrideAppliesOnlyToItsNetworkRevision()
     {
-        FakeNetworkContextSource source = new FakeNetworkContextSource(CreateContext(0, stable: false));
-        List<NetworkSwitchDecision> decisions = [];
+        TestNetworkContextSource source = new TestNetworkContextSource(CreateContext(0, stable: false));
+        ConcurrentQueue<NetworkSwitchDecision> decisions = new();
         TaskCompletionSource<NetworkSwitchDecision> manual =
             new TaskCompletionSource<NetworkSwitchDecision>(TaskCreationOptions.RunContinuationsAsynchronously);
         TaskCompletionSource<NetworkSwitchDecision> switched =
@@ -114,7 +111,7 @@ public sealed class NetworkSwitchEventPipelineTests
             });
         pipeline.DecisionChanged += (_, decision) =>
         {
-            decisions.Add(decision);
+            decisions.Enqueue(decision);
             if (decision.NetworkRevision == 1 && decision.State == NetworkSwitchState.ManualOverride)
             {
                 manual.TrySetResult(decision);
@@ -135,8 +132,110 @@ public sealed class NetworkSwitchEventPipelineTests
         Assert.IsTrue(decisions.Any(decision => decision.NetworkRevision == 2));
     }
 
+    [TestMethod]
+    public async Task EveryDeliveryOrderPreservesTheNewestNetworkAndItsManualOverride()
+    {
+        int[][] orders = [[1, 2, 3], [1, 3, 2], [2, 1, 3], [2, 3, 1], [3, 1, 2], [3, 2, 1]];
+        foreach (int[] order in orders)
+        {
+            ManualTestClock time = new();
+            TestNetworkContextSource source = new(CreateContext(0, stable: false, observedAtUtc: time.GetUtcNow()));
+            List<long> executed = [];
+            await using NetworkSwitchEventPipeline pipeline = CreatePipeline(source, (decision, _) =>
+            {
+                executed.Add(decision.NetworkRevision);
+                return Task.FromResult(new NetworkSwitchExecutionResult(true, true));
+            }, time);
+            await pipeline.StartAsync();
+            await AdvanceUntilAsync(time, () => pipeline.LastDecision?.NetworkRevision == 0);
+            foreach (int revision in order)
+            {
+                source.Publish(CreateContext(revision, revision == 3 ? "Office" : "Home", observedAtUtc: time.GetUtcNow()));
+            }
+            Assert.AreEqual(3L, pipeline.LatestContext?.Revision, string.Join(',', order));
+            pipeline.SetManualOverride("manual", 3);
+            pipeline.ReevaluateCurrentContext();
+            await AdvanceUntilAsync(time, () => pipeline.LastDecision?.NetworkRevision == 3);
+            Assert.AreEqual(NetworkSwitchState.ManualOverride, pipeline.LastDecision!.State);
+            Assert.IsEmpty(executed);
+        }
+    }
+
+    [TestMethod]
+    public async Task SupersedingAnInFlightDecisionCancelsOnlyThatDecision()
+    {
+        foreach (bool manual in new[] { false, true })
+        {
+            ManualTestClock time = new();
+            TestNetworkContextSource source = new(CreateContext(0, stable: false, observedAtUtc: time.GetUtcNow()));
+            TaskCompletionSource started = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            TaskCompletionSource release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            List<long> applied = [];
+            TaskCompletionSource latestApplied = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            await using NetworkSwitchEventPipeline pipeline = CreatePipeline(source, async (decision, token) =>
+            {
+                if (decision.NetworkRevision == 1)
+                {
+                    started.TrySetResult();
+                    await release.Task;
+                }
+                token.ThrowIfCancellationRequested();
+                applied.Add(decision.NetworkRevision);
+                if (decision.NetworkRevision == 2) { latestApplied.SetResult(); }
+                return new NetworkSwitchExecutionResult(true, true);
+            }, time);
+            await pipeline.StartAsync();
+            await AdvanceUntilAsync(time, () => pipeline.LastDecision?.NetworkRevision == 0);
+            source.Publish(CreateContext(1, "Home", observedAtUtc: time.GetUtcNow()));
+            try
+            {
+                await AdvanceUntilAsync(time, () => started.Task.IsCompleted);
+                if (manual) { pipeline.SetManualOverride("manual", 1); pipeline.ReevaluateCurrentContext(); }
+                else { source.Publish(CreateContext(2, "Office", observedAtUtc: time.GetUtcNow())); }
+            }
+            finally { release.TrySetResult(); }
+            await AdvanceUntilAsync(time, () => manual ? pipeline.LastDecision?.State == NetworkSwitchState.ManualOverride
+                : latestApplied.Task.IsCompleted || pipeline.LastDecision?.State == NetworkSwitchState.CoolingDown);
+            CollectionAssert.AreEqual(manual ? Array.Empty<long>() : new long[] { 2 }, applied.ToArray());
+        }
+    }
+
+    [TestMethod]
+    [DataRow(-3600, 0)]
+    [DataRow(0, 0)]
+    [DataRow(3600, 0)]
+    [DataRow(0, -3600)]
+    [DataRow(0, 3600)]
+    public async Task LatestNetworkIsAppliedAfterCooldownWithoutAnotherNotification(int sourceClockOffsetSeconds, int wallClockAdjustmentSeconds)
+    {
+        ManualTestClock time = new();
+        TestNetworkContextSource source = new(CreateContext(0, stable: false, observedAtUtc: time.GetUtcNow()));
+        TaskCompletionSource first = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource second = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        List<long> applied = [];
+        long firstAttempt = 0;
+        long secondAttempt = 0;
+        await using NetworkSwitchEventPipeline pipeline = CreatePipeline(source, (decision, _) =>
+        {
+            applied.Add(decision.NetworkRevision);
+            if (decision.NetworkRevision == 1) { firstAttempt = time.GetTimestamp(); first.SetResult(); }
+            else { secondAttempt = time.GetTimestamp(); second.SetResult(); }
+            return Task.FromResult(new NetworkSwitchExecutionResult(true, true));
+        }, time);
+        await pipeline.StartAsync();
+        await AdvanceUntilAsync(time, () => pipeline.LastDecision?.NetworkRevision == 0);
+        source.Publish(CreateContext(1, "Home", observedAtUtc: time.GetUtcNow()));
+        await AdvanceUntilAsync(time, () => first.Task.IsCompleted && pipeline.LastDecision?.Reason == NetworkSwitchReason.TargetAlreadyActive);
+        time.MoveWallClock(TimeSpan.FromSeconds(wallClockAdjustmentSeconds));
+        source.Publish(CreateContext(2, "Office", observedAtUtc: time.GetUtcNow().AddSeconds(sourceClockOffsetSeconds)));
+        await AdvanceUntilAsync(time, () => second.Task.IsCompleted);
+        CollectionAssert.AreEqual(new long[] { 1, 2 }, applied.ToArray());
+        double elapsedMs = time.GetElapsedTime(firstAttempt, secondAttempt).TotalMilliseconds;
+        Assert.IsTrue(elapsedMs is >= 200 and <= 500, $"Elapsed={elapsedMs} ms");
+    }
+
     private static NetworkSwitchEventPipeline CreatePipeline(
-        FakeNetworkContextSource source,
+        TestNetworkContextSource source,
         Func<NetworkSwitchDecision, CancellationToken, Task<NetworkSwitchExecutionResult>> handler,
         TimeProvider? timeProvider = null) =>
         new NetworkSwitchEventPipeline(
@@ -156,7 +255,7 @@ public sealed class NetworkSwitchEventPipelineTests
             cooldown: TimeSpan.FromMilliseconds(200),
             timeProvider: timeProvider);
 
-    private static async Task AdvanceUntilAsync(ManualTimeProvider time, Func<bool> condition)
+    private static async Task AdvanceUntilAsync(ManualTestClock time, Func<bool> condition)
     {
         using CancellationTokenSource timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         while (!condition())
@@ -188,141 +287,4 @@ public sealed class NetworkSwitchEventPipelineTests
             NetworkPermissionState.Allowed,
             false,
             stable);
-
-    private sealed class ManualTimeProvider : TimeProvider
-    {
-        private readonly object _gate = new();
-        private readonly List<ScheduledCallback> _callbacks = [];
-        private DateTimeOffset _now = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
-
-        public bool HasPendingTimers
-        {
-            get
-            {
-                lock (_gate)
-                {
-                    return _callbacks.Count > 0;
-                }
-            }
-        }
-
-        public override DateTimeOffset GetUtcNow()
-        {
-            lock (_gate)
-            {
-                return _now;
-            }
-        }
-
-        public void Advance(TimeSpan delta)
-        {
-            List<ScheduledCallback> due;
-            lock (_gate)
-            {
-                _now += delta;
-                due = _callbacks.Where(callback => callback.DueAt <= _now).ToList();
-                _callbacks.RemoveAll(callback => callback.DueAt <= _now);
-            }
-
-            foreach (ScheduledCallback callback in due)
-            {
-                callback.Fire();
-            }
-        }
-
-        public override ITimer CreateTimer(
-            TimerCallback callback,
-            object? state,
-            TimeSpan dueTime,
-            TimeSpan period)
-        {
-            ScheduledCallback scheduled = new ScheduledCallback(this, callback, state, GetUtcNow().Add(dueTime));
-            lock (_gate)
-            {
-                _callbacks.Add(scheduled);
-            }
-
-            return scheduled;
-        }
-
-        private void Remove(ScheduledCallback callback)
-        {
-            lock (_gate)
-            {
-                _callbacks.Remove(callback);
-            }
-        }
-
-        private sealed class ScheduledCallback : ITimer
-        {
-            private readonly ManualTimeProvider _provider;
-            private readonly TimerCallback _callback;
-            private readonly object? _state;
-            private bool _disposed;
-
-            public ScheduledCallback(
-                ManualTimeProvider provider,
-                TimerCallback callback,
-                object? state,
-                DateTimeOffset dueAt)
-            {
-                _provider = provider;
-                _callback = callback;
-                _state = state;
-                DueAt = dueAt;
-            }
-
-            public DateTimeOffset DueAt { get; }
-
-            public void Fire()
-            {
-                if (_disposed)
-                {
-                    return;
-                }
-
-                _callback(_state);
-            }
-
-            public bool Change(TimeSpan dueTime, TimeSpan period) => false;
-
-            public void Dispose()
-            {
-                _disposed = true;
-                _provider.Remove(this);
-            }
-
-            public ValueTask DisposeAsync()
-            {
-                Dispose();
-                return ValueTask.CompletedTask;
-            }
-        }
-    }
-
-    private sealed class FakeNetworkContextSource : INetworkContextSource
-    {
-        public FakeNetworkContextSource(NetworkContextSnapshot current)
-        {
-            Current = current;
-        }
-
-        public event EventHandler<NetworkContextSnapshot>? ContextChanged;
-
-        public NetworkContextSnapshot Current { get; private set; }
-
-        public Task<NetworkContextSnapshot> GetCurrentAsync(CancellationToken cancellationToken = default)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            return Task.FromResult(Current);
-        }
-
-        public void Publish(NetworkContextSnapshot context)
-        {
-            Current = context;
-            ContextChanged?.Invoke(this, context);
-        }
-
-        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
-    }
 }

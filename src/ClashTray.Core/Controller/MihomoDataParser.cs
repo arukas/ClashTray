@@ -44,6 +44,9 @@ public static class MihomoDataParser
         };
     }
 
+    internal static ProxyMode RequireMode(JsonDocument document) =>
+        ParseMode(document) ?? throw new InvalidOperationException("Mihomo 未返回可识别的代理模式。");
+
     public static (IReadOnlyList<ProxyGroup> Groups, IReadOnlyList<ProxyNode> Nodes) ParseProxies(JsonDocument document)
     {
         ArgumentNullException.ThrowIfNull(document);
@@ -84,8 +87,15 @@ public static class MihomoDataParser
             }
         }
 
-        HashSet<string?> currentNames = groups.Select(group => group.Current).Where(name => name is not null).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        nodes = nodes.Select(node => node with { IsCurrent = currentNames.Contains(node.Name) }).ToList();
+        HashSet<string> currentNames = groups.Select(group => group.Current).OfType<string>().ToHashSet(StringComparer.Ordinal);
+        for (int index = 0; index < nodes.Count; index++)
+        {
+            ProxyNode node = nodes[index];
+            if (currentNames.Contains(node.Name))
+            {
+                nodes[index] = node with { IsCurrent = true };
+            }
+        }
         return (groups, nodes);
     }
 
@@ -98,10 +108,13 @@ public static class MihomoDataParser
         }
 
         JsonElement latest = history[history.GetArrayLength() - 1];
-        return latest.ValueKind == JsonValueKind.Object && latest.TryGetProperty("delay", out JsonElement delay)
-            && delay.ValueKind == JsonValueKind.Number && delay.TryGetInt32(out int milliseconds) && milliseconds >= 0
-                ? milliseconds.ToString(CultureInfo.InvariantCulture) : null;
+        return ParseDelay(latest)?.ToString(CultureInfo.InvariantCulture);
     }
+
+    internal static int? ParseDelay(JsonElement record) => ReadDelay(Property(record, "delay"));
+
+    private static int? ReadDelay(JsonElement value) =>
+        ReadInt(value) is >= 0 and int milliseconds ? milliseconds : null;
 
     public static IReadOnlyDictionary<string, int?> ParseGroupDelays(JsonDocument document)
     {
@@ -119,8 +132,7 @@ public static class MihomoDataParser
                 continue;
             }
 
-            delays[property.Name] = property.Value.ValueKind == JsonValueKind.Number
-                && property.Value.TryGetInt32(out int value) && value >= 0 ? value : null;
+            delays[property.Name] = ReadDelay(property.Value);
         }
 
         return delays;
@@ -130,25 +142,11 @@ public static class MihomoDataParser
     {
         ArgumentNullException.ThrowIfNull(document);
         JsonElement root = document.RootElement;
-        long upTotal = GetLongOrNull(root, "upTotal")
-            ?? GetLongOrNull(root, "uploadTotal")
-            ?? GetLongOrNull(root, "upload")
-            ?? 0;
-        long downTotal = GetLongOrNull(root, "downTotal")
-            ?? GetLongOrNull(root, "downloadTotal")
-            ?? GetLongOrNull(root, "download")
-            ?? 0;
-        double upSpeed = GetDoubleOrNull(root, "up")
-            ?? GetDoubleOrNull(root, "upSpeed")
-            ?? 0;
-        double downSpeed = GetDoubleOrNull(root, "down")
-            ?? GetDoubleOrNull(root, "downSpeed")
-            ?? 0;
         return new TrafficSnapshot(
-            upTotal,
-            downTotal,
-            upSpeed,
-            downSpeed,
+            ReadMetric(root, ReadLong, "upTotal", "uploadTotal", "upload"),
+            ReadMetric(root, ReadLong, "downTotal", "downloadTotal", "download"),
+            ReadMetric(root, ReadDouble, "up", "upSpeed"),
+            ReadMetric(root, ReadDouble, "down", "downSpeed"),
             DateTimeOffset.UtcNow);
     }
 
@@ -156,20 +154,7 @@ public static class MihomoDataParser
     {
         ArgumentNullException.ThrowIfNull(document);
         JsonElement root = document.RootElement;
-        long inUse = GetLong(root, "inuse");
-        if (inUse != 0)
-        {
-            return inUse;
-        }
-
-        long camelCaseInUse = GetLong(root, "inUse");
-        if (camelCaseInUse != 0)
-        {
-            return camelCaseInUse;
-        }
-
-        long memory = GetLong(root, "memory");
-        return memory != 0 ? memory : GetLong(root, "bytes");
+        return ReadMetric(root, ReadLong, "inuse", "inUse", "memory", "bytes");
     }
 
     public static bool? ParseTunEnabled(JsonDocument document)
@@ -256,9 +241,9 @@ public static class MihomoDataParser
                     ?? "-",
                 GetString(connection, "rule", MaxConnectionFieldCharacters) ?? "-",
                 string.Join(" → ", chains),
-                GetLong(connection, "upload"),
-                GetLong(connection, "download"),
-                ParseTimestamp(GetString(connection, "start")),
+                ReadLong(Property(connection, "upload")) ?? 0,
+                ReadLong(Property(connection, "download")) ?? 0,
+                ParseTimestamp(GetString(connection, "start")) ?? DateTimeOffset.UtcNow,
                 GetString(connection, "rulePayload", MaxConnectionFieldCharacters) ?? "-"));
         }
 
@@ -286,7 +271,7 @@ public static class MihomoDataParser
                     GetString(rule, "type", MaxIdentifierCharacters) ?? "-",
                     GetString(rule, "payload", MaxRuleTextCharacters) ?? "-",
                     GetString(rule, "proxy", MaxIdentifierCharacters) ?? "-",
-                    GetInt(rule, "size")));
+                    ReadInt(Property(rule, "size")) ?? 0));
                 continue;
             }
 
@@ -298,7 +283,8 @@ public static class MihomoDataParser
             string type = GetText(rule[0], MaxIdentifierCharacters) ?? "-";
             string payload = GetText(rule[1], MaxRuleTextCharacters) ?? "-";
             string proxy = GetText(rule[2], MaxIdentifierCharacters) ?? "-";
-            result.Add(new RuleInfo(type, payload, proxy, GetInt(rule, 3)));
+            int? size = rule.GetArrayLength() > 3 ? ReadInt(rule[3]) : null;
+            result.Add(new RuleInfo(type, payload, proxy, size ?? 0));
         }
 
         return new(result, new(rules.GetArrayLength(), rules.GetArrayLength() > MaxRuleEntries));
@@ -329,7 +315,7 @@ public static class MihomoDataParser
                 GetString(value, "vehicleType", MaxIdentifierCharacters) ?? "-",
                 ParseTimestamp(GetString(value, "updatedAt")),
                 GetString(value, "message", MaxConnectionFieldCharacters),
-                GetCount(value, "proxies") + GetCount(value, "rules")));
+                (int)Math.Min(int.MaxValue, (long)GetCount(value, "proxies") + GetCount(value, "rules"))));
         }
 
         return result;
@@ -339,32 +325,19 @@ public static class MihomoDataParser
     {
         ArgumentNullException.ThrowIfNull(document);
         ArgumentNullException.ThrowIfNull(source);
-        List<LogEntry> result = new List<LogEntry>();
-        if (document.RootElement.ValueKind == JsonValueKind.Array)
+        JsonElement root = document.RootElement;
+        JsonElement logs = root.ValueKind == JsonValueKind.Array ? root : Property(root, "logs");
+        if (logs.ValueKind == JsonValueKind.Array)
         {
-            foreach (JsonElement item in document.RootElement.EnumerateArray().Take(MaxLogEntries))
-            {
-                result.Add(ParseLog(item, source));
-            }
-        }
-        else if (document.RootElement.TryGetProperty("logs", out JsonElement logs) && logs.ValueKind == JsonValueKind.Array)
-        {
-            foreach (JsonElement item in logs.EnumerateArray().Take(MaxLogEntries))
-            {
-                result.Add(ParseLog(item, source));
-            }
-        }
-        else if (document.RootElement.ValueKind == JsonValueKind.Object && IsLogObject(document.RootElement))
-        {
-            result.Add(ParseLog(document.RootElement, source));
+            return logs.EnumerateArray().Take(MaxLogEntries).Select(item => ParseLog(item, source)).ToArray();
         }
 
-        return result;
+        return root.ValueKind == JsonValueKind.Object && IsLogObject(root) ? [ParseLog(root, source)] : [];
     }
 
     private static LogEntry ParseLog(JsonElement item, string source)
     {
-        DateTimeOffset timestamp = ParseTimestamp(GetString(item, "time"));
+        DateTimeOffset timestamp = ParseTimestamp(GetString(item, "time")) ?? DateTimeOffset.UtcNow;
         string level = GetString(item, "type", MaxIdentifierCharacters)
             ?? GetString(item, "level", MaxIdentifierCharacters)
             ?? "info";
@@ -382,10 +355,10 @@ public static class MihomoDataParser
         || item.TryGetProperty("payload", out _)
         || item.TryGetProperty("message", out _);
 
-    private static DateTimeOffset ParseTimestamp(string? value) =>
+    private static DateTimeOffset? ParseTimestamp(string? value) =>
         DateTimeOffset.TryParse(value, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out DateTimeOffset timestamp)
             ? timestamp
-            : DateTimeOffset.UtcNow;
+            : null;
 
     private static string? GetString(
         JsonElement element,
@@ -487,60 +460,56 @@ public static class MihomoDataParser
             return value;
         }
 
-        return maxCharacters <= 1
-            ? "…"
-            : value[..(maxCharacters - 1)] + "…";
+        int prefixLength = maxCharacters - 1;
+        if (prefixLength > 0 && char.IsHighSurrogate(value[prefixLength - 1]))
+        {
+            prefixLength--;
+        }
+        return string.Concat(value.AsSpan(0, prefixLength), "…");
     }
 
-    private static long GetLong(JsonElement element, string property) =>
-        element.ValueKind == JsonValueKind.Object && element.TryGetProperty(property, out JsonElement value) && value.TryGetInt64(out long number)
-            ? number
-            : 0;
+    private static JsonElement Property(JsonElement element, string property) =>
+        element.ValueKind == JsonValueKind.Object && element.TryGetProperty(property, out JsonElement value)
+            ? value : default;
 
-    private static long? GetLongOrNull(JsonElement element, string property) =>
-        element.ValueKind == JsonValueKind.Object
-            && element.TryGetProperty(property, out JsonElement value)
-            && value.TryGetInt64(out long number)
-                ? number
-                : null;
+    private static int? ReadInt(JsonElement value) =>
+        value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out int number) ? number : null;
 
-    private static double? GetDoubleOrNull(JsonElement element, string property) =>
-        element.ValueKind == JsonValueKind.Object
-            && element.TryGetProperty(property, out JsonElement value)
-            && value.TryGetDouble(out double number)
-                ? number
-                : null;
+    private static long? ReadLong(JsonElement value) =>
+        value.ValueKind == JsonValueKind.Number && value.TryGetInt64(out long number) ? number : null;
 
-    private static int GetInt(JsonElement element, string property) =>
-        element.ValueKind == JsonValueKind.Object && element.TryGetProperty(property, out JsonElement value) && value.TryGetInt32(out int number)
-            ? number
-            : 0;
+    private static double? ReadDouble(JsonElement value) =>
+        value.ValueKind == JsonValueKind.Number && value.TryGetDouble(out double number) && double.IsFinite(number)
+            ? number : null;
+
+    private static T ReadMetric<T>(JsonElement root, Func<JsonElement, T?> read, params ReadOnlySpan<string> aliases)
+        where T : struct
+    {
+        if (root.ValueKind != JsonValueKind.Object) { throw new JsonException("Expected a Mihomo metrics object."); }
+        bool present = false;
+        foreach (string alias in aliases)
+        {
+            if (root.TryGetProperty(alias, out JsonElement value))
+            {
+                if (read(value) is T number) { return number; }
+                present = true;
+            }
+        }
+
+        // Older cores omit some totals. An invalid reported value must go through
+        // the resource sampler's failure path so it retains the last confirmed data.
+        return present ? throw new JsonException($"Invalid Mihomo metric '{aliases[0]}'.") : default;
+    }
 
     private static int? GetPortOrNull(JsonElement element, string property)
     {
-        if (element.ValueKind != JsonValueKind.Object
-            || !element.TryGetProperty(property, out JsonElement value)
-            || !value.TryGetInt32(out int port)
-            || port is < 0 or > 65535)
-        {
-            return null;
-        }
-
-        return port;
+        int? port = ReadInt(Property(element, property));
+        return port is >= 0 and <= 65535 ? port : null;
     }
-
-    private static int GetInt(JsonElement element, int index) =>
-        element.ValueKind == JsonValueKind.Array && element.GetArrayLength() > index && element[index].TryGetInt32(out int number)
-            ? number
-            : 0;
 
     private static int GetCount(JsonElement element, string property)
     {
-        if (element.ValueKind != JsonValueKind.Object || !element.TryGetProperty(property, out JsonElement value))
-        {
-            return 0;
-        }
-
-        return value.ValueKind == JsonValueKind.Array ? value.GetArrayLength() : value.TryGetInt32(out int count) ? count : 0;
+        JsonElement value = Property(element, property);
+        return value.ValueKind == JsonValueKind.Array ? value.GetArrayLength() : Math.Max(0, ReadInt(value) ?? 0);
     }
 }

@@ -82,18 +82,11 @@ internal sealed class SettingsRecoveryJournal(AppPaths paths)
     {
         if (!Exists) { return null; }
         await using FileStream stream = new(paths.SettingsRecoveryFile, FileMode.Open, FileAccess.Read, FileShare.Read, 4096, FileOptions.Asynchronous);
-        byte[] bytes = new byte[MaximumBytes + 1];
-        int count = 0;
-        while (count < bytes.Length)
-        {
-            int read = await stream.ReadAsync(bytes.AsMemory(count), cancellationToken).ConfigureAwait(false);
-            if (read == 0) { break; }
-            count += read;
-        }
-        if (count > MaximumBytes) { throw new InvalidDataException("设置恢复记录超过大小限制。"); }
-        SettingsRecoveryRecord record = JsonSerializer.Deserialize<SettingsRecoveryRecord>(bytes.AsSpan(0, count), Options)
+        byte[] bytes = await BoundedStreamCopy.ReadBytesAsync(stream, MaximumBytes, "设置恢复记录超过大小限制。", cancellationToken).ConfigureAwait(false);
+        SettingsRecoveryRecord record = JsonSerializer.Deserialize<SettingsRecoveryRecord>(bytes, Options)
             ?? throw new InvalidDataException("设置恢复记录无效。");
         if (record.SchemaVersion != 1) { throw new InvalidDataException("设置恢复记录版本不兼容。"); }
+        if (record.Previous is null || record.Attempted is null) { throw new InvalidDataException("设置恢复记录缺少原始或待保存的设置。"); }
         SettingsValidator.Validate(record.Previous);
         SettingsValidator.Validate(record.Attempted);
         return record;

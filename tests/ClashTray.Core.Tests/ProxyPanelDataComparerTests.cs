@@ -1,4 +1,3 @@
-using ClashTray.App;
 using ClashTray.Contracts;
 
 namespace ClashTray.Core.Tests;
@@ -11,14 +10,14 @@ public sealed class ProxyPanelDataComparerTests
     {
         RuntimeSnapshot baseline = CreateSnapshot();
 
-        Assert.IsTrue(ProxyPanelDataComparer.Equals(baseline, baseline));
-        Assert.IsTrue(ProxyPanelDataComparer.Equals(baseline, CreateSnapshot()));
+        Assert.IsTrue(SnapshotDataComparer.HasSameProxyData(baseline, baseline));
+        Assert.IsTrue(SnapshotDataComparer.HasSameProxyData(baseline, CreateSnapshot()));
     }
 
     [TestMethod]
     public void NullPreviousSnapshotRequiresRendering()
     {
-        Assert.IsFalse(ProxyPanelDataComparer.Equals(null, CreateSnapshot()));
+        Assert.IsFalse(SnapshotDataComparer.HasSameProxyData(null, CreateSnapshot()));
     }
 
     [TestMethod]
@@ -30,7 +29,7 @@ public sealed class ProxyPanelDataComparerTests
             Core = baseline.Core with { ConnectionCount = 99 }
         };
 
-        Assert.IsTrue(ProxyPanelDataComparer.Equals(baseline, changed));
+        Assert.IsTrue(SnapshotDataComparer.HasSameProxyData(baseline, changed));
     }
 
     [TestMethod]
@@ -42,7 +41,7 @@ public sealed class ProxyPanelDataComparerTests
             ProxyGroups = [baseline.ProxyGroups[0] with { Delay = "60" }]
         };
 
-        Assert.IsFalse(ProxyPanelDataComparer.Equals(baseline, changed));
+        Assert.IsFalse(SnapshotDataComparer.HasSameProxyData(baseline, changed));
     }
 
     [TestMethod]
@@ -54,7 +53,7 @@ public sealed class ProxyPanelDataComparerTests
             ProxyGroups = [baseline.ProxyGroups[0] with { Members = ["node-b", "node-a"] }]
         };
 
-        Assert.IsFalse(ProxyPanelDataComparer.Equals(baseline, changed));
+        Assert.IsFalse(SnapshotDataComparer.HasSameProxyData(baseline, changed));
     }
 
     [TestMethod]
@@ -66,7 +65,7 @@ public sealed class ProxyPanelDataComparerTests
             ProxyNodes = [baseline.ProxyNodes[0] with { Providers = ["other"] }]
         };
 
-        Assert.IsFalse(ProxyPanelDataComparer.Equals(baseline, changed));
+        Assert.IsFalse(SnapshotDataComparer.HasSameProxyData(baseline, changed));
     }
 
     [TestMethod]
@@ -78,7 +77,7 @@ public sealed class ProxyPanelDataComparerTests
             Providers = [baseline.Providers[0] with { Count = 4 }]
         };
 
-        Assert.IsFalse(ProxyPanelDataComparer.Equals(baseline, changed));
+        Assert.IsFalse(SnapshotDataComparer.HasSameProxyData(baseline, changed));
     }
 
     private static RuntimeSnapshot CreateSnapshot() => new(

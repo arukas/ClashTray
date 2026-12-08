@@ -257,7 +257,7 @@ Start the core to see proxy groups and nodes here.</value></data>
   <data name="NetworkSwitchStatusFormat" xml:space="preserve"><value>{0} · Network: {1}</value></data>
   <data name="NetworkSwitchStatusErrorFormat" xml:space="preserve"><value>{0} · {1}</value></data>
   <data name="NetworkSwitchErrorTargetMissing" xml:space="preserve"><value>The mapped configuration is unavailable; the current configuration was kept</value></data>
-  <data name="NetworkSwitchErrorExecution" xml:space="preserve"><value>Automatic switching failed; the current configuration was kept</value></data>
+  <data name="NetworkSwitchErrorExecution" xml:space="preserve"><value>Automatic switching failed. Check the active configuration.</value></data>
   <data name="NetworkSwitchEnableConfirmTitle" xml:space="preserve"><value>Enable automatic network switching?</value></data>
   <data name="NetworkSwitchEnableConfirmContent" xml:space="preserve"><value>ClashTray may change the active Mihomo configuration after the network becomes stable. System proxy and TUN settings are not changed by this option.</value></data>
   <data name="NetworkSwitchEnableConfirmPrimary" xml:space="preserve"><value>Enable</value></data>
@@ -467,6 +467,7 @@ Upload {4} B · Download {5} B</value></data>
   <data name="EndpointVersionUnknown" xml:space="preserve"><value>Unknown version</value></data>
   <data name="EndpointConnect" xml:space="preserve"><value>Connect</value></data>
   <data name="EndpointCurrent" xml:space="preserve"><value>Current</value></data>
+  <data name="EndpointDisabled" xml:space="preserve"><value>Disabled</value></data>
   <data name="EndpointReturnLocal" xml:space="preserve"><value>Use local</value></data>
   <data name="EndpointSelected" xml:space="preserve"><value>Switched to {0}.</value></data>
   <data name="EndpointLocalSummary" xml:space="preserve"><value>Local Controller; cannot be removed</value></data>

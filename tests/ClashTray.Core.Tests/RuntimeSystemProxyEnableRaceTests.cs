@@ -150,7 +150,8 @@ public sealed class RuntimeSystemProxyEnableRaceTests
     [TestMethod]
     public async Task SystemProxyEnableCommitRechecksCoreLiveness()
     {
-        string root = Path.Combine(Path.GetTempPath(), "ClashTrayTests", Guid.NewGuid().ToString("N"));
+        await using TestFixtureDirectory fixtureDirectory = new();
+        string root = fixtureDirectory.Root;
         AppPaths paths = new(Path.Combine(root, "local"), Path.Combine(root, "program"));
         AppSettings settings = RuntimeTestHelpers.CreatePortSafeSettings();
         CrashingEnableSystemProxyController proxy = new();
@@ -165,30 +166,20 @@ public sealed class RuntimeSystemProxyEnableRaceTests
             proxy,
             ownership: new FixtureCoreOwnershipObservationSource(), controllerApiFactory: () => api);
 
-        try
-        {
-            runtime.AttachControllerForTesting(api, usingServiceCore: false);
-            // The core dies while the OS proxy write is in flight; crash cleanup
-            // that observed the proxy still Off became a no-op, so the enable
-            // commit is the last word unless it re-checks liveness.
-            proxy.OnEnable = () => runtime.SetCoreStateForTesting(CoreState.Failed);
+        runtime.AttachControllerForTesting(api, usingServiceCore: false);
+        // The core dies while the OS proxy write is in flight; crash cleanup
+        // that observed the proxy still Off became a no-op, so the enable
+        // commit is the last word unless it re-checks liveness.
+        proxy.OnEnable = () => runtime.SetCoreStateForTesting(CoreState.Failed);
 
-            await runtime.SetSystemProxyAsync(true);
+        await runtime.SetSystemProxyAsync(true);
 
-            Assert.AreEqual(1, proxy.EnableCount);
-            Assert.AreEqual(1, proxy.DisableCount, "The just-enabled proxy must be revoked when the core is no longer running.");
-            Assert.AreEqual(SystemProxyState.Off, proxy.State);
-            Assert.AreEqual(SystemProxyState.Off, runtime.Snapshot.SystemProxy);
-            Assert.AreEqual(CoreState.Failed, runtime.Snapshot.Core.State);
-            Assert.IsTrue(runtime.Settings.SystemProxyEnabled, "Revoking after a core loss must keep the saved preference for re-application.");
-        }
-        finally
-        {
-            if (Directory.Exists(root))
-            {
-                Directory.Delete(root, recursive: true);
-            }
-        }
+        Assert.AreEqual(1, proxy.EnableCount);
+        Assert.AreEqual(1, proxy.DisableCount, "The just-enabled proxy must be revoked when the core is no longer running.");
+        Assert.AreEqual(SystemProxyState.Off, proxy.State);
+        Assert.AreEqual(SystemProxyState.Off, runtime.Snapshot.SystemProxy);
+        Assert.AreEqual(CoreState.Failed, runtime.Snapshot.Core.State);
+        Assert.IsTrue(runtime.Settings.SystemProxyEnabled, "Revoking after a core loss must keep the saved preference for re-application.");
     }
 
     private sealed class CrashingEnableSystemProxyController(SystemProxyState initialState = SystemProxyState.Off) : ISystemProxyController

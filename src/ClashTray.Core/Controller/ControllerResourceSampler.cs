@@ -39,17 +39,21 @@ internal static class ControllerResourceSampler
             return parse(document);
         }, fallback, cancellationPolicy, cancellationToken);
 
-    public static Task<ControllerResourceRead<(IReadOnlyList<ProviderStatus> Providers, IReadOnlyList<ProviderStatus> RuleProviders)>> ReadProvidersAsync(
-        MihomoApiClient api,
-        Func<(IReadOnlyList<ProviderStatus> Providers, IReadOnlyList<ProviderStatus> RuleProviders)> fallback,
-        CancellationToken cancellationToken,
-        ControllerReadCancellationPolicy cancellationPolicy = ControllerReadCancellationPolicy.PropagateAll) =>
-        ReadAsync(async () =>
-        {
-            using JsonDocument providers = await api.GetProvidersAsync(cancellationToken).ConfigureAwait(false);
-            using JsonDocument ruleProviders = await api.GetRuleProvidersAsync(cancellationToken).ConfigureAwait(false);
-            return (MihomoDataParser.ParseProviders(providers, "proxy"), MihomoDataParser.ParseProviders(ruleProviders, "rule"));
-        }, fallback, cancellationPolicy, cancellationToken);
+    public static async Task<(ControllerResourceRead<IReadOnlyList<ProviderStatus>> Proxy, ControllerResourceRead<IReadOnlyList<ProviderStatus>> Rule)> ReadProvidersAsync(
+        MihomoApiClient api, Func<bool, IReadOnlyList<ProviderStatus>> fallback, bool include,
+        CancellationToken cancellationToken, ControllerReadCancellationPolicy cancellationPolicy = ControllerReadCancellationPolicy.PropagateAll)
+    {
+        Task<ControllerResourceRead<IReadOnlyList<ProviderStatus>>> Read(bool rules) => include
+            ? ReadDocumentAsync(() => rules ? api.GetRuleProvidersAsync(cancellationToken) : api.GetProvidersAsync(cancellationToken),
+                document => MihomoDataParser.ParseProviders(document, rules ? "rule" : "proxy"),
+                () => fallback(rules), cancellationToken, cancellationPolicy)
+            : Task.FromResult(new ControllerResourceRead<IReadOnlyList<ProviderStatus>>(false, fallback(rules)));
+
+        Task<ControllerResourceRead<IReadOnlyList<ProviderStatus>>> proxy = Read(false);
+        Task<ControllerResourceRead<IReadOnlyList<ProviderStatus>>> rule = Read(true);
+        await Task.WhenAll(proxy, rule).ConfigureAwait(false);
+        return (await proxy.ConfigureAwait(false), await rule.ConfigureAwait(false));
+    }
 
     [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Optional resource failures become typed results preserving confirmed data; cancellation propagation is selected explicitly at the session boundary.")]
     private static async Task<ControllerResourceRead<T>> ReadAsync<T>(

@@ -11,9 +11,23 @@ public sealed partial class EndpointSettingsSection : UserControl
     internal event Action<string?>? StatusChanged;
     private string? Status { set => StatusChanged?.Invoke(value); }
     private SettingsEndpointEditor _endpointEditor = null!;
-    private string _endpointSignature = string.Empty;
+    private EndpointDescriptor[] _displayedEndpoints = [];
+    private EndpointId? _activeId;
+    private bool _canRetryActive;
+    private EndpointId? _testingId;
+    private long _selectionRevision;
+    private long _draftRevision;
     private bool _updatingEndpointControls;
-    public EndpointSettingsSection() => InitializeComponent();
+    public EndpointSettingsSection()
+    {
+        InitializeComponent();
+        EndpointNameBox.TextChanging += (_, _) => _draftRevision++;
+        EndpointUriBox.TextChanging += (_, _) => _draftRevision++;
+        EndpointCustomCaBox.TextChanging += (_, _) => _draftRevision++;
+        EndpointSecretBox.PasswordChanged += (_, _) => _draftRevision++;
+        EndpointHttpRiskCheckBox.Checked += (_, _) => _draftRevision++;
+        EndpointHttpRiskCheckBox.Unchecked += (_, _) => _draftRevision++;
+    }
 
     internal void Initialize(ClashTrayRuntime runtime, SettingsPageCommands commands)
     {
@@ -75,12 +89,23 @@ public sealed partial class EndpointSettingsSection : UserControl
                 customCaPem: EndpointCustomCaBox.Text,
                 isEditing: _endpointEditor.EditingId is not null,
                 nowUtc: DateTimeOffset.UtcNow);
+            long selectionRevision = _selectionRevision;
+            long draftRevision = _draftRevision;
             PageCommandResult result = await _endpointEditor.SaveAsync(submission);
             if (result.CanPresent)
             {
-                if (result.Succeeded) { UpdateEndpointList(_runtime.Endpoints); ClearEndpointEditor(); }
+                if (result.Succeeded)
+                {
+                    RefreshEndpointList();
+                    if (selectionRevision == _selectionRevision)
+                    {
+                        if (draftRevision == _draftRevision) { ClearEndpointEditor(); }
+                        else { SelectSavedDraft(endpointId); }
+                    }
+                }
                 Status = result.Succeeded ? LocalizationService.Get("EndpointSaved") : result.Error;
-            }        }
+            }
+        }
         catch (Exception exception)
         {
             Status = ErrorSanitizer.Sanitize(exception);
@@ -100,7 +125,7 @@ public sealed partial class EndpointSettingsSection : UserControl
         PageCommandResult result = feedback.Command;
         if (result.CanPresent)
         {
-            if (result.Succeeded) { UpdateEndpointList(_runtime.Endpoints); ClearEndpointEditor(); }
+            if (result.Succeeded) { RefreshEndpointList(); }
             Status = !result.Succeeded ? result.Error
                 : LocalizationService.Get(feedback.Removal!.Removed ? "EndpointRemoved" : "EndpointNotFound");
         }
@@ -112,10 +137,11 @@ public sealed partial class EndpointSettingsSection : UserControl
             return;
         }
 
+        _selectionRevision++;
         if (EndpointListView.SelectedItem is EndpointSettingsRow { Endpoint: EndpointDescriptor endpoint }
             && endpoint.Kind == EndpointKind.Remote)
         {
-            _endpointEditor.EditingId = endpoint.Id;
+            _endpointEditor.EditingEndpoint = endpoint;
             EndpointNameBox.Text = endpoint.DisplayName;
             EndpointUriBox.Text = endpoint.BaseUri.AbsoluteUri.TrimEnd('/');
             EndpointTransportBox.SelectedItem = EndpointTransportBox.Items
@@ -135,7 +161,7 @@ public sealed partial class EndpointSettingsSection : UserControl
         }
         else
         {
-            _endpointEditor.EditingId = null;
+            ClearEndpointEditor(resetSelection: false);
         }
 
         UpdateEndpointRemoveButton();
@@ -151,7 +177,7 @@ public sealed partial class EndpointSettingsSection : UserControl
         PageCommandResult result = await _endpointEditor.SelectAsync(endpoint.Id);
         if (result.CanPresent)
         {
-            if (result.Succeeded) { UpdateEndpointList(_runtime.Endpoints); }
+            if (result.Succeeded) { RefreshEndpointList(); }
             Status = result.Succeeded ? LocalizationService.Format("EndpointSelected", endpoint.DisplayName) : result.Error;
         }
     }
@@ -168,13 +194,16 @@ public sealed partial class EndpointSettingsSection : UserControl
         }
 
         Task<EndpointTestFeedback> pending = _endpointEditor.TestAsync(endpoint.Id);
-        UpdateEndpointList(_runtime.Endpoints);
-        Status = LocalizationService.Get("EndpointTesting");
+        if (_endpointEditor.TestingId == endpoint.Id)
+        {
+            RefreshEndpointList();
+            Status = LocalizationService.Get("EndpointTesting");
+        }
         EndpointTestFeedback feedback = await pending;
         PageCommandResult result = feedback.Command;
         if (result.CanPresent)
         {
-            UpdateEndpointList(_runtime.Endpoints);
+            RefreshEndpointList();
             Status = result.Succeeded
                 ? LocalizationService.Format("EndpointTestSucceeded", endpoint.DisplayName,
                     feedback.Handshake!.Version ?? LocalizationService.Get("EndpointVersionUnknown"))
@@ -183,6 +212,7 @@ public sealed partial class EndpointSettingsSection : UserControl
     }
     private void EndpointTransportBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
+        _draftRevision++;
         if (EndpointHttpRiskCheckBox is null)
         {
             return;
@@ -205,26 +235,20 @@ public sealed partial class EndpointSettingsSection : UserControl
         }
     }
 
-    internal void UpdateEndpointList(IReadOnlyList<EndpointDescriptor> endpoints)
+    internal void RefreshEndpointList()
     {
-        if (EndpointListView is null)
-        {
-            return;
-        }
+        AppSnapshot snapshot = _runtime.AppSnapshot;
+        UpdateEndpointList(snapshot.Endpoints, snapshot.ActiveController.Endpoint.Id, snapshot.ActiveController.State);
+    }
 
-        EndpointId activeEndpointId = _runtime.AppSnapshot.ActiveController.Endpoint.Id;
-        string signature = activeEndpointId.Value
-            + '\u001D'
-            + (_endpointEditor.TestingId?.Value ?? string.Empty)
-            + '\u001D'
-            + string.Join(
-                '\u001F',
-                endpoints.Select(endpoint => $"{endpoint.Id.Value}\u001E{endpoint.DisplayName}\u001E{endpoint.BaseUri.AbsoluteUri}\u001E{endpoint.Security}\u001E{endpoint.IsEnabled}"));
-        if (string.Equals(_endpointSignature, signature, StringComparison.Ordinal))
-        {
-            return;
-        }
-
+    internal void UpdateEndpointList(IReadOnlyList<EndpointDescriptor> endpoints, EndpointId activeEndpointId, EndpointSessionState state)
+    {
+        EndpointId? testingId = _endpointEditor.TestingId;
+        bool canRetry = activeEndpointId != EndpointId.Local && state is EndpointSessionState.Disconnected
+            or EndpointSessionState.AuthenticationFailed or EndpointSessionState.CertificateFailed
+            or EndpointSessionState.Incompatible or EndpointSessionState.Failed;
+        if (_activeId == activeEndpointId && _testingId == testingId && _canRetryActive == canRetry
+            && SnapshotDataComparer.HasSameEndpoints(_displayedEndpoints, endpoints)) { return; }
         EndpointId? selectedId = EndpointListView.SelectedItem is EndpointSettingsRow { Endpoint: EndpointDescriptor selected }
             ? selected.Id
             : null;
@@ -234,7 +258,7 @@ public sealed partial class EndpointSettingsSection : UserControl
             EndpointListView.Items.Clear();
             foreach (EndpointDescriptor endpoint in endpoints)
             {
-                EndpointListView.Items.Add(new EndpointSettingsRow(endpoint, activeEndpointId, _endpointEditor.TestingId));
+                EndpointListView.Items.Add(new EndpointSettingsRow(endpoint, activeEndpointId, testingId, canRetry));
             }
 
             if (selectedId is EndpointId previousId)
@@ -249,17 +273,37 @@ public sealed partial class EndpointSettingsSection : UserControl
             _updatingEndpointControls = false;
         }
 
-        _endpointSignature = signature;
+        _activeId = activeEndpointId;
+        _canRetryActive = canRetry;
+        _testingId = testingId;
+        _displayedEndpoints = endpoints.ToArray();
+        if (_endpointEditor.EditingId.HasValue && EndpointListView.SelectedItem is null) { ClearEndpointEditor(); }
         UpdateEndpointRemoveButton();
     }
 
-    private void ClearEndpointEditor()
+    private void SelectSavedDraft(EndpointId id)
     {
-        _endpointEditor.EditingId = null;
+        EndpointSettingsRow? saved = EndpointListView.Items.OfType<EndpointSettingsRow>().FirstOrDefault(row => row.Endpoint.Id == id);
+        if (saved is null) { return; }
         _updatingEndpointControls = true;
         try
         {
-            EndpointListView.SelectedIndex = -1;
+            EndpointListView.SelectedItem = saved;
+            _endpointEditor.EditingEndpoint = saved.Endpoint;
+            _selectionRevision++;
+        }
+        finally { _updatingEndpointControls = false; }
+        UpdateEndpointRemoveButton();
+    }
+
+    private void ClearEndpointEditor(bool resetSelection = true)
+    {
+        _selectionRevision++;
+        _endpointEditor.EditingEndpoint = null;
+        _updatingEndpointControls = true;
+        try
+        {
+            if (resetSelection) { EndpointListView.SelectedIndex = -1; }
             EndpointNameBox.Text = string.Empty;
             EndpointUriBox.Text = string.Empty;
             EndpointTransportBox.SelectedIndex = 0;

@@ -1,3 +1,4 @@
+using ClashTray.Testing;
 using System.Net;
 using System.Text;
 using System.Text.Json;
@@ -38,26 +39,23 @@ public sealed class ProxyDelayTests
         using GroupDelayHandler handler = new GroupDelayHandler();
         using HttpClient client = new HttpClient(handler);
         MihomoApiClient api = new MihomoApiClient(client, new Uri("http://127.0.0.1:9090/"), "");
-        string root = Path.Combine(Path.GetTempPath(), "ClashTrayTests", Guid.NewGuid().ToString("N"));
+        await using TestFixtureDirectory fixtureDirectory = new();
+        string root = fixtureDirectory.Root;
         await using ClashTrayRuntime runtime = RuntimeTestBuilder.Create(new AppPaths(Path.Combine(root, "user"), Path.Combine(root, "service")));
-        try
-        {
-            runtime.AttachControllerForTesting(api, false);
-            IReadOnlyDictionary<string, int?> result = await runtime.TestProxyGroupDelayAsync("自动 / A+#");
-            Assert.AreEqual(3, result.Count);
-            Assert.AreEqual(31, result["A"]);
-            Assert.AreEqual(0, result["B"]);
-            Assert.AreEqual("31", runtime.Snapshot.ProxyNodes.Single(node => node.Name == "A").Delay);
-            Assert.AreEqual("0", runtime.Snapshot.ProxyNodes.Single(node => node.Name == "B").Delay);
-            Assert.AreEqual("55", runtime.Snapshot.ProxyGroups.Single(group => group.Name == "Nested").Delay);
-            Assert.AreEqual("A", runtime.Snapshot.ProxyGroups.Single(group => group.Name == "自动 / A+#").Current);
-            Assert.AreEqual(1, handler.BatchRequests);
-            Assert.AreEqual(1, handler.ProxyRefreshes);
-            Assert.IsTrue(handler.LastBatchUri!.AbsolutePath.Contains(Uri.EscapeDataString("自动 / A+#"), StringComparison.Ordinal));
-            StringAssert.Contains(handler.LastBatchUri.Query, "timeout=5000", StringComparison.Ordinal);
-            StringAssert.Contains(Uri.UnescapeDataString(handler.LastBatchUri.Query), "url=https://www.gstatic.com/generate_204", StringComparison.Ordinal);
-        }
-        finally { Directory.Delete(root, true); }
+        runtime.AttachControllerForTesting(api, false);
+        IReadOnlyDictionary<string, int?> result = await runtime.TestProxyGroupDelayAsync("自动 / A+#");
+        Assert.AreEqual(3, result.Count);
+        Assert.AreEqual(31, result["A"]);
+        Assert.AreEqual(0, result["B"]);
+        Assert.AreEqual("31", runtime.Snapshot.ProxyNodes.Single(node => node.Name == "A").Delay);
+        Assert.AreEqual("0", runtime.Snapshot.ProxyNodes.Single(node => node.Name == "B").Delay);
+        Assert.AreEqual("55", runtime.Snapshot.ProxyGroups.Single(group => group.Name == "Nested").Delay);
+        Assert.AreEqual("A", runtime.Snapshot.ProxyGroups.Single(group => group.Name == "自动 / A+#").Current);
+        Assert.AreEqual(1, handler.BatchRequests);
+        Assert.AreEqual(1, handler.ProxyRefreshes);
+        Assert.IsTrue(handler.LastBatchUri!.AbsolutePath.Contains(Uri.EscapeDataString("自动 / A+#"), StringComparison.Ordinal));
+        StringAssert.Contains(handler.LastBatchUri.Query, "timeout=5000", StringComparison.Ordinal);
+        StringAssert.Contains(Uri.UnescapeDataString(handler.LastBatchUri.Query), "url=https://www.gstatic.com/generate_204", StringComparison.Ordinal);
     }
 
     [TestMethod]
@@ -65,28 +63,25 @@ public sealed class ProxyDelayTests
     {
         using GroupDelayHandler handler = new GroupDelayHandler();
         using HttpClient client = new HttpClient(handler);
-        string root = Path.Combine(Path.GetTempPath(), "ClashTrayTests", Guid.NewGuid().ToString("N"));
+        await using TestFixtureDirectory fixtureDirectory = new();
+        string root = fixtureDirectory.Root;
         await using ClashTrayRuntime runtime = RuntimeTestBuilder.Create(new AppPaths(Path.Combine(root, "user"), Path.Combine(root, "service")));
-        try
+        runtime.AttachControllerForTesting(new MihomoApiClient(client, new Uri("http://127.0.0.1:9090/"), ""), false);
+        await runtime.TestProxyGroupDelayAsync("Automatic");
+        RuntimeSnapshot before = runtime.Snapshot;
+        handler.FailBatch = true;
+        await Assert.ThrowsExactlyAsync<HttpRequestException>(() => runtime.TestProxyGroupDelayAsync("Automatic"));
+        Assert.AreSame(before, runtime.Snapshot);
+        handler.FailBatch = false;
+        handler.WaitForCancellation = true;
+        using (CancellationTokenSource cancellation = new CancellationTokenSource(TimeSpan.FromMilliseconds(100)))
         {
-            runtime.AttachControllerForTesting(new MihomoApiClient(client, new Uri("http://127.0.0.1:9090/"), ""), false);
-            await runtime.TestProxyGroupDelayAsync("Automatic");
-            RuntimeSnapshot before = runtime.Snapshot;
-            handler.FailBatch = true;
-            await Assert.ThrowsExactlyAsync<HttpRequestException>(() => runtime.TestProxyGroupDelayAsync("Automatic"));
-            Assert.AreSame(before, runtime.Snapshot);
-            handler.FailBatch = false;
-            handler.WaitForCancellation = true;
-            using (CancellationTokenSource cancellation = new CancellationTokenSource(TimeSpan.FromMilliseconds(100)))
-            {
-                await Assert.ThrowsAsync<OperationCanceledException>(() => runtime.TestProxyGroupDelayAsync("Automatic", cancellation.Token));
-            }
-
-            Assert.AreSame(before, runtime.Snapshot);
-            handler.WaitForCancellation = false;
-            Assert.AreEqual(3, (await runtime.TestProxyGroupDelayAsync("Automatic")).Count);
+            await Assert.ThrowsAsync<OperationCanceledException>(() => runtime.TestProxyGroupDelayAsync("Automatic", cancellation.Token));
         }
-        finally { Directory.Delete(root, true); }
+
+        Assert.AreSame(before, runtime.Snapshot);
+        handler.WaitForCancellation = false;
+        Assert.AreEqual(3, (await runtime.TestProxyGroupDelayAsync("Automatic")).Count);
     }
 
     private sealed class GroupDelayHandler : HttpMessageHandler

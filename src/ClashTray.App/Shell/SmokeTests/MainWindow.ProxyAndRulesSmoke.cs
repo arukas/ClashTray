@@ -250,8 +250,8 @@ public sealed partial class MainWindow
     {
         int configurationCount = _runtime!.Snapshot.Configurations.Count;
         Task importTask = ImportSubscriptionAsync();
-        await WaitForSmokeConditionAsync(() => FindSubscriptionDialog() is not null, "subscription dialog");
-        ContentDialog dialog = FindSubscriptionDialog()!;
+        await WaitForSmokeConditionAsync(() => FindOpenDialog("DialogAddSubscriptionTitle") is not null, "subscription dialog");
+        ContentDialog dialog = FindOpenDialog("DialogAddSubscriptionTitle")!;
         TextBox urlBox = VisualDescendants<TextBox>(dialog).First();
         InfoBar validation = VisualDescendants<InfoBar>(dialog).Single();
         urlBox.Text = "not-a-valid-subscription-url";
@@ -261,7 +261,7 @@ public sealed partial class MainWindow
         addInvoker.Invoke();
         await WaitForSmokeConditionAsync(() => validation.IsOpen, "subscription validation error");
 
-        bool remainedOpen = FindSubscriptionDialog() is not null && !importTask.IsCompleted;
+        bool remainedOpen = FindOpenDialog("DialogAddSubscriptionTitle") is not null && !importTask.IsCompleted;
         bool correctMessage = validation.Message == LocalizationService.Get("DialogSubscriptionUrlInvalid");
         await Task.Delay(500);
         await SaveDiagnosticFrameAsync(directory, "subscription-invalid", dialog);
@@ -290,12 +290,39 @@ public sealed partial class MainWindow
             NetworkStateChanged = false,
             TunTouched = false
         }, DiagnosticJsonOptions));
+    }
 
-        ContentDialog? FindSubscriptionDialog() =>
-            VisualTreeHelper.GetOpenPopupsForXamlRoot(RootGrid.XamlRoot)
-                .Select(popup => popup.Child as ContentDialog ?? VisualDescendants<ContentDialog>(popup.Child).FirstOrDefault())
-                .FirstOrDefault(candidate => candidate is not null
-                    && Equals(candidate.Title, LocalizationService.Get("DialogAddSubscriptionTitle")));
+    private ContentDialog? FindOpenDialog(string titleKey) =>
+        VisualTreeHelper.GetOpenPopupsForXamlRoot(RootGrid.XamlRoot)
+            .Select(popup => popup.Child as ContentDialog ?? VisualDescendants<ContentDialog>(popup.Child).FirstOrDefault())
+            .FirstOrDefault(candidate => candidate is not null && Equals(candidate.Title, LocalizationService.Get(titleKey)));
+
+    private async Task VerifyConfigurationDeletionDialogAsync(string directory)
+    {
+        int cases = 0;
+        bool[] choices = [false, true];
+        foreach (bool active in choices)
+        {
+            foreach (bool confirm in choices)
+            {
+                ConfigurationProfile profile = new("fixture", "delete-fixture", "fixture.yaml", null, null, active);
+                Task<bool> result = ConfirmConfigurationDeletionAsync(profile);
+                await WaitForSmokeConditionAsync(() => FindOpenDialog("DialogDeleteConfigTitle") is not null, "delete confirmation");
+                ContentDialog dialog = FindOpenDialog("DialogDeleteConfigTitle")!;
+                string text = LocalizationService.Format(active ? "DialogDeleteConfigActiveFormat" : "DialogDeleteConfigFormat", profile.Name);
+                if (dialog.DefaultButton != ContentDialogButton.Close || !Equals(dialog.Content, text) || result.IsCompleted)
+                {
+                    throw new InvalidOperationException("The deletion prompt did not identify the profile and default to cancellation.");
+                }
+                string buttonText = LocalizationService.Get(confirm ? "DialogDelete" : "DialogCancel");
+                Button button = VisualDescendants<Button>(dialog).Single(item => Equals(item.Content, buttonText));
+                ((IInvokeProvider)new ButtonAutomationPeer(button).GetPattern(PatternInterface.Invoke)).Invoke();
+                if (await result != confirm) { throw new InvalidOperationException("Unexpected deletion consent."); }
+                cases++;
+            }
+        }
+        await File.WriteAllTextAsync(Path.Combine(directory, "delete-confirmation-checks.json"),
+            JsonSerializer.Serialize(new { Cases = cases }, DiagnosticJsonOptions));
     }
 
     private async Task VerifyProxyDelayDisplayAsync(string directory, RuntimeSnapshot sample)

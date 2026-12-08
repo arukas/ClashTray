@@ -17,16 +17,9 @@ internal static class BoundedYamlReader
     internal static async Task<string[]> ReadAsync(Stream source, CancellationToken cancellationToken)
     {
         using MemoryStream bounded = new();
-        byte[] bytes = new byte[65536];
-        int total = 0;
-        while (true)
-        {
-            int read = await source.ReadAsync(bytes.AsMemory(0, Math.Min(bytes.Length, RuntimeConfigBuilder.MaximumInputBytes - total + 1)), cancellationToken).ConfigureAwait(false);
-            if (read == 0) { break; }
-            total += read;
-            if (total > RuntimeConfigBuilder.MaximumInputBytes) { throw new InvalidDataException($"Configuration exceeds the {RuntimeConfigBuilder.MaximumInputBytes}-byte runtime builder limit."); }
-            await bounded.WriteAsync(bytes.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
-        }
+        await BoundedStreamCopy.CopyAsync(source, bounded, RuntimeConfigBuilder.MaximumInputBytes,
+            $"Configuration exceeds the {RuntimeConfigBuilder.MaximumInputBytes}-byte runtime builder limit.", cancellationToken)
+            .ConfigureAwait(false);
         bounded.Position = 0;
         // Preserve ReadAllLines' BOM detection and encoding compatibility.
         using StreamReader reader = new(bounded, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);

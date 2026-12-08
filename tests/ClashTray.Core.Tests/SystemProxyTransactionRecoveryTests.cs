@@ -105,7 +105,7 @@ public sealed class SystemProxyTransactionRecoveryTests
 
             Assert.AreEqual(SystemProxyTransactionRecoveryResult.Restored, result);
             Assert.AreEqual(original, registry.State);
-            Assert.AreEqual(1, registry.RestoreWriteCount);
+            Assert.AreEqual(writesCompleted == 0 ? 0 : 1, registry.RestoreWriteCount);
             Assert.IsFalse(File.Exists(paths.ProxyTransactionFile));
             Assert.IsFalse(File.Exists(paths.ProxyBackupFile));
             Assert.IsFalse(File.Exists(paths.ProxyOwnershipFile));
@@ -158,6 +158,8 @@ public sealed class SystemProxyTransactionRecoveryTests
 
     [TestMethod]
     [DataRow("{invalid-json")]
+    [DataRow("{}")]
+    [DataRow("{\"proxyEnable\":0}")]
     [DataRow("[]")]
     [DataRow("")]
     public async Task DisableAsyncWithUnparseableBackupPreservesRecoveryArtifacts(string backupJson)

@@ -73,27 +73,6 @@ internal static class MihomoListenerPlanAnalyzer
         "mixed-port"
     };
 
-    public static async Task<MihomoListenerPlan> AnalyzeFileAsync(
-        string path,
-        CancellationToken cancellationToken = default)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(path);
-        FileInfo info = new(path);
-        if (!info.Exists || info.Length > RuntimeConfigBuilder.MaximumInputBytes)
-        {
-            throw new InvalidDataException("The effective Mihomo configuration is missing or exceeds its size limit.");
-        }
-
-        string[] lines = await BoundedYamlReader.ReadFileAsync(path, cancellationToken).ConfigureAwait(false);
-        if (lines.Length > RuntimeConfigBuilder.MaximumInputLines
-            || lines.Any(line => line.Length > RuntimeConfigBuilder.MaximumLineCharacters))
-        {
-            throw new InvalidDataException("The effective Mihomo configuration exceeds its line limits.");
-        }
-
-        return AnalyzeLines(lines, cancellationToken);
-    }
-
     public static async Task<MihomoEffectiveListenerPlan> AnalyzeEffectiveFileAsync(
         string path,
         CancellationToken cancellationToken = default)
@@ -106,12 +85,6 @@ internal static class MihomoListenerPlanAnalyzer
         }
 
         string[] lines = await BoundedYamlReader.ReadFileAsync(path, cancellationToken).ConfigureAwait(false);
-        if (lines.Length > RuntimeConfigBuilder.MaximumInputLines
-            || lines.Any(line => line.Length > RuntimeConfigBuilder.MaximumLineCharacters))
-        {
-            throw new InvalidDataException("The effective Mihomo configuration exceeds its line limits.");
-        }
-
         return AnalyzeEffectiveLines(lines, cancellationToken);
     }
 
@@ -193,7 +166,7 @@ internal static class MihomoListenerPlanAnalyzer
             AddPort("mixed-port", "mixed-udp", PortTransport.Udp);
         }
 
-        MihomoListenerPlan additional = AnalyzeLines(lines, cancellationToken);
+        MihomoListenerPlan additional = AnalyzeAdditionalListeners(structure, cancellationToken);
         string? warning = limitations.Count == 0
             ? null
             : $"无法完整确认有效代理监听计划：{string.Join("、", limitations.Distinct().Take(4))}；将拒绝启动以避免对未知地址或端口作出就绪确认。";
@@ -228,13 +201,15 @@ internal static class MihomoListenerPlanAnalyzer
 
     internal static MihomoListenerPlan AnalyzeLines(
         IReadOnlyList<string> lines,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        AnalyzeAdditionalListeners(YamlStructureDocument.Read(lines, cancellationToken), cancellationToken);
+
+    private static MihomoListenerPlan AnalyzeAdditionalListeners(
+        YamlStructureDocument structure, CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(lines);
         List<LocalPortBinding> bindings = [];
         List<string> limitations = [];
         HashSet<string> seenSections = new(StringComparer.OrdinalIgnoreCase);
-        YamlStructureDocument structure = YamlStructureDocument.Read(lines, cancellationToken);
         if (structure.ScopeError is not null || structure.UnresolvedRoots.Count > 0) { limitations.Add("无法静态读取根级 mapping 语法或文档边界"); }
         foreach (YamlRootNode node in structure.Roots)
         {
@@ -260,7 +235,7 @@ internal static class MihomoListenerPlanAnalyzer
                 continue;
             }
 
-            IReadOnlyList<string> section = lines.Skip(node.Section.FirstLine + 1).Take(node.Section.LastLine - node.Section.FirstLine).ToArray();
+            IReadOnlyList<string> section = structure.Lines.Skip(node.Section.FirstLine + 1).Take(node.Section.LastLine - node.Section.FirstLine).ToArray();
             if (key == "dns")
             {
                 AnalyzeDnsSection(value, section, bindings, limitations);

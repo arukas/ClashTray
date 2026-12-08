@@ -149,7 +149,27 @@ if ((Get-ItemPropertyValue -LiteralPath $serviceKey -Name Description) -ne $serv
 
 $uninstallers = @(Get-ChildItem -LiteralPath $installRoot -File -Filter 'unins*.exe')
 if ($uninstallers.Count -ne 1) { throw 'Expected one installed uninstaller.' }
-Invoke-SetupProcess -Path $uninstallers[0].FullName -Name 'silent-uninstall'
+$runKeyPath = 'Software\Microsoft\Windows\CurrentVersion\Run'
+$runKey = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($runKeyPath)
+try {
+    if ($runKey.GetValueNames() -contains 'ClashTray') { throw 'Expected no pre-existing startup registration in the fixture.' }
+    $command = '"{0}" --startup' -f (Join-Path $installRoot 'App\ClashTray.App.exe')
+    $runKey.SetValue('ClashTray',$command,[Microsoft.Win32.RegistryValueKind]::ExpandString)
+    Invoke-SetupProcess -Path $uninstallers[0].FullName -Name 'silent-uninstall'
+    if ($runKey.GetValueKind('ClashTray') -ne [Microsoft.Win32.RegistryValueKind]::ExpandString -or
+        $runKey.GetValue('ClashTray',$null,[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames) -cne $command) {
+        throw 'Uninstall removed or changed a third-party startup registration.'
+    }
+    Invoke-SetupProcess -Path $full -Name 'reinstall-for-owned-startup' -Arguments $installArguments
+    Assert-ServiceReady
+    $runKey.SetValue('ClashTray',$command,[Microsoft.Win32.RegistryValueKind]::String)
+    $secondUninstallers = @(Get-ChildItem -LiteralPath $installRoot -File -Filter 'unins*.exe')
+    if ($secondUninstallers.Count -ne 1) { throw 'Expected exactly one uninstaller after reinstall.' }
+    Invoke-SetupProcess -Path $secondUninstallers[0].FullName -Name 'uninstall-owned-startup'
+    if ($runKey.GetValueNames() -contains 'ClashTray') { throw 'Uninstall left its own startup registration behind.' }
+} finally {
+    $runKey.Dispose()
+}
 if ((Test-Path -LiteralPath $serviceKey) -or (Test-Path -LiteralPath $serviceFile)) {
     throw 'Uninstall left the service registration or executable installed.'
 }

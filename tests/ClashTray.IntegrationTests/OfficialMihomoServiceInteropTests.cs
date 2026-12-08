@@ -56,9 +56,12 @@ public sealed class OfficialMihomoServiceInteropTests
                 {
                     using JsonDocument version = api.GetVersionAsync().GetAwaiter().GetResult();
                     Assert.AreEqual(BundledMihomo.Version, MihomoDataParser.ParseVersion(version));
-                    api.SetModeAsync(ProxyMode.Direct).GetAwaiter().GetResult();
-                    using JsonDocument configuration = api.GetConfigurationAsync(false).GetAwaiter().GetResult();
-                    Assert.AreEqual(ProxyMode.Direct, MihomoDataParser.ParseMode(configuration));
+                    foreach (ProxyMode mode in Enum.GetValues<ProxyMode>())
+                    {
+                        api.SetModeAsync(mode).GetAwaiter().GetResult();
+                        using JsonDocument configuration = api.GetConfigurationAsync(false).GetAwaiter().GetResult();
+                        Assert.AreEqual(mode, MihomoDataParser.ParseMode(configuration));
+                    }
                     if (previous is not null)
                     {
                         Assert.AreNotEqual(previous.InstanceId, binding.InstanceId);
@@ -383,7 +386,7 @@ public sealed class OfficialMihomoServiceInteropTests
         (string root, AppPaths paths, string runtimeDirectory) = await CreateOfficialCoreFixtureAsync(executablePath);
         await TestFixtureDirectory.RunAsync(root, async () =>
         {
-            int[] ports = LoopbackPortReservations.Allocate(2);
+            int[] ports = LoopbackPortReservations.Allocate(IPAddress.Loopback, IPAddress.Parse("127.0.0.2"));
             int controllerPort = ports[0];
             int mixedPort = ports[1];
             string configurationPath = Path.Combine(runtimeDirectory, "specified-bind-address.yaml");
@@ -463,7 +466,7 @@ public sealed class OfficialMihomoServiceInteropTests
         (string root, AppPaths paths, string runtimeDirectory) = await CreateOfficialCoreFixtureAsync(executablePath);
         await TestFixtureDirectory.RunAsync(root, async () =>
         {
-            int[] ports = LoopbackPortReservations.Allocate(2);
+            int[] ports = LoopbackPortReservations.Allocate(IPAddress.Loopback, IPAddress.IPv6Any);
             int controllerPort = ports[0];
             int mixedPort = ports[1];
             string configurationPath = Path.Combine(runtimeDirectory, "wildcard-bind-address.yaml");

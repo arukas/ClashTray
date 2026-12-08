@@ -93,6 +93,7 @@ internal sealed class ServiceCoreLifecycle : IAsyncDisposable
 
         try
         {
+            await CoreUpdateTransaction.RecoverIfPendingAsync(_paths, cancellationToken);
             await ManagedCoreVerifier.ValidateAsync(_paths, cancellationToken);
         }
         catch (Exception exception) when (exception is InvalidDataException or IOException or UnauthorizedAccessException)

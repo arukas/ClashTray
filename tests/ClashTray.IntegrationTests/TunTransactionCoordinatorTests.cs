@@ -167,8 +167,61 @@ public sealed class TunTransactionCoordinatorTests
             .SelectMany(networkInterface => ReadInterfaceIndices(networkInterface.GetIPProperties()))
             .ToHashSet();
         Assert.IsTrue(
-            interfaceIndices.Overlaps(installedInterfaceIndices),
-            "The native route table did not contain any index exposed by NetworkInterface.");
+            interfaceIndices.Count == 0 || interfaceIndices.Overlaps(installedInterfaceIndices),
+            "The populated native route table did not contain any index exposed by NetworkInterface.");
+    }
+
+    [TestMethod]
+    public void RouteTableSelectionCanBeEmptyOrContainOnlyUsableExternalEntries()
+    {
+        uint[] indices = [0, 1, 10, uint.MaxValue];
+        byte[] flags = [0, 1, 255];
+        uint[] protocols = [1, 2, 3, 10006];
+        foreach (uint index in indices)
+        {
+            foreach (byte loopback in flags)
+            {
+                foreach (uint protocol in protocols)
+                {
+                    bool expected = index > 0 && loopback == 0 && protocol != 2;
+                    Assert.AreEqual(expected, WindowsTunRouteTableReader.IsActiveRoute(index, loopback, protocol));
+                }
+            }
+        }
+    }
+
+    [TestMethod]
+    public void RouteObservationAgreesWithEveryPossibleIdentityOfTheAdapter()
+    {
+        uint[][] identities = [[], [1], [2], [1, 2], [2, 1]];
+        for (int mask = 0; mask < 8; mask++)
+        {
+            HashSet<uint> active = [];
+            for (int i = 0; i < 3; i++)
+            {
+                if ((mask & (1 << i)) != 0) { active.Add((uint)i + 1); }
+            }
+            foreach (uint[] identity in identities)
+            {
+                // An unreadable identity could denote an active index or a distinct inactive adapter.
+                bool? expected = identity.Length > 0 ? identity.Any(active.Contains) : active.Count == 0 ? false : null;
+                Assert.AreEqual(expected, WindowsTunNetworkHealthProbe.MatchActiveRoute(identity, active, true),
+                    $"active mask {mask}, known index count {identity.Length}");
+                Assert.IsNull(WindowsTunNetworkHealthProbe.MatchActiveRoute(identity, active, false));
+            }
+        }
+    }
+
+    [TestMethod]
+    public void AResidualAddressRouteOrDnsAlwaysPreventsConfirmedShutdown()
+    {
+        for (int mask = 0; mask < 64; mask++)
+        {
+            bool found = (mask & 1) != 0, address = (mask & 2) != 0, route = (mask & 4) != 0, dns = (mask & 8) != 0;
+            bool probeSucceeded = (mask & 16) != 0, routeKnown = (mask & 32) != 0;
+            TunNetworkHealth health = new(found, address, false, false, null, null, route, dns, probeSucceeded, routeKnown);
+            Assert.AreEqual(probeSucceeded && routeKnown && !address && !route && !dns, health.MeetsDisabled, $"mask {mask}");
+        }
     }
 
     private static List<uint> ReadInterfaceIndices(IPInterfaceProperties properties)

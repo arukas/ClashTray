@@ -27,7 +27,7 @@ internal sealed class SettingsDraftController
             return false;
         }
 
-        submission = new(patch, Edit.CaptureSave(),
+        submission = new(patch, Edit.CaptureSave(patch),
             patch.Language.IsSpecified
             && !string.Equals(patch.Language.Value, current.Language, StringComparison.OrdinalIgnoreCase));
         return true;

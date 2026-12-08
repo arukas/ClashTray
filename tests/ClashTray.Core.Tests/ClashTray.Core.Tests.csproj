@@ -5,6 +5,7 @@
     <RootNamespace>ClashTray.Core.Tests</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../Shared/TestCertificateAuthority.cs" Link="TestCertificateAuthority.cs" />
     <Compile Include="../Shared/TestFixtureDirectory.cs" Link="TestFixtureDirectory.cs" />
     <Compile Include="../Shared/RuntimeFixture.cs" Link="RuntimeFixture.cs" />
     <Compile Include="../Shared/LoopbackPortReservations.cs" Link="LoopbackPortReservations.cs" />

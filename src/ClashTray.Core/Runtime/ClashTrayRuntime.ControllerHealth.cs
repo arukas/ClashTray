@@ -244,16 +244,16 @@ public sealed partial class ClashTrayRuntime
         }
 
         _dataRefreshTask = Task.Run(
-            () => RunOptionalRefreshAsync(api),
+            () => RunOptionalRefreshAsync(token => _dataRefresh.RefreshOptionalDataAsync(api, token)),
             CancellationToken.None);
     }
 
     [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Optional data refresh is non-fatal; failures only leave the affected snapshot section stale.")]
-    private async Task RunOptionalRefreshAsync(MihomoApiClient api)
+    internal async Task RunOptionalRefreshAsync(Func<CancellationToken, Task> refresh)
     {
         try
         {
-            await _dataRefresh.RefreshOptionalDataAsync(api, _runtimeCts.Token);
+            await refresh(_runtimeCts.Token);
         }
         catch (OperationCanceledException) when (_runtimeCts.IsCancellationRequested)
         {

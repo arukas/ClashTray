@@ -6,6 +6,9 @@ namespace ClashTray.Core;
 
 public sealed class EndpointStore
 {
+    // Multiple store instances can edit the same per-user catalog. No observer or transport runs under this lease.
+    internal static OperationGate Transactions { get; } = new();
+
     private const int CurrentSchemaVersion = 1;
     private const int MaxEndpoints = 32;
     private const int MaxStoreBytes = 512 * 1024;
@@ -21,11 +24,26 @@ public sealed class EndpointStore
         _paths.EnsureDirectories();
     }
 
+    public Task<EndpointStoreLoadResult> LoadAsync(CancellationToken cancellationToken = default) =>
+        WithTransactionAsync(ReadUnderLeaseAsync, cancellationToken);
+
+    internal static async Task<T> WithTransactionAsync<T>(Func<CancellationToken, Task<T>> operation, CancellationToken cancellationToken)
+    {
+        using OperationGate.Lease lease = await Transactions.AcquireAsync(cancellationToken).ConfigureAwait(false);
+        return await operation(cancellationToken).ConfigureAwait(false);
+    }
+
+    internal static async Task WithTransactionAsync(Func<CancellationToken, Task> operation, CancellationToken cancellationToken)
+    {
+        using OperationGate.Lease lease = await Transactions.AcquireAsync(cancellationToken).ConfigureAwait(false);
+        await operation(cancellationToken).ConfigureAwait(false);
+    }
+
     [SuppressMessage(
         "Design",
         "CA1031:Do not catch general exception types",
         Justification = "Endpoint metadata is an input boundary; malformed or incompatible data is quarantined without exposing it to the runtime.")]
-    public async Task<EndpointStoreLoadResult> LoadAsync(CancellationToken cancellationToken = default)
+    internal async Task<EndpointStoreLoadResult> ReadUnderLeaseAsync(CancellationToken cancellationToken)
     {
         if (!File.Exists(_paths.EndpointStoreFile))
         {
@@ -46,7 +64,8 @@ public sealed class EndpointStore
                     cancellationToken)
                 ?? throw new InvalidDataException("端点文件为空。");
             EndpointRecord[] endpoints = ToDomain(persisted);
-            return new EndpointStoreLoadResult(endpoints, EndpointStoreLoadStatus.Loaded, false, null);
+            EndpointCleanupReferences pending = ReadPending(persisted.Pending);
+            return new EndpointStoreLoadResult(endpoints, EndpointStoreLoadStatus.Loaded, false, null) { Pending = pending };
         }
         catch (JsonException)
         {
@@ -91,10 +110,23 @@ public sealed class EndpointStore
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(endpoints);
+        using OperationGate.Lease lease = await Transactions.AcquireAsync(cancellationToken).ConfigureAwait(false);
+        EndpointStoreLoadResult loaded = await ReadForEditAsync(cancellationToken).ConfigureAwait(false);
+        await WriteUnderLeaseAsync(endpoints, loaded.Pending, cancellationToken).ConfigureAwait(false);
+    }
+
+    internal async Task<EndpointStoreLoadResult> ReadForEditAsync(CancellationToken cancellationToken)
+    {
+        EndpointStoreLoadResult loaded = await ReadUnderLeaseAsync(cancellationToken).ConfigureAwait(false);
+        if (loaded.Status == EndpointStoreLoadStatus.ReadFailed) { throw new IOException(loaded.Message); }
+        return loaded;
+    }
+
+    internal async Task<EndpointStoreLoadResult> WriteUnderLeaseAsync(IReadOnlyList<EndpointRecord> endpoints,
+        EndpointCleanupReferences pending, CancellationToken cancellationToken)
+    {
         DateTimeOffset now = DateTimeOffset.UtcNow;
-        EndpointRecord[] normalizedEndpoints = endpoints
-            .Select(endpoint => NormalizeForPersistence(endpoint, now))
-            .ToArray();
+        EndpointRecord[] normalizedEndpoints = endpoints.Select(row => NormalizeForPersistence(row, now)).ToArray();
         ValidateDomain(normalizedEndpoints);
         PersistedEndpointSet persisted = new(
             CurrentSchemaVersion,
@@ -108,12 +140,12 @@ public sealed class EndpointStore
                 endpoint.CertificateReference,
                 endpoint.InsecureHttpAcknowledgedAtUtc,
                 endpoint.CreatedAtUtc,
-                endpoint.UpdatedAtUtc)).ToArray());
+                endpoint.UpdatedAtUtc)).ToArray(), pending.HasEntries ? pending : null);
         await AtomicFile.WriteJsonAsync(
             _paths.EndpointStoreFile,
             persisted,
-            _options,
-            cancellationToken);
+            _options, MaxStoreBytes, cancellationToken).ConfigureAwait(false);
+        return new EndpointStoreLoadResult(normalizedEndpoints, EndpointStoreLoadStatus.Loaded, false, null) { Pending = pending };
     }
 
     public async Task UpsertAsync(
@@ -121,55 +153,41 @@ public sealed class EndpointStore
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(endpoint);
-        EndpointStoreLoadResult loaded = await LoadAsync(cancellationToken);
-        if (loaded.Status is EndpointStoreLoadStatus.ReadFailed)
-        {
-            throw new IOException(loaded.Message);
-        }
-
-        EndpointRecord? existing = loaded.Endpoints.FirstOrDefault(candidate =>
-            string.Equals(
-                candidate.Descriptor.Id.Value,
-                endpoint.Descriptor.Id.Value,
-                StringComparison.OrdinalIgnoreCase));
-        EndpointRecord endpointToSave = existing?.CreatedAtUtc is not null
-            && endpoint.CreatedAtUtc is null
-            ? endpoint with { CreatedAtUtc = existing.CreatedAtUtc }
-            : endpoint;
-        List<EndpointRecord> endpoints = loaded.Endpoints
-            .Where(existing => !string.Equals(
-                existing.Descriptor.Id.Value,
-                endpointToSave.Descriptor.Id.Value,
-                StringComparison.OrdinalIgnoreCase))
-            .ToList();
-        endpoints.Add(endpointToSave);
-        await SaveAsync(endpoints, cancellationToken);
+        using OperationGate.Lease lease = await Transactions.AcquireAsync(cancellationToken).ConfigureAwait(false);
+        EndpointStoreLoadResult loaded = await ReadForEditAsync(cancellationToken).ConfigureAwait(false);
+        await UpsertUnderLeaseAsync(endpoint, loaded, loaded.Pending, cancellationToken).ConfigureAwait(false);
     }
 
-    public async Task<bool> DeleteAsync(
-        EndpointId id,
-        CancellationToken cancellationToken = default)
+    internal Task<EndpointStoreLoadResult> UpsertUnderLeaseAsync(EndpointRecord endpoint, EndpointStoreLoadResult loaded,
+        EndpointCleanupReferences pending, CancellationToken cancellationToken)
+    {
+        EndpointRecord? previous = loaded.Endpoints.FirstOrDefault(row =>
+            string.Equals(row.Descriptor.Id.Value, endpoint.Descriptor.Id.Value, StringComparison.OrdinalIgnoreCase));
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        DateTimeOffset created = endpoint.CreatedAtUtc ?? previous?.CreatedAtUtc ?? now;
+        DateTimeOffset updated = previous?.UpdatedAtUtc is { } last && last > now ? last : now;
+        EndpointRecord row = endpoint with { CreatedAtUtc = created, UpdatedAtUtc = updated < created ? created : updated };
+        return WriteUnderLeaseAsync([.. loaded.Endpoints.Where(item => !ReferenceEquals(item, previous)), row], pending, cancellationToken);
+    }
+
+    public async Task<bool> DeleteAsync(EndpointId id, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(id.Value);
-        EndpointStoreLoadResult loaded = await LoadAsync(cancellationToken);
-        if (loaded.Status is EndpointStoreLoadStatus.ReadFailed)
-        {
-            throw new IOException(loaded.Message);
-        }
+        using OperationGate.Lease lease = await Transactions.AcquireAsync(cancellationToken).ConfigureAwait(false);
+        EndpointStoreLoadResult loaded = await ReadForEditAsync(cancellationToken).ConfigureAwait(false);
+        EndpointRecord[] remaining = loaded.Endpoints.Where(row =>
+            !string.Equals(row.Descriptor.Id.Value, id.Value, StringComparison.OrdinalIgnoreCase)).ToArray();
+        if (remaining.Length == loaded.Endpoints.Count) { return false; }
+        await WriteUnderLeaseAsync(remaining, loaded.Pending, cancellationToken).ConfigureAwait(false);
+        return true;
+    }
 
-        List<EndpointRecord> remaining = loaded.Endpoints
-            .Where(endpoint => !string.Equals(
-                endpoint.Descriptor.Id.Value,
-                id.Value,
-                StringComparison.OrdinalIgnoreCase))
-            .ToList();
-        bool removed = remaining.Count != loaded.Endpoints.Count;
-        if (removed)
-        {
-            await SaveAsync(remaining, cancellationToken);
-        }
-
-        return removed;
+    private static EndpointCleanupReferences ReadPending(EndpointCleanupReferences? pending)
+    {
+        if (pending is null) { return EndpointCleanupReferences.Empty; }
+        static string[] ValidNames(IReadOnlyList<string>? names) => names?.Where(EndpointReferenceValidator.IsValid)
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToArray() ?? [];
+        return new(ValidNames(pending.Secrets), ValidNames(pending.Certificates));
     }
 
     private static EndpointRecord[] ToDomain(PersistedEndpointSet persisted)
@@ -230,11 +248,9 @@ public sealed class EndpointStore
         DateTimeOffset now)
     {
         ArgumentNullException.ThrowIfNull(endpoint);
-        return endpoint with
-        {
-            CreatedAtUtc = endpoint.CreatedAtUtc ?? now,
-            UpdatedAtUtc = now
-        };
+        DateTimeOffset created = endpoint.CreatedAtUtc ?? now;
+        DateTimeOffset updated = endpoint.UpdatedAtUtc ?? now;
+        return endpoint with { CreatedAtUtc = created, UpdatedAtUtc = updated < created ? created : updated };
     }
 
     private static void ValidateDomain(EndpointRecord[] endpoints)
@@ -364,7 +380,9 @@ public sealed class EndpointStore
 
     private sealed record PersistedEndpointSet(
         int SchemaVersion,
-        IReadOnlyList<PersistedEndpoint>? Endpoints);
+        IReadOnlyList<PersistedEndpoint>? Endpoints,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        EndpointCleanupReferences? Pending = null);
 
     private sealed record PersistedEndpoint(
         string Id,

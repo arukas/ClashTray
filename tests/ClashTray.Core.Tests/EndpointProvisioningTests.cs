@@ -1,4 +1,4 @@
-using System.Security.Cryptography;
+using ClashTray.Testing;
 using System.Security.Cryptography.X509Certificates;
 using ClashTray.Contracts;
 
@@ -250,22 +250,8 @@ public sealed class EndpointProvisioningTests
         }
     }
 
-    private static X509Certificate2 CreateCaCertificate()
-    {
-        using RSA key = RSA.Create(2048);
-        CertificateRequest request = new(
-            "CN=ClashTray Provisioning CA",
-            key,
-            HashAlgorithmName.SHA256,
-            RSASignaturePadding.Pkcs1);
-        request.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, true));
-        request.CertificateExtensions.Add(new X509KeyUsageExtension(
-            X509KeyUsageFlags.KeyCertSign | X509KeyUsageFlags.CrlSign,
-            critical: true));
-        return request.CreateSelfSigned(
-            DateTimeOffset.UtcNow.AddMinutes(-1),
-            DateTimeOffset.UtcNow.AddHours(1));
-    }
+    private static X509Certificate2 CreateCaCertificate() =>
+        TestCertificateAuthority.Create("CN=ClashTray Provisioning CA");
 
     private static string CreateRoot() => Path.Combine(
         Path.GetTempPath(),

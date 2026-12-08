@@ -1,3 +1,4 @@
+using ClashTray.Testing;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using ClashTray.Contracts;
@@ -7,6 +8,151 @@ namespace ClashTray.Core.Tests;
 [TestClass]
 public sealed class EndpointStoreTests
 {
+    public static IEnumerable<object?[]> TrustAnchorInputs()
+    {
+        foreach (bool? isCa in new bool?[] { null, false, true })
+        {
+            foreach (bool pem in new[] { false, true })
+            {
+                foreach (X509KeyUsageFlags? usage in new X509KeyUsageFlags?[] { null, X509KeyUsageFlags.DigitalSignature,
+                             X509KeyUsageFlags.KeyCertSign, X509KeyUsageFlags.KeyCertSign | X509KeyUsageFlags.CrlSign })
+                {
+                    yield return [isCa, pem, usage];
+                }
+            }
+        }
+    }
+
+    [TestMethod]
+    [DynamicData(nameof(TrustAnchorInputs))]
+    public async Task StoredTrustAnchorsRequireCaConstraintsAndSigningUsageInBothEncodings(bool? isCa, bool pem, X509KeyUsageFlags? usage)
+    {
+        await using TestFixtureDirectory fixture = new();
+        AppPaths paths = new(Path.Combine(fixture.Root, "local"), Path.Combine(fixture.Root, "program"));
+        EndpointCertificateStore store = new(paths);
+        using X509Certificate2 initial = TestCertificateAuthority.Create("CN=Original");
+        byte[] expected = initial.Export(X509ContentType.Cert);
+        await store.SetAsync("anchor", expected);
+        using ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        CertificateRequest request = new("CN=Candidate", key, HashAlgorithmName.SHA256);
+        if (isCa.HasValue) { request.CertificateExtensions.Add(new X509BasicConstraintsExtension(isCa.Value, false, 0, true)); }
+        if (usage.HasValue) { request.CertificateExtensions.Add(new X509KeyUsageExtension(usage.Value, true)); }
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        using X509Certificate2 candidate = request.CreateSelfSigned(now.AddMinutes(-1), now.AddHours(1));
+        byte[] der = candidate.Export(X509ContentType.Cert);
+        byte[] input = pem ? System.Text.Encoding.UTF8.GetBytes(candidate.ExportCertificatePem()) : der;
+        if (isCa == true && (!usage.HasValue || usage.Value.HasFlag(X509KeyUsageFlags.KeyCertSign)))
+        {
+            await store.SetAsync("anchor", input);
+            expected = der;
+        }
+        else { await Assert.ThrowsExactlyAsync<ArgumentException>(() => store.SetAsync("anchor", input)); }
+        CollectionAssert.AreEqual(expected, await store.GetAsync("anchor"));
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task ConcurrentProtectedStoreEditsPreserveAllIndependentReferences(bool certificate)
+    {
+        await using TestFixtureDirectory fixture = new();
+        AppPaths paths = new(Path.Combine(fixture.Root, "local"), Path.Combine(fixture.Root, "program"));
+        using X509Certificate2 ca = TestCertificateAuthority.Create("CN=Independent edits");
+        byte[] der = ca.Export(X509ContentType.Cert);
+        int[] indices = Enumerable.Range(0, 8).ToArray();
+        foreach (int i in indices)
+        {
+            if (certificate) { await new EndpointCertificateStore(paths).SetAsync($"old-{i}", der); }
+            else { await new EndpointSecretStore(paths).SetAsync($"old-{i}", $"original-{i}"); }
+        }
+        TaskCompletionSource start = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task[] pending = indices.Select(async i =>
+        {
+            await start.Task;
+            if (certificate)
+            {
+                EndpointCertificateStore store = new(paths);
+                Assert.IsTrue(await store.DeleteAsync($"OLD-{i}"));
+                await store.SetAsync($"new-{i}", der);
+            }
+            else
+            {
+                EndpointSecretStore store = new(paths);
+                Assert.IsTrue(await store.DeleteAsync($"OLD-{i}"));
+                await store.SetAsync($"new-{i}", $"changed-{i}");
+            }
+        }).ToArray();
+        start.SetResult();
+        await Task.WhenAll(pending);
+        string[] expected = indices.Select(i => $"new-{i}").ToArray();
+        if (certificate)
+        {
+            IReadOnlyDictionary<string, byte[]> saved = (await new EndpointCertificateStore(paths).LoadAsync()).Certificates;
+            CollectionAssert.AreEquivalent(expected, saved.Keys.ToArray());
+            foreach (byte[] value in saved.Values) { CollectionAssert.AreEqual(der, value); }
+        }
+        else
+        {
+            IReadOnlyDictionary<string, string> saved = (await new EndpointSecretStore(paths).LoadAsync()).Secrets;
+            CollectionAssert.AreEquivalent(expected, saved.Keys.ToArray());
+            foreach (int i in indices) { Assert.AreEqual($"changed-{i}", saved[$"new-{i}"]); }
+        }
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task IndependentCatalogEditsRetainEveryCommittedChange(bool removeHalf)
+    {
+        await using TestFixtureDirectory fixture = new();
+        AppPaths paths = new(Path.Combine(fixture.Root, "local"), Path.Combine(fixture.Root, "program"));
+        EndpointStore store = new(paths);
+        EndpointRecord[] inputs = Enumerable.Range(0, 12).Select(index => new EndpointRecord(
+            EndpointUriNormalizer.CreateRemoteDescriptor(new($"item-{index}"), $"Before {index}", new Uri("https://catalog.example.test")))).ToArray();
+        await store.SaveAsync(inputs);
+        TaskCompletionSource start = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        async Task ChangeAsync(EndpointRecord record, int index)
+        {
+            EndpointStore editor = new(paths);
+            await start.Task;
+            if (removeHalf && index % 2 == 0) { Assert.IsTrue(await editor.DeleteAsync(record.Descriptor.Id)); }
+            else { await editor.UpsertAsync(record with { Descriptor = record.Descriptor with { DisplayName = $"After {index}" } }); }
+        }
+        Task[] edits = inputs.Select(ChangeAsync).ToArray();
+        start.SetResult();
+        await Task.WhenAll(edits);
+        string[] expected = Enumerable.Range(0, inputs.Length).Where(index => !removeHalf || index % 2 != 0)
+            .Select(index => $"After {index}").ToArray();
+        CollectionAssert.AreEquivalent(expected, (await store.LoadAsync()).Endpoints.Select(row => row.Descriptor.DisplayName).ToArray());
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task UpdatesPreserveSiblingDatesAndNeverPredateAnImportedCreation(bool future)
+    {
+        await using TestFixtureDirectory fixture = new();
+        AppPaths paths = new(Path.Combine(fixture.Root, "local"), Path.Combine(fixture.Root, "program"));
+        EndpointStore store = new(paths);
+        DateTimeOffset date = future ? DateTimeOffset.MaxValue : DateTimeOffset.UnixEpoch;
+        string stamp = date.ToString("O", System.Globalization.CultureInfo.InvariantCulture);
+        await File.WriteAllTextAsync(paths.EndpointStoreFile, $$"""
+            {"schemaVersion":1,"endpoints":[
+            {"id":"one","displayName":"One","baseUri":"https://one.example.test/","security":1,"isEnabled":true,"createdAtUtc":"{{stamp}}","updatedAtUtc":"{{stamp}}"},
+            {"id":"two","displayName":"Two","baseUri":"https://two.example.test/","security":1,"isEnabled":true,"createdAtUtc":"{{stamp}}","updatedAtUtc":"{{stamp}}"}]}
+            """);
+        EndpointStoreLoadResult before = await store.LoadAsync();
+        Assert.AreEqual(EndpointStoreLoadStatus.Loaded, before.Status);
+        EndpointRecord edited = before.Endpoints[0];
+        EndpointRecord sibling = before.Endpoints[1];
+        await store.UpsertAsync(edited with { Descriptor = edited.Descriptor with { DisplayName = "Edited" } });
+        IReadOnlyList<EndpointRecord> after = (await store.LoadAsync()).Endpoints;
+        Assert.AreEqual(sibling, after.Single(row => row.Descriptor.Id == sibling.Descriptor.Id));
+        EndpointRecord updated = after.Single(row => row.Descriptor.Id == edited.Descriptor.Id);
+        Assert.AreEqual(date, updated.CreatedAtUtc);
+        Assert.IsTrue(updated.UpdatedAtUtc >= date);
+    }
+
     [TestMethod]
     public async Task EndpointStoreRoundTripsNormalizedMetadataWithoutSecretValue()
     {

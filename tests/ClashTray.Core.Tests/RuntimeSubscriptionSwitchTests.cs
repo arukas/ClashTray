@@ -85,7 +85,9 @@ public sealed class RuntimeSubscriptionSwitchTests
     }
 
     [TestMethod]
-    public async Task RollbackOfRunningSubscriptionReadsTheOriginalFileWhenRestarting()
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task SubscriptionRollbackRestoresContentBeforeRestartOrCleanup(bool wasRunning)
     {
         string root = TestFixtureDirectory.Create();
         await TestFixtureDirectory.RunAsync(root, async () =>
@@ -101,9 +103,9 @@ public sealed class RuntimeSubscriptionSwitchTests
             await File.WriteAllTextAsync(profile.Path, "rules: []\n");
 
             ConfigurationSwitchRequest request = ConfigurationSwitchRequest.Create(ConfigurationSwitchSource.SubscriptionRefresh, profile.Id);
-            ConfigurationSwitchRuntimeState previous = new(profile.Id, true, false, SystemProxyState.Off, false, TunState.Off, 0);
+            ConfigurationSwitchRuntimeState previous = new(profile.Id, wasRunning, false, SystemProxyState.Off, false, TunState.Off, 0);
             ConfigurationSwitchJournal journal = ConfigurationSwitchJournal.Create(request.OperationId, request.Source,
-                profile.Id, profile.Id, true, false, SystemProxyState.Off, false, TunState.Off, 0).WithContentBackup(backupId);
+                profile.Id, profile.Id, wasRunning, false, SystemProxyState.Off, false, TunState.Off, 0).WithContentBackup(backupId);
             ConfigurationSwitchContext context = new(request, profile, previous, journal, (_, _) => Task.CompletedTask);
             string? restartedWith = null;
             ConfigurationSwitchEffects effects = new(
@@ -116,7 +118,8 @@ public sealed class RuntimeSubscriptionSwitchTests
             ConfigurationSwitchOperations operations = new(lease, store, () => new AppSettings(), _ => Task.FromResult(previous), effects);
 
             await operations.RollbackAsync(context, new InvalidOperationException("apply failed"), CancellationToken.None);
-            Assert.AreEqual(previousYaml, restartedWith);
+            Assert.AreEqual(previousYaml, await File.ReadAllTextAsync(profile.Path));
+            Assert.AreEqual(wasRunning ? previousYaml : null, restartedWith);
         });
     }
 
@@ -160,6 +163,30 @@ public sealed class RuntimeSubscriptionSwitchTests
     }
 
     [TestMethod]
+    [DataRow("old", false)]
+    [DataRow("old", true)]
+    [DataRow("other", false)]
+    [DataRow("other", true)]
+    public async Task UnconfirmedNodeSelectionNeverDisconnectsConnections(string observed, bool disconnect)
+    {
+        await using TestFixtureDirectory fixture = new();
+        AppPaths paths = new(Path.Combine(fixture.Root, "local"), Path.Combine(fixture.Root, "service"));
+        using ProxySwitchHandler handler = new() { SelectedAfterWrite = observed };
+        using HttpClient client = new(handler);
+        await using ClashTrayRuntime runtime = RuntimeTestBuilder.Create(paths);
+        await runtime.UpdateSettingsAsync(new AppSettingsPatch(DisconnectConnectionsAfterProxySwitch: SettingPatchValue.Set(disconnect)));
+        runtime.AttachControllerForTesting(new MihomoApiClient(client, new Uri("http://127.0.0.1:9090"), ""), false);
+        await runtime.RefreshControllerDataForTestingAsync();
+        InvalidOperationException? failure = null;
+        try { await runtime.SelectProxyAsync("Auto", "new"); }
+        catch (InvalidOperationException exception) { failure = exception; }
+        Assert.AreEqual(0, handler.Operations.Count(operation => operation == "close"), "An unconfirmed selection closed connections.");
+        Assert.AreEqual("select", handler.Operations.Single());
+        Assert.IsNotNull(failure);
+        Assert.AreEqual(observed, runtime.Snapshot.ProxyGroups.Single(group => group.Name == "Auto").Current);
+    }
+
+    [TestMethod]
     public async Task FailedDisconnectReportsPartialSuccessWithoutChangingSelection()
     {
         string root = TestFixtureDirectory.Create();
@@ -191,6 +218,97 @@ public sealed class RuntimeSubscriptionSwitchTests
                 await TestFixtureDirectory.DeleteAsync(root);
             }
         });
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task LegacySelectionSurvivesRefreshAndDeletionCannotSelectADifferentProfileOnRestart(bool existingSettings)
+    {
+        for (int flags = 1; flags < 8; flags++)
+        {
+            await using TestFixtureDirectory fixture = new();
+            AppPaths paths = new(Path.Combine(fixture.Root, "user"), Path.Combine(fixture.Root, "service"));
+            ConfigurationStore store = new(paths);
+            List<ConfigurationProfile> profiles = [];
+            foreach (string name in new[] { "A", "B", "C" })
+            {
+                ConfigurationProfile profile = await store.ImportLocalAsync(await RuntimeTestHelpers.WriteConfigAsync(fixture.Root, name + ".yaml"), name);
+                await RuntimeTestHelpers.WriteMetadataAsync(paths, profile with { IsActive = (flags & (1 << profiles.Count)) != 0 });
+                profiles.Add(profile);
+            }
+            ConfigurationProfile expected = profiles.First(profile => (flags & (1 << profiles.IndexOf(profile))) != 0);
+            if (existingSettings) { await File.WriteAllTextAsync(paths.SettingsFile, """{"schemaVersion":3,"activeConfigurationId":null,"futureFlag":17}"""); }
+            await using (ClashTrayRuntime runtime = RuntimeTestBuilder.Create(paths, candidateValidator: new AcceptingCandidateValidator()))
+            {
+                await runtime.InitializeAsync();
+                Assert.AreEqual(expected.Id, runtime.Settings.ActiveConfigurationId, $"flags={flags}");
+                Assert.AreEqual(expected.Name, runtime.Snapshot.Core.ConfigurationName);
+                await runtime.ReloadConfigurationAsync(profiles.First(profile => profile.Id != expected.Id));
+                Assert.AreEqual(expected.Id, runtime.Snapshot.Configurations.Single(profile => profile.IsActive).Id);
+            }
+            await using (ClashTrayRuntime restarted = RuntimeTestBuilder.Create(paths))
+            {
+                await restarted.InitializeAsync();
+                Assert.AreEqual(expected.Id, restarted.Settings.ActiveConfigurationId);
+                await restarted.DeleteConfigurationAsync(expected);
+            }
+            await using ClashTrayRuntime deleted = RuntimeTestBuilder.Create(paths);
+            await deleted.InitializeAsync();
+            Assert.IsNull(deleted.Settings.ActiveConfigurationId);
+            Assert.IsFalse(deleted.Snapshot.Configurations.Any(profile => profile.IsActive));
+            if (existingSettings)
+            {
+                using JsonDocument persisted = JsonDocument.Parse(await File.ReadAllTextAsync(paths.SettingsFile));
+                Assert.AreEqual(17, persisted.RootElement.GetProperty("futureFlag").GetInt32());
+            }
+        }
+    }
+
+    [TestMethod]
+    [DataRow("corrupt")]
+    [DataRow("current")]
+    [DataRow("future")]
+    public async Task RecoveredAndExplicitlyEmptySettingsPreserveAnEmptySelectionAcrossRestarts(string state)
+    {
+        await using TestFixtureDirectory fixture = new();
+        AppPaths paths = new(Path.Combine(fixture.Root, "user"), Path.Combine(fixture.Root, "service"));
+        ConfigurationStore store = new(paths);
+        ConfigurationProfile old = await store.ImportLocalAsync(await RuntimeTestHelpers.WriteConfigAsync(fixture.Root, "old.yaml"), "old");
+        await RuntimeTestHelpers.WriteMetadataAsync(paths, old with { IsActive = true });
+        await File.WriteAllTextAsync(paths.SettingsFile, state switch
+        {
+            "current" => """{"schemaVersion":4,"activeConfigurationId":null}""",
+            "future" => """{"schemaVersion":99,"activeConfigurationId":null,"futureFlag":17}""",
+            _ => "{"
+        });
+        for (int start = 0; start < 2; start++)
+        {
+            await using ClashTrayRuntime runtime = RuntimeTestBuilder.Create(paths);
+            await runtime.InitializeAsync();
+            Assert.IsNull(runtime.Settings.ActiveConfigurationId, $"state={state} start={start}");
+            Assert.IsFalse(runtime.Snapshot.Configurations.Any(profile => profile.IsActive));
+        }
+    }
+
+    [TestMethod]
+    public async Task DeletingASiblingPreservesEveryCasingOfTheSavedActiveId()
+    {
+        await using TestFixtureDirectory fixture = new();
+        AppPaths paths = new(Path.Combine(fixture.Root, "user"), Path.Combine(fixture.Root, "service"));
+        ConfigurationStore store = new(paths);
+        ConfigurationProfile active = await store.ImportLocalAsync(await RuntimeTestHelpers.WriteConfigAsync(fixture.Root, "A.yaml"), "A");
+        string[] spellings = [active.Id, active.Id.ToUpperInvariant()];
+        foreach (string spelling in spellings)
+        {
+            ConfigurationProfile sibling = await store.ImportLocalAsync(await RuntimeTestHelpers.WriteConfigAsync(fixture.Root, "B.yaml"), "B");
+            await new SettingsStore(paths).SaveAsync(new AppSettings(ActiveConfigurationId: spelling));
+            await using ClashTrayRuntime runtime = RuntimeTestBuilder.Create(paths);
+            await runtime.InitializeAsync();
+            await runtime.DeleteConfigurationAsync(sibling);
+            Assert.AreEqual(active.Id, runtime.Snapshot.Configurations.Single(profile => profile.IsActive).Id);
+            Assert.AreEqual(active.Name, runtime.Snapshot.Core.ConfigurationName);
+        }
     }
 
     [TestMethod]
@@ -442,7 +560,20 @@ public sealed class RuntimeSubscriptionSwitchTests
     }
 
     [TestMethod]
-    public async Task StartupRestoresPersistedSubscriptionBackupBeforeCompletingRecovery()
+    [DataRow(ConfigurationSwitchStage.Prepared)]
+    [DataRow(ConfigurationSwitchStage.CandidateValidated)]
+    [DataRow(ConfigurationSwitchStage.NetworkStateSafeguarded)]
+    [DataRow(ConfigurationSwitchStage.RuntimePromoted)]
+    [DataRow(ConfigurationSwitchStage.CoreRestarted)]
+    [DataRow(ConfigurationSwitchStage.RollingBack)]
+    [DataRow(ConfigurationSwitchStage.RollbackFailed)]
+    public async Task StartupRestoresPersistedSubscriptionBackupBeforeCompletingRecovery(ConfigurationSwitchStage interruptedStage)
+    {
+        await VerifyInterruptedRefreshAsync(interruptedStage, legacyMetadata: true);
+        await VerifyInterruptedRefreshAsync(interruptedStage, legacyMetadata: false);
+    }
+
+    private static async Task VerifyInterruptedRefreshAsync(ConfigurationSwitchStage interruptedStage, bool legacyMetadata)
     {
         string root = TestFixtureDirectory.Create();
         AppPaths paths = new AppPaths(Path.Combine(root, "local"), Path.Combine(root, "program"));
@@ -458,6 +589,7 @@ public sealed class RuntimeSubscriptionSwitchTests
             false);
         await File.WriteAllTextAsync(configurationPath, "mixed-port: 7890\n");
         await RuntimeTestHelpers.WriteMetadataAsync(paths, profile);
+        if (!legacyMetadata) { await store.ListAsync(); }
         ConfigurationProfileBackup backup = await store.CaptureBackupAsync(profile);
         Guid backupId = Guid.NewGuid();
         await store.SavePersistentBackupAsync(backupId, profile, backup);
@@ -479,7 +611,7 @@ public sealed class RuntimeSubscriptionSwitchTests
             previousTunState: TunState.Unavailable,
             previousControllerGeneration: 0)
             .WithContentBackup(backupId)
-            .WithStage(ConfigurationSwitchStage.RuntimePromoted);
+            .WithStage(interruptedStage);
         await journalStore.SaveAsync(journal);
 
         await TestFixtureDirectory.RunAsync(root, async () =>
@@ -488,6 +620,14 @@ public sealed class RuntimeSubscriptionSwitchTests
             await runtime.InitializeAsync();
 
             Assert.AreEqual("mixed-port: 7890\n", await File.ReadAllTextAsync(configurationPath));
+            Assert.AreEqual(profile, (await store.ListAsync()).Single());
+            using JsonDocument metadata = JsonDocument.Parse(await File.ReadAllBytesAsync(backup.MetadataPath));
+            Assert.IsFalse(metadata.RootElement.TryGetProperty("subscriptionUri", out _));
+            Assert.IsTrue(metadata.RootElement.TryGetProperty("subscriptionUriProtected", out _));
+            if (!legacyMetadata)
+            {
+                CollectionAssert.AreEqual(backup.MetadataBytes, await File.ReadAllBytesAsync(backup.MetadataPath));
+            }
             Assert.AreEqual(id, runtime.Settings.ActiveConfigurationId);
             Assert.AreEqual(id, runtime.Snapshot.Configurations.Single(configuration => configuration.IsActive).Id);
             Assert.AreEqual(1, settings.SaveCount);
@@ -503,41 +643,54 @@ public sealed class RuntimeSubscriptionSwitchTests
     }
 
     [TestMethod]
-    public async Task ReimportingActiveConfigurationRefreshesSnapshotAfterNoOpSelection()
+    [DataRow(0)]
+    [DataRow(1)]
+    [DataRow(2)]
+    [DataRow(3)]
+    [DataRow(4)]
+    [DataRow(5)]
+    [DataRow(6)]
+    [DataRow(7)]
+    public async Task ReimportingActiveConfigurationRefreshesSnapshotAfterNoOpSelection(int sequence)
     {
-        string root = TestFixtureDirectory.Create();
-        AppPaths paths = new AppPaths(Path.Combine(root, "local"), Path.Combine(root, "program"));
-        ConfigurationStore store = new ConfigurationStore(paths);
-        string source = await RuntimeTestHelpers.WriteConfigAsync(root, "active.yaml");
+        await using TestFixtureDirectory fixture = new();
+        AppPaths paths = new(Path.Combine(fixture.Root, "local"), Path.Combine(fixture.Root, "program"));
+        ConfigurationStore store = new(paths);
+        string source = await RuntimeTestHelpers.WriteConfigAsync(fixture.Root, "active.yaml");
+        string copy = Path.Combine(fixture.Root, "副本.yml");
+        File.Copy(source, copy);
         ConfigurationProfile initial = await store.ImportLocalAsync(source, "old name");
         TestSettingsStore settings = new(new AppSettings(ActiveConfigurationId: initial.Id));
-        await using ClashTrayRuntime runtime = RuntimeTestBuilder.Create(
-            paths,
-            null,
-            null,
-            settings,
+        await using ClashTrayRuntime runtime = RuntimeTestBuilder.Create(paths, settingsStore: settings,
             candidateValidator: new AcceptingCandidateValidator());
-
-        await TestFixtureDirectory.RunAsync(root, async () =>
+        await runtime.InitializeAsync();
+        int saves = settings.SaveCount;
+        string? publishedName = null;
+        runtime.AppSnapshotChanged += (_, snapshot) => publishedName = snapshot.LocalDevice.ActiveConfigurationName;
+        string[] names = ["开发", "Work & Home", "开发"];
+        for (int step = 0; step < names.Length; step++)
         {
-            await runtime.InitializeAsync();
-            Assert.AreEqual(
-                "old name",
-                runtime.Snapshot.Configurations.Single(configuration => configuration.IsActive).Name);
-
-            await runtime.ImportLocalConfigurationAsync(source, "new name");
-
-            Assert.AreEqual(
-                "new name",
-                runtime.Snapshot.Configurations.Single(configuration => configuration.IsActive).Name);
-        }, async () =>
-        {
-            await runtime.DisposeAsync();
-            if (Directory.Exists(root))
+            string path = step == 1 ? copy : source;
+            if ((sequence & (1 << step)) == 0)
             {
-                await TestFixtureDirectory.DeleteAsync(root);
+                await runtime.ImportLocalConfigurationAsync(path, names[step]);
             }
-        });
+            else
+            {
+                await store.ImportLocalAsync(path, names[step]);
+                await runtime.SetActiveConfigurationAsync(initial.Id);
+            }
+            ConfigurationProfile disk = (await store.ListAsync()).Single();
+            ConfigurationProfile visible = runtime.Snapshot.Configurations.Single();
+            Assert.AreEqual(initial.Id, disk.Id);
+            Assert.AreEqual(initial.Path, disk.Path);
+            Assert.AreEqual(names[step], disk.Name);
+            Assert.AreEqual(disk with { IsActive = true }, visible);
+            Assert.AreEqual(disk.Name, runtime.Snapshot.Core.ConfigurationName);
+            Assert.AreEqual(disk.Name, publishedName);
+            Assert.AreEqual(initial.Id, runtime.Settings.ActiveConfigurationId);
+            Assert.AreEqual(saves, settings.SaveCount);
+        }
     }
 
     [TestMethod]

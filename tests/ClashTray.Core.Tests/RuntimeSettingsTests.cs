@@ -1,3 +1,5 @@
+using System.Text.Json;
+using ClashTray.Testing;
 using ClashTray.Contracts;
 
 namespace ClashTray.Core.Tests;
@@ -8,7 +10,8 @@ public sealed class RuntimeSettingsTests
     [TestMethod]
     public async Task FailedRunningCoreSettingsRestartRestoresPreviousSettings()
     {
-        string root = Path.Combine(Path.GetTempPath(), "ClashTrayTests", Guid.NewGuid().ToString("N"));
+        await using TestFixtureDirectory fixtureDirectory = new();
+        string root = fixtureDirectory.Root;
         AppPaths paths = new AppPaths(Path.Combine(root, "local"), Path.Combine(root, "program"));
         TestSettingsStore settings = new TestSettingsStore(new AppSettings());
         using RuntimeControllerHandler handler = new RuntimeControllerHandler();
@@ -16,34 +19,25 @@ public sealed class RuntimeSettingsTests
         MihomoApiClient api = new MihomoApiClient(httpClient, new Uri("http://127.0.0.1:9090/"), string.Empty);
         await using ClashTrayRuntime runtime = RuntimeTestBuilder.Create(paths, null, null, settings);
 
-        try
-        {
-            AppSettings previous = runtime.Settings;
-            runtime.AttachControllerForTesting(api, usingServiceCore: false);
+        AppSettings previous = runtime.Settings;
+        runtime.AttachControllerForTesting(api, usingServiceCore: false);
 
-            InvalidOperationException exception = await Assert.ThrowsExactlyAsync<InvalidOperationException>(
-                () => runtime.UpdateSettingsAsync(new AppSettingsPatch(HttpPort: SettingPatchValue.Set(previous.HttpPort + 1))));
+        InvalidOperationException exception = await Assert.ThrowsExactlyAsync<InvalidOperationException>(
+            () => runtime.UpdateSettingsAsync(new AppSettingsPatch(HttpPort: SettingPatchValue.Set(previous.HttpPort + 1))));
 
-            Assert.AreEqual(previous, runtime.Settings);
-            Assert.AreEqual(previous, settings.Settings);
-            StringAssert.Contains(exception.Message, "设置应用失败", StringComparison.Ordinal);
+        Assert.AreEqual(previous, runtime.Settings);
+        Assert.AreEqual(previous, settings.Settings);
+        StringAssert.Contains(exception.Message, "设置应用失败", StringComparison.Ordinal);
 
-            await runtime.UpdateSettingsAsync(new AppSettingsPatch(Theme: SettingPatchValue.Set("dark")));
-            Assert.AreEqual("dark", runtime.Settings.Theme);
-        }
-        finally
-        {
-            if (Directory.Exists(root))
-            {
-                Directory.Delete(root, recursive: true);
-            }
-        }
+        await runtime.UpdateSettingsAsync(new AppSettingsPatch(Theme: SettingPatchValue.Set("dark")));
+        Assert.AreEqual("dark", runtime.Settings.Theme);
     }
 
     [TestMethod]
     public async Task QueuedSettingsUpdatesPreserveChangesToDifferentFields()
     {
-        string root = Path.Combine(Path.GetTempPath(), "ClashTrayTests", Guid.NewGuid().ToString("N"));
+        await using TestFixtureDirectory fixtureDirectory = new();
+        string root = fixtureDirectory.Root;
         AppPaths paths = new(Path.Combine(root, "local"), Path.Combine(root, "program"));
         TestSettingsStore settings = new(new AppSettings());
         await using ClashTrayRuntime runtime = RuntimeTestBuilder.Create(paths, null, null, settings);
@@ -66,17 +60,14 @@ public sealed class RuntimeSettingsTests
         finally
         {
             blocker.Dispose();
-            if (Directory.Exists(root))
-            {
-                Directory.Delete(root, recursive: true);
-            }
         }
     }
 
     [TestMethod]
     public async Task QueuedUpdatesToSameFieldUseOperationOrder()
     {
-        string root = Path.Combine(Path.GetTempPath(), "ClashTrayTests", Guid.NewGuid().ToString("N"));
+        await using TestFixtureDirectory fixtureDirectory = new();
+        string root = fixtureDirectory.Root;
         AppPaths paths = new(Path.Combine(root, "local"), Path.Combine(root, "program"));
         TestSettingsStore settings = new(new AppSettings());
         await using ClashTrayRuntime runtime = RuntimeTestBuilder.Create(paths, null, null, settings);
@@ -98,52 +89,40 @@ public sealed class RuntimeSettingsTests
         finally
         {
             blocker.Dispose();
-            if (Directory.Exists(root))
-            {
-                Directory.Delete(root, recursive: true);
-            }
         }
     }
 
     [TestMethod]
     public async Task ThemePatchPreservesActiveConfigurationProxyAndTunSettings()
     {
-        string root = Path.Combine(Path.GetTempPath(), "ClashTrayTests", Guid.NewGuid().ToString("N"));
+        await using TestFixtureDirectory fixtureDirectory = new();
+        string root = fixtureDirectory.Root;
         AppPaths paths = new(Path.Combine(root, "local"), Path.Combine(root, "program"));
         TestSettingsStore settings = new(new AppSettings());
         FakeSystemProxyController proxy = new(SystemProxyState.Off);
         await using ClashTrayRuntime runtime = RuntimeTestBuilder.Create(paths, null, null, settings, proxy);
 
-        try
-        {
-            await runtime.UpdateSettingsAsync(new AppSettingsPatch(
-                ActiveConfigurationId: SettingPatchValue.Set<string?>("profile"),
-                SystemProxyEnabled: SettingPatchValue.Set(true),
-                TunEnabled: SettingPatchValue.Set(true)));
+        await runtime.UpdateSettingsAsync(new AppSettingsPatch(
+            ActiveConfigurationId: SettingPatchValue.Set<string?>("profile"),
+            SystemProxyEnabled: SettingPatchValue.Set(true),
+            TunEnabled: SettingPatchValue.Set(true)));
 
-            await runtime.UpdateSettingsAsync(new AppSettingsPatch(
-                Theme: SettingPatchValue.Set("dark")));
+        await runtime.UpdateSettingsAsync(new AppSettingsPatch(
+            Theme: SettingPatchValue.Set("dark")));
 
-            Assert.AreEqual("dark", runtime.Settings.Theme);
-            Assert.AreEqual("profile", runtime.Settings.ActiveConfigurationId);
-            Assert.IsTrue(runtime.Settings.SystemProxyEnabled);
-            Assert.IsTrue(runtime.Settings.TunEnabled);
-            Assert.AreEqual(runtime.Settings, settings.Settings);
-            Assert.AreEqual(0, proxy.EnableCount);
-        }
-        finally
-        {
-            if (Directory.Exists(root))
-            {
-                Directory.Delete(root, recursive: true);
-            }
-        }
+        Assert.AreEqual("dark", runtime.Settings.Theme);
+        Assert.AreEqual("profile", runtime.Settings.ActiveConfigurationId);
+        Assert.IsTrue(runtime.Settings.SystemProxyEnabled);
+        Assert.IsTrue(runtime.Settings.TunEnabled);
+        Assert.AreEqual(runtime.Settings, settings.Settings);
+        Assert.AreEqual(0, proxy.EnableCount);
     }
 
     [TestMethod]
     public async Task FailedQueuedSettingsApplicationRollsBackToLatestSettings()
     {
-        string root = Path.Combine(Path.GetTempPath(), "ClashTrayTests", Guid.NewGuid().ToString("N"));
+        await using TestFixtureDirectory fixtureDirectory = new();
+        string root = fixtureDirectory.Root;
         AppPaths paths = new(Path.Combine(root, "local"), Path.Combine(root, "program"));
         TestSettingsStore settings = new(new AppSettings());
         using RuntimeControllerHandler handler = new() { FailNextAllowLanEnable = true };
@@ -173,105 +152,128 @@ public sealed class RuntimeSettingsTests
         finally
         {
             blocker.Dispose();
-            if (Directory.Exists(root))
-            {
-                Directory.Delete(root, recursive: true);
-            }
         }
     }
 
     [TestMethod]
     public async Task RuntimeRejectsInvalidSubscriptionRefreshInterval()
     {
-        string root = Path.Combine(Path.GetTempPath(), "ClashTrayTests", Guid.NewGuid().ToString("N"));
+        await using TestFixtureDirectory fixtureDirectory = new();
+        string root = fixtureDirectory.Root;
         AppPaths paths = new AppPaths(Path.Combine(root, "local"), Path.Combine(root, "program"));
         await using ClashTrayRuntime runtime = RuntimeTestBuilder.Create(paths);
 
-        try
-        {
-            await Assert.ThrowsExactlyAsync<ArgumentOutOfRangeException>(() => runtime.UpdateSettingsAsync(new AppSettingsPatch(SubscriptionRefreshHours: SettingPatchValue.Set(0))));
-        }
-        finally
-        {
-            Directory.Delete(root, recursive: true);
-        }
+        await Assert.ThrowsExactlyAsync<ArgumentOutOfRangeException>(() => runtime.UpdateSettingsAsync(new AppSettingsPatch(SubscriptionRefreshHours: SettingPatchValue.Set(0))));
     }
 
     [TestMethod]
     public async Task RuntimeRejectsInvalidPortSettings()
     {
-        string root = Path.Combine(Path.GetTempPath(), "ClashTrayTests", Guid.NewGuid().ToString("N"));
+        await using TestFixtureDirectory fixtureDirectory = new();
+        string root = fixtureDirectory.Root;
         AppPaths paths = new AppPaths(Path.Combine(root, "local"), Path.Combine(root, "program"));
         await using ClashTrayRuntime runtime = RuntimeTestBuilder.Create(paths);
 
-        try
-        {
-            await Assert.ThrowsExactlyAsync<ArgumentOutOfRangeException>(() => runtime.UpdateSettingsAsync(new AppSettingsPatch(HttpPort: SettingPatchValue.Set(0))));
-        }
-        finally
-        {
-            Directory.Delete(root, recursive: true);
-        }
+        await Assert.ThrowsExactlyAsync<ArgumentOutOfRangeException>(() => runtime.UpdateSettingsAsync(new AppSettingsPatch(HttpPort: SettingPatchValue.Set(0))));
     }
 
     [TestMethod]
     public async Task RuntimeRejectsDuplicatePorts()
     {
-        string root = Path.Combine(Path.GetTempPath(), "ClashTrayTests", Guid.NewGuid().ToString("N"));
+        await using TestFixtureDirectory fixtureDirectory = new();
+        string root = fixtureDirectory.Root;
         AppPaths paths = new AppPaths(Path.Combine(root, "local"), Path.Combine(root, "program"));
         await using ClashTrayRuntime runtime = RuntimeTestBuilder.Create(paths);
 
-        try
-        {
-            await Assert.ThrowsExactlyAsync<ArgumentException>(() => runtime.UpdateSettingsAsync(new AppSettingsPatch(HttpPort: SettingPatchValue.Set(runtime.Settings.MixedPort))));
-        }
-        finally
-        {
-            Directory.Delete(root, recursive: true);
-        }
+        await Assert.ThrowsExactlyAsync<ArgumentException>(() => runtime.UpdateSettingsAsync(new AppSettingsPatch(HttpPort: SettingPatchValue.Set(runtime.Settings.MixedPort))));
     }
 
     [TestMethod]
     public async Task RuntimeRejectsInvalidLogLevel()
     {
-        string root = Path.Combine(Path.GetTempPath(), "ClashTrayTests", Guid.NewGuid().ToString("N"));
+        await using TestFixtureDirectory fixtureDirectory = new();
+        string root = fixtureDirectory.Root;
         AppPaths paths = new AppPaths(Path.Combine(root, "local"), Path.Combine(root, "program"));
         await using ClashTrayRuntime runtime = RuntimeTestBuilder.Create(paths);
 
-        try
+        await Assert.ThrowsExactlyAsync<ArgumentException>(() => runtime.UpdateSettingsAsync(new AppSettingsPatch(LogLevel: SettingPatchValue.Set("trace"))));
+    }
+
+    [TestMethod]
+    public async Task EveryInvalidFieldIsRejectedBeforeRuntimeOrStorageChangesAndRecoveredFromDisk()
+    {
+        await using TestFixtureDirectory fixture = new();
+        AppPaths paths = new(Path.Combine(fixture.Root, "local"), Path.Combine(fixture.Root, "service"));
+        SettingsStore store = new(paths);
+        await using ClashTrayRuntime runtime = RuntimeTestBuilder.Create(paths, settingsStore: store);
+        AppSettings original = runtime.Settings;
+        await store.SaveAsync(original);
+        byte[] previousBytes = await File.ReadAllBytesAsync(paths.SettingsFile);
+        HashSet<string> backups = new(StringComparer.OrdinalIgnoreCase);
+        foreach (AppSettings invalid in InvalidSettings(original))
         {
-            await Assert.ThrowsExactlyAsync<ArgumentException>(() => runtime.UpdateSettingsAsync(new AppSettingsPatch(LogLevel: SettingPatchValue.Set("trace"))));
+            AppSettingsPatch patch = AppSettingsPatch.Diff(original, invalid);
+            await Assert.ThrowsAsync<ArgumentException>(() => runtime.UpdateSettingsAsync(patch));
+            await Assert.ThrowsAsync<ArgumentException>(() => store.SaveAsync(invalid));
+            Assert.AreEqual(original, runtime.Settings);
+            CollectionAssert.AreEqual(previousBytes, await File.ReadAllBytesAsync(paths.SettingsFile));
+
+            byte[] rejected = JsonSerializer.SerializeToUtf8Bytes(invalid, JsonSerializerOptions.Web);
+            await File.WriteAllBytesAsync(paths.SettingsFile, rejected);
+            SettingsLoadResult recovered = await store.LoadWithStatusAsync();
+            Assert.AreEqual(SettingsLoadStatus.Recovered, recovered.Status);
+            Assert.AreEqual(new AppSettings(), recovered.Settings);
+            string backup = Directory.EnumerateFiles(paths.LocalRoot, "settings.json.corrupt-*").Single(path => !backups.Contains(path));
+            backups.Add(backup);
+            CollectionAssert.AreEqual(rejected, await File.ReadAllBytesAsync(backup));
+            await store.SaveAsync(original);
         }
-        finally
+    }
+
+    private static IEnumerable<AppSettings> InvalidSettings(AppSettings original)
+    {
+        Func<int, AppSettings>[] ports = [port => original with { HttpPort = port },
+            port => original with { SocksPort = port }, port => original with { MixedPort = port },
+            port => original with { ControllerPort = port }];
+        int[] values = [original.HttpPort, original.SocksPort, original.MixedPort, original.ControllerPort];
+        for (int field = 0; field < ports.Length; field++)
         {
-            Directory.Delete(root, recursive: true);
+            foreach (int outside in new[] { int.MinValue, -1, 0, 65536, int.MaxValue }) { yield return ports[field](outside); }
+            for (int other = 0; other < ports.Length; other++)
+            {
+                if (field != other) { yield return ports[field](values[other]); }
+            }
         }
+        foreach (int hours in new[] { int.MinValue, 0, 169, int.MaxValue }) { yield return original with { SubscriptionRefreshHours = hours }; }
+        foreach (string invalid in new[] { "", " ", "unknown" })
+        {
+            yield return original with { Theme = invalid };
+            yield return original with { Language = invalid };
+            yield return original with { LogLevel = invalid };
+            yield return original with { TunStack = invalid };
+        }
+        yield return original with { Theme = " NaKhImOv ", NakhimovUnlocked = false };
+        yield return original with { ControllerPortConflictPolicy = (ControllerPortConflictPolicy)int.MaxValue };
+        yield return original with { BypassList = new string('x', 4097) };
+        yield return original with { BypassList = "one\r" };
+        yield return original with { BypassList = "two\nthree" };
     }
 
     [TestMethod]
     public async Task InitializeSurfacesRecoveredSettingsWarning()
     {
-        string root = Path.Combine(Path.GetTempPath(), "ClashTrayTests", Guid.NewGuid().ToString("N"));
+        await using TestFixtureDirectory fixtureDirectory = new();
+        string root = fixtureDirectory.Root;
         AppPaths paths = new AppPaths(Path.Combine(root, "local"), Path.Combine(root, "program"));
         paths.EnsureDirectories();
         await File.WriteAllTextAsync(paths.SettingsFile, "{\"logLevel\":\"trace\"}");
         FakeSystemProxyController proxy = new FakeSystemProxyController(SystemProxyState.Off);
         await using ClashTrayRuntime runtime = RuntimeTestBuilder.Create(paths, null, null, null, proxy);
 
-        try
-        {
-            await runtime.InitializeAsync();
+        await runtime.InitializeAsync();
 
-            StringAssert.Contains(runtime.Snapshot.ErrorMessage, "设置文件已损坏", StringComparison.Ordinal);
-            Assert.IsFalse(File.Exists(paths.SettingsFile));
-            Assert.AreEqual(1, Directory.GetFiles(paths.LocalRoot, "settings.json.corrupt-*").Length);
-        }
-        finally
-        {
-            if (Directory.Exists(root))
-            {
-                Directory.Delete(root, recursive: true);
-            }
-        }
+        StringAssert.Contains(runtime.Snapshot.ErrorMessage, "设置文件已损坏", StringComparison.Ordinal);
+        Assert.IsFalse(File.Exists(paths.SettingsFile));
+        Assert.AreEqual(1, Directory.GetFiles(paths.LocalRoot, "settings.json.corrupt-*").Length);
     }
 }

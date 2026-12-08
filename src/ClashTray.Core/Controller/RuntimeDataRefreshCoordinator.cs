@@ -174,30 +174,18 @@ internal sealed class RuntimeDataRefreshCoordinator
                             ? SnapshotDataComparer.ReuseIfEqual(snapshot.ProxyNodes, proxyData.Nodes, SnapshotDataComparer.ProxyNodesEqual)
                             : snapshot.ProxyNodes,
                         Connections = connectionData.Succeeded
-                            ? SnapshotDataComparer.ReuseIfEqual(
-                                snapshot.Connections,
-                                connectionData.Value,
-                                EqualityComparer<ConnectionInfo>.Default.Equals)
+                            ? SnapshotDataComparer.ReuseIfEqual(snapshot.Connections, connectionData.Value)
                             : snapshot.Connections,
                         ConnectionsSummary = connectionData.Succeeded ? connectionData.Summary : snapshot.ConnectionsSummary,
                         RulesSummary = includeRules ? rulesData.Summary : snapshot.RulesSummary,
                         Rules = includeRules
-                            ? SnapshotDataComparer.ReuseIfEqual(
-                                snapshot.Rules,
-                                rulesData.Items,
-                                EqualityComparer<RuleInfo>.Default.Equals)
+                            ? SnapshotDataComparer.ReuseIfEqual(snapshot.Rules, rulesData.Items)
                             : snapshot.Rules,
                         Providers = includeProviders
-                            ? SnapshotDataComparer.ReuseIfEqual(
-                                snapshot.Providers,
-                                providerData.Providers,
-                                EqualityComparer<ProviderStatus>.Default.Equals)
+                            ? SnapshotDataComparer.ReuseIfEqual(snapshot.Providers, providerData.Providers)
                             : snapshot.Providers,
                         RuleProviders = includeProviders
-                            ? SnapshotDataComparer.ReuseIfEqual(
-                                snapshot.RuleProviders,
-                                providerData.RuleProviders,
-                                EqualityComparer<ProviderStatus>.Default.Equals)
+                            ? SnapshotDataComparer.ReuseIfEqual(snapshot.RuleProviders, providerData.RuleProviders)
                             : snapshot.RuleProviders
                     };
                 },
@@ -213,7 +201,7 @@ internal sealed class RuntimeDataRefreshCoordinator
         }
     }
 
-    internal async Task RefreshModeSnapshotAsync(
+    internal async Task<ProxyMode> RefreshModeSnapshotAsync(
         MihomoApiClient api,
         long generation,
         CancellationToken cancellationToken)
@@ -226,14 +214,11 @@ internal sealed class RuntimeDataRefreshCoordinator
                 force: false,
                 cancellationToken);
             _controllerGuard.EnsureSession(api, generation, "模式刷新期间核心会话已切换，请重试。");
-            ProxyMode? mode = MihomoDataParser.ParseMode(configuration);
-            if (mode is not ProxyMode confirmedMode)
-            {
-                throw new InvalidOperationException("Mihomo 未返回可识别的代理模式。");
-            }
+            ProxyMode confirmedMode = MihomoDataParser.RequireMode(configuration);
 
             _stateStore.Update(snapshot => snapshot with { Core = snapshot.Core with { Mode = confirmedMode } });
             _publish();
+            return confirmedMode;
         }
         finally
         {
@@ -241,7 +226,7 @@ internal sealed class RuntimeDataRefreshCoordinator
         }
     }
 
-    internal async Task RefreshProxySelectionSnapshotAsync(
+    internal async Task<IReadOnlyList<ProxyGroup>> RefreshProxySelectionSnapshotAsync(
         MihomoApiClient api,
         long generation,
         CancellationToken cancellationToken)
@@ -259,6 +244,7 @@ internal sealed class RuntimeDataRefreshCoordinator
                 ProxyNodes = SnapshotDataComparer.ReuseIfEqual(snapshot.ProxyNodes, nodes, SnapshotDataComparer.ProxyNodesEqual)
             });
             _publish();
+            return groups;
         }
         finally
         {
@@ -319,12 +305,12 @@ internal sealed class RuntimeDataRefreshCoordinator
     internal async Task<(IReadOnlyList<ProviderStatus> Providers, IReadOnlyList<ProviderStatus> RuleProviders)> TryGetProvidersAsync(
         MihomoApiClient api, CancellationToken cancellationToken)
     {
-        ControllerResourceRead<(IReadOnlyList<ProviderStatus> Providers, IReadOnlyList<ProviderStatus> RuleProviders)> result =
-            await ControllerResourceSampler.ReadProvidersAsync(api,
-                () => (_stateStore.Snapshot.Providers, _stateStore.Snapshot.RuleProviders), cancellationToken,
-                ControllerReadCancellationPolicy.PropagateRequested).ConfigureAwait(false);
-        if (result.Failure is Exception failure) { _failureLogger("Provider 数据刷新", "/providers", failure, 0, null); }
-        return result.Value;
+        (ControllerResourceRead<IReadOnlyList<ProviderStatus>> proxy, ControllerResourceRead<IReadOnlyList<ProviderStatus>> rule) = await ControllerResourceSampler.ReadProvidersAsync(api,
+            rules => rules ? _stateStore.Snapshot.RuleProviders : _stateStore.Snapshot.Providers, true, cancellationToken,
+            ControllerReadCancellationPolicy.PropagateRequested).ConfigureAwait(false);
+        if (proxy.Failure is Exception proxyError) { _failureLogger("Provider 数据刷新", "/providers/proxies", proxyError, 0, null); }
+        if (rule.Failure is Exception ruleError) { _failureLogger("Provider 数据刷新", "/providers/rules", ruleError, 0, null); }
+        return (proxy.Value, rule.Value);
     }
 
     private async Task<ControllerResourceRead<T>> ReadResourceAsync<T>(

@@ -1,4 +1,3 @@
-using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.Win32;
 
@@ -9,7 +8,10 @@ internal enum SystemProxyTransitionStage
     Prepared,
     Applying,
     Restoring,
-    Committed
+    Committed,
+    Releasing,
+    Released,
+    RolledBack
 }
 
 internal enum SystemProxyRegistryField
@@ -22,13 +24,15 @@ internal enum SystemProxyRegistryField
 
 internal sealed record SystemProxyTransitionJournal(
     Guid OperationId,
-    SystemProxyTransitionStage Stage,
-    SystemProxyRegistryField LastWriteStarted,
+    [property: JsonRequired] SystemProxyTransitionStage Stage,
+    [property: JsonRequired] SystemProxyRegistryField LastWriteStarted,
     ProxyRegistryState PreviousState,
     ProxyRegistryState IntendedState,
     ProxyOwnershipState? PreviousOwnership,
-    bool CreatedBackup)
+    [property: JsonRequired] bool CreatedBackup)
 {
+    public int Version { get; init; } = 1;
+
     public static SystemProxyTransitionJournal Create(
         ProxyRegistryState previousState,
         ProxyRegistryState intendedState,
@@ -45,15 +49,25 @@ internal sealed record SystemProxyTransitionJournal(
 
     public void Validate()
     {
-        if (OperationId == Guid.Empty
+        bool releasing = Stage is SystemProxyTransitionStage.Releasing or SystemProxyTransitionStage.Released;
+        if (Version != 1 || OperationId == Guid.Empty
             || !Enum.IsDefined(Stage)
             || !Enum.IsDefined(LastWriteStarted)
-            || string.IsNullOrWhiteSpace(IntendedState.ProxyServer)
-            || IntendedState.ProxyEnable != 1)
+            || PreviousState is null || IntendedState is null
+            || (Stage == SystemProxyTransitionStage.Prepared && LastWriteStarted != SystemProxyRegistryField.None)
+            || (Stage == SystemProxyTransitionStage.Committed && LastWriteStarted != SystemProxyRegistryField.ProxyOverride)
+            || PreviousOwnership is { IsConsistent: false }
+            || (!releasing && (string.IsNullOrWhiteSpace(IntendedState.ProxyServer) || IntendedState.ProxyEnable != 1)))
         {
             throw new InvalidDataException("系统代理恢复事务记录无效。");
         }
 
+        PreviousState.ValidateNativeValues();
+        IntendedState.ValidateNativeValues();
+        if (releasing && (!CreatedBackup || PreviousOwnership is not null || LastWriteStarted != SystemProxyRegistryField.ProxyOverride))
+        {
+            throw new InvalidDataException("系统代理释放事务记录无效。");
+        }
         if (CreatedBackup && PreviousOwnership is not null)
         {
             throw new InvalidDataException("新建的系统代理备份不能已有 ClashTray 所有权记录。");
@@ -95,12 +109,22 @@ internal sealed class WindowsSystemProxyRegistry : ISystemProxyRegistry
     public ProxyRegistryState ReadCurrentState()
     {
         using RegistryKey key = OpenKey();
-        return new ProxyRegistryState(
-            GetDword(key, "ProxyEnable"),
-            key.GetValue("ProxyServer") as string,
-            key.GetValue("ProxyOverride") as string,
-            key.GetValue("AutoConfigURL") as string,
-            GetDword(key, "AutoDetect"));
+        string[] names = key.GetValueNames();
+        RegistryValueSnapshot enabled = ReadValue(key, names, "ProxyEnable");
+        RegistryValueSnapshot server = ReadValue(key, names, "ProxyServer");
+        RegistryValueSnapshot bypass = ReadValue(key, names, "ProxyOverride");
+        RegistryValueSnapshot pac = ReadValue(key, names, "AutoConfigURL");
+        RegistryValueSnapshot detect = ReadValue(key, names, "AutoDetect");
+        return new ProxyRegistryState(enabled.Value is int flag ? flag : 0, server.Value as string,
+            bypass.Value as string, pac.Value as string, detect.Value is int auto ? auto : 0)
+        {
+            HasNativeSnapshot = true,
+            NativeProxyEnable = ProxyRegistryValue.Capture(enabled, RegistryValueKind.DWord),
+            NativeProxyServer = ProxyRegistryValue.Capture(server, RegistryValueKind.String),
+            NativeProxyOverride = ProxyRegistryValue.Capture(bypass, RegistryValueKind.String),
+            NativeAutoConfigUrl = ProxyRegistryValue.Capture(pac, RegistryValueKind.String),
+            NativeAutoDetect = ProxyRegistryValue.Capture(detect, RegistryValueKind.DWord)
+        };
     }
 
     public void SetProxyEnable(int value)
@@ -124,18 +148,29 @@ internal sealed class WindowsSystemProxyRegistry : ISystemProxyRegistry
     public void WriteState(ProxyRegistryState state)
     {
         using RegistryKey key = OpenKey();
-        key.SetValue("ProxyEnable", state.ProxyEnable, RegistryValueKind.DWord);
-        SetOrDelete(key, "ProxyServer", state.ProxyServer);
-        SetOrDelete(key, "ProxyOverride", state.ProxyOverride);
-        SetOrDelete(key, "AutoConfigURL", state.AutoConfigUrl);
-        key.SetValue("AutoDetect", state.AutoDetect, RegistryValueKind.DWord);
+        if (state.NativeProxyEnable is { } enabled) { enabled.Restore(key, "ProxyEnable"); }
+        else { key.SetValue("ProxyEnable", state.ProxyEnable, RegistryValueKind.DWord); }
+        if (state.NativeProxyServer is { } server) { server.Restore(key, "ProxyServer"); }
+        else { SetOrDelete(key, "ProxyServer", state.ProxyServer); }
+        if (state.NativeProxyOverride is { } bypass) { bypass.Restore(key, "ProxyOverride"); }
+        else { SetOrDelete(key, "ProxyOverride", state.ProxyOverride); }
+        // Enabling never changes PAC or auto-detection. Leave both values in place.
     }
 
     private RegistryKey OpenKey() =>
         _openKey() ?? throw new InvalidOperationException("Windows Internet Settings registry key is unavailable.");
 
-    private static int GetDword(RegistryKey key, string name) =>
-        key.GetValue(name) is int value ? value : 0;
+    private static RegistryValueSnapshot ReadValue(RegistryKey key, string[] names, string name)
+    {
+        if (!names.Contains(name, StringComparer.OrdinalIgnoreCase)) { return RegistryValueSnapshot.Missing; }
+        RegistryValueKind kind = key.GetValueKind(name);
+        object? value = key.GetValue(name, null, RegistryValueOptions.DoNotExpandEnvironmentNames);
+        if (value is null || kind == RegistryValueKind.Unknown || key.GetValueKind(name) != kind)
+        {
+            throw new IOException("无法确认 Windows 系统代理注册表值的类型。");
+        }
+        return new RegistryValueSnapshot(value, kind, Exists: true);
+    }
 
     private static void SetOrDelete(RegistryKey key, string name, string? value)
     {
@@ -153,11 +188,6 @@ internal sealed class WindowsSystemProxyRegistry : ISystemProxyRegistry
 internal sealed class SystemProxyTransactionJournalStore
 {
     private readonly AppPaths _paths;
-    private readonly JsonSerializerOptions _options = new(JsonSerializerDefaults.Web)
-    {
-        WriteIndented = true,
-        Converters = { new JsonStringEnumConverter() }
-    };
 
     public SystemProxyTransactionJournalStore(AppPaths paths)
     {
@@ -167,32 +197,16 @@ internal sealed class SystemProxyTransactionJournalStore
     public async Task<SystemProxyTransitionJournal?> LoadAsync(
         CancellationToken cancellationToken = default)
     {
-        if (!File.Exists(_paths.ProxyTransactionFile))
-        {
-            return null;
-        }
-
-        string json = await File.ReadAllTextAsync(_paths.ProxyTransactionFile, cancellationToken);
-        SystemProxyTransitionJournal journal =
-            JsonSerializer.Deserialize<SystemProxyTransitionJournal>(json, _options)
-            ?? throw new InvalidDataException("系统代理恢复事务记录为空。");
-        journal.Validate();
+        SystemProxyTransitionJournal? journal = await SystemProxyEvidence
+            .ReadAsync<SystemProxyTransitionJournal>(_paths.ProxyTransactionFile, cancellationToken).ConfigureAwait(false);
+        journal?.Validate();
         return journal;
     }
 
     public SystemProxyTransitionJournal? Load()
     {
-        if (!File.Exists(_paths.ProxyTransactionFile))
-        {
-            return null;
-        }
-
-        SystemProxyTransitionJournal journal =
-            JsonSerializer.Deserialize<SystemProxyTransitionJournal>(
-                File.ReadAllText(_paths.ProxyTransactionFile),
-                _options)
-            ?? throw new InvalidDataException("系统代理恢复事务记录为空。");
-        journal.Validate();
+        SystemProxyTransitionJournal? journal = SystemProxyEvidence.Read<SystemProxyTransitionJournal>(_paths.ProxyTransactionFile);
+        journal?.Validate();
         return journal;
     }
 
@@ -202,22 +216,10 @@ internal sealed class SystemProxyTransactionJournalStore
     {
         ArgumentNullException.ThrowIfNull(journal);
         journal.Validate();
-        return AtomicFile.WriteJsonAsync(
-            _paths.ProxyTransactionFile,
-            journal,
-            _options,
-            cancellationToken);
+        return SystemProxyEvidence.WriteAsync(_paths.ProxyTransactionFile, journal, cancellationToken);
     }
 
-    public Task ClearAsync()
-    {
-        if (File.Exists(_paths.ProxyTransactionFile))
-        {
-            File.Delete(_paths.ProxyTransactionFile);
-        }
-
-        return Task.CompletedTask;
-    }
+    public Task ClearAsync() => AtomicFile.DeleteAsync(_paths.ProxyTransactionFile);
 }
 
 internal enum SystemProxyTransactionRecoveryResult
@@ -230,10 +232,6 @@ internal enum SystemProxyTransactionRecoveryResult
 
 internal static class SystemProxyTransactionRecovery
 {
-    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
-    {
-        WriteIndented = true
-    };
 
     public static async Task<SystemProxyTransactionRecoveryResult> RecoverAsync(
         AppPaths paths,
@@ -255,35 +253,45 @@ internal static class SystemProxyTransactionRecovery
             return SystemProxyTransactionRecoveryResult.Committed;
         }
 
-        ProxyRegistryState current = registry.ReadCurrentState();
-        if (!CanRecover(current, journal))
+        if (journal.Stage is not (SystemProxyTransitionStage.Released or SystemProxyTransitionStage.RolledBack))
         {
-            return SystemProxyTransactionRecoveryResult.Conflict;
-        }
+            ProxyRegistryState current = registry.ReadCurrentState();
+            if (!CanRecover(current, journal))
+            {
+                return SystemProxyTransactionRecoveryResult.Conflict;
+            }
 
-        await store.SaveAsync(
-                journal with { Stage = SystemProxyTransitionStage.Restoring },
-                CancellationToken.None)
-            .ConfigureAwait(false);
-        registry.WriteState(journal.PreviousState);
-        if (registry.ReadCurrentState() != journal.PreviousState)
-        {
-            throw new IOException("Windows proxy registry did not match the restored transaction state.");
+            if (journal.Stage != SystemProxyTransitionStage.Releasing)
+            {
+                await store.SaveAsync(journal with { Stage = SystemProxyTransitionStage.Restoring }, CancellationToken.None)
+                    .ConfigureAwait(false);
+            }
+            if (registry.ReadCurrentState() != current) { return SystemProxyTransactionRecoveryResult.Conflict; }
+            if (current.AsRecordedBy(journal.PreviousState) != journal.PreviousState)
+            {
+                registry.WriteState(journal.PreviousState);
+            }
+            if (registry.ReadCurrentState().AsRecordedBy(journal.PreviousState) != journal.PreviousState)
+            {
+                throw new IOException("Windows proxy registry did not match the restored transaction state.");
+            }
+            SystemProxyTransitionStage completed = journal.Stage == SystemProxyTransitionStage.Releasing
+                ? SystemProxyTransitionStage.Released : SystemProxyTransitionStage.RolledBack;
+            await store.SaveAsync(journal with { Stage = completed }, CancellationToken.None).ConfigureAwait(false);
         }
 
         if (journal.PreviousOwnership is not null)
         {
-            await AtomicFile.WriteJsonAsync(
+            await SystemProxyEvidence.WriteAsync(
                     paths.ProxyOwnershipFile,
                     journal.PreviousOwnership,
-                    JsonOptions,
                     CancellationToken.None)
                 .ConfigureAwait(false);
         }
         else if (journal.CreatedBackup)
         {
-            DeleteIfPresent(paths.ProxyOwnershipFile);
-            DeleteIfPresent(paths.ProxyBackupFile);
+            await AtomicFile.DeleteAsync(paths.ProxyOwnershipFile, CancellationToken.None).ConfigureAwait(false);
+            await AtomicFile.DeleteAsync(paths.ProxyBackupFile, CancellationToken.None).ConfigureAwait(false);
         }
 
         await store.ClearAsync().ConfigureAwait(false);
@@ -297,47 +305,46 @@ internal static class SystemProxyTransactionRecovery
         ArgumentNullException.ThrowIfNull(current);
         ArgumentNullException.ThrowIfNull(journal);
 
-        int lastAttemptedField = journal.LastWriteStarted switch
-        {
-            SystemProxyRegistryField.None => 0,
-            SystemProxyRegistryField.ProxyEnable => 1,
-            SystemProxyRegistryField.ProxyServer => 2,
-            SystemProxyRegistryField.ProxyOverride => 3,
-            _ => -1
-        };
-        if (lastAttemptedField < 0)
+        int last = (int)journal.LastWriteStarted;
+        if (last is < 0 or > 3) { return false; }
+
+        ProxyRegistryState previous = journal.PreviousState;
+        ProxyRegistryState intended = journal.IntendedState;
+        ProxyRegistryState before = current.AsRecordedBy(previous);
+        ProxyRegistryState after = current.AsRecordedBy(intended);
+        if ((before.AutoDetect, before.NativeAutoDetect, before.AutoConfigUrl, before.NativeAutoConfigUrl)
+                != (previous.AutoDetect, previous.NativeAutoDetect, previous.AutoConfigUrl, previous.NativeAutoConfigUrl)
+            || (after.AutoDetect, after.NativeAutoDetect, after.AutoConfigUrl, after.NativeAutoConfigUrl)
+                != (intended.AutoDetect, intended.NativeAutoDetect, intended.AutoConfigUrl, intended.NativeAutoConfigUrl))
         {
             return false;
         }
 
-        return Matches(current.ProxyEnable, journal.PreviousState.ProxyEnable, journal.IntendedState.ProxyEnable, lastAttemptedField >= 1)
-            && Matches(current.ProxyServer, journal.PreviousState.ProxyServer, journal.IntendedState.ProxyServer, lastAttemptedField >= 2, StringComparison.OrdinalIgnoreCase)
-            && Matches(current.ProxyOverride, journal.PreviousState.ProxyOverride, journal.IntendedState.ProxyOverride, lastAttemptedField >= 3, StringComparison.Ordinal)
-            && current.AutoDetect == journal.PreviousState.AutoDetect
-            && string.Equals(current.AutoConfigUrl, journal.PreviousState.AutoConfigUrl, StringComparison.Ordinal);
-    }
+        ReadOnlySpan<bool> original =
+        [
+            (before.ProxyEnable, before.NativeProxyEnable) == (previous.ProxyEnable, previous.NativeProxyEnable),
+            (before.ProxyServer, before.NativeProxyServer) == (previous.ProxyServer, previous.NativeProxyServer),
+            (before.ProxyOverride, before.NativeProxyOverride) == (previous.ProxyOverride, previous.NativeProxyOverride)
+        ];
+        ReadOnlySpan<bool> applied =
+        [
+            (after.ProxyEnable, after.NativeProxyEnable) == (intended.ProxyEnable, intended.NativeProxyEnable),
+            (after.ProxyServer, after.NativeProxyServer) == (intended.ProxyServer, intended.NativeProxyServer),
+            (after.ProxyOverride, after.NativeProxyOverride) == (intended.ProxyOverride, intended.NativeProxyOverride)
+        ];
 
-    private static bool Matches(
-        int current,
-        int previous,
-        int intended,
-        bool writeMayHaveRun) =>
-        current == previous || writeMayHaveRun && current == intended;
-
-    private static bool Matches(
-        string? current,
-        string? previous,
-        string? intended,
-        bool writeMayHaveRun,
-        StringComparison comparison) =>
-        string.Equals(current, previous, comparison)
-        || writeMayHaveRun && string.Equals(current, intended, comparison);
-
-    private static void DeleteIfPresent(string path)
-    {
-        if (File.Exists(path))
+        // Each marker precedes its write. Applying can have completed last or last-1 writes;
+        // rollback may also have restored a prefix of those fields in the same registry order.
+        int firstPossibleCount = journal.Stage == SystemProxyTransitionStage.Releasing ? 3 : Math.Max(0, last - 1);
+        for (int count = firstPossibleCount; count <= last; count++)
         {
-            File.Delete(path);
+            int maxRestored = journal.Stage is SystemProxyTransitionStage.Restoring or SystemProxyTransitionStage.Releasing ? count : 0;
+            for (int restored = 0; restored <= maxRestored; restored++)
+            {
+                if (!original[..restored].Contains(false) && !applied[restored..count].Contains(false)
+                    && !original[count..].Contains(false)) { return true; }
+            }
         }
+        return false;
     }
 }

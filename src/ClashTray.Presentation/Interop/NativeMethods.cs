@@ -38,6 +38,7 @@ internal static class NativeMethods
     public const uint MONITOR_DEFAULTTONEAREST = 2;
     public const uint TPM_RIGHTBUTTON = 0x0002;
     public const uint TPM_RETURNCMD = 0x0100;
+    public const uint MF_GRAYED = 0x0001;
     public const uint MF_STRING = 0x0000;
     public const uint MF_SEPARATOR = 0x0800;
 

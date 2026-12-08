@@ -11,7 +11,7 @@ public static class SystemProxyOwnershipPolicy
     public static ProxyOwnershipState Create(ProxyRegistryState appliedState)
     {
         ArgumentNullException.ThrowIfNull(appliedState);
-        if (string.IsNullOrWhiteSpace(appliedState.ProxyServer))
+        if (appliedState.ProxyEnable != 1 || string.IsNullOrWhiteSpace(appliedState.ProxyServer))
         {
             throw new ArgumentException("An owned proxy state must include a proxy server.", nameof(appliedState));
         }
@@ -20,7 +20,7 @@ public static class SystemProxyOwnershipPolicy
             appliedState.ProxyServer,
             appliedState.ProxyOverride,
             appliedState.AutoConfigUrl,
-            appliedState.AutoDetect);
+            appliedState.AutoDetect) { AppliedState = appliedState };
     }
 
     public static bool IsOwnedByClashTray(
@@ -30,6 +30,10 @@ public static class SystemProxyOwnershipPolicy
         ArgumentNullException.ThrowIfNull(currentState);
         ArgumentNullException.ThrowIfNull(ownership);
 
+        if (!ownership.IsConsistent) { return false; }
+        if (ownership.AppliedState is { } confirmed) { return currentState == confirmed; }
+
+        currentState = currentState.AsLegacySnapshot();
         bool basicValuesMatch = currentState.ProxyEnable == 1
             && string.Equals(currentState.ProxyServer, ownership.ProxyServer, StringComparison.OrdinalIgnoreCase)
             && string.Equals(currentState.ProxyOverride ?? string.Empty, ownership.ProxyOverride ?? string.Empty, StringComparison.Ordinal);
@@ -55,6 +59,13 @@ public static class SystemProxyOwnershipPolicy
         ArgumentNullException.ThrowIfNull(backupState);
         ArgumentNullException.ThrowIfNull(ownership);
 
+        if (!ownership.IsConsistent) { return false; }
+        if (ownership.AppliedState is { } confirmed)
+        {
+            return currentState == confirmed || currentState.AsRecordedBy(backupState) == backupState;
+        }
+
+        currentState = currentState.AsLegacySnapshot();
         // Older builds wrote ownership after all proxy values had been applied. Keep
         // their strict check because they cannot prove which values were part of a
         // partially completed transition.
@@ -65,7 +76,7 @@ public static class SystemProxyOwnershipPolicy
                 && string.Equals(currentState.AutoConfigUrl, backupState.AutoConfigUrl, StringComparison.Ordinal);
         }
 
-        // New ownership metadata is written before registry mutation. Each changed
+        // Four-field legacy records were written before registry mutation. Each changed
         // value must still be either the original value or ClashTray's intended value;
         // any third value belongs to another application and blocks restoration.
         return ownership.AutoDetect == backupState.AutoDetect
@@ -98,4 +109,11 @@ public sealed record ProxyOwnershipState(
     string ProxyServer,
     string? ProxyOverride,
     string? AutoConfigUrl = null,
-    int? AutoDetect = null);
+    int? AutoDetect = null)
+{
+    public ProxyRegistryState? AppliedState { get; init; }
+
+    internal bool IsConsistent => !string.IsNullOrWhiteSpace(ProxyServer) && (AppliedState is null
+        || AppliedState.ProxyEnable == 1 && (ProxyServer, ProxyOverride, AutoConfigUrl, AutoDetect)
+            == (AppliedState.ProxyServer, AppliedState.ProxyOverride, AppliedState.AutoConfigUrl, AppliedState.AutoDetect));
+}

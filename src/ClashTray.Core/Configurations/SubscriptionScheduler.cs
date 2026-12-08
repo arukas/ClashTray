@@ -27,14 +27,14 @@ public sealed class SubscriptionScheduler : IAsyncDisposable
     private readonly Action<ConfigurationProfile, Exception>? _onRefreshFailed;
     private readonly Action<Exception>? _onCycleFailed;
     private readonly Func<TimeSpan, CancellationToken, Task> _delay;
-    private readonly Func<DateTimeOffset> _utcNow;
+    private readonly TimeProvider _clock;
     private readonly object _stateGate = new();
     private readonly Dictionary<string, SubscriptionFailure> _failures = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, DateTimeOffset> _lastSuccessfulAttempts = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, SuccessfulAttempt> _lastSuccessfulAttempts = new(StringComparer.OrdinalIgnoreCase);
     private TaskCompletionSource _scheduleChanged = CreateSignal();
     private readonly CancellationTokenSource _cts = new();
     private Task? _task;
-    private int _disposed;
+    private Task? _shutdown;
 
     public SubscriptionScheduler(
         Func<CancellationToken, Task<IReadOnlyList<ConfigurationProfile>>> listProfiles,
@@ -50,7 +50,7 @@ public sealed class SubscriptionScheduler : IAsyncDisposable
             onRefreshFailed,
             onCycleFailed,
             delay,
-            utcNow: null)
+            timeProvider: null)
     {
     }
 
@@ -61,23 +61,22 @@ public sealed class SubscriptionScheduler : IAsyncDisposable
         Action<ConfigurationProfile, Exception>? onRefreshFailed,
         Action<Exception>? onCycleFailed,
         Func<TimeSpan, CancellationToken, Task>? delay,
-        Func<DateTimeOffset>? utcNow)
+        TimeProvider? timeProvider)
     {
         _listProfiles = listProfiles ?? throw new ArgumentNullException(nameof(listProfiles));
         _refreshProfile = refreshProfile ?? throw new ArgumentNullException(nameof(refreshProfile));
         _settings = settings ?? throw new ArgumentNullException(nameof(settings));
         _onRefreshFailed = onRefreshFailed;
         _onCycleFailed = onCycleFailed;
-        _delay = delay ?? Task.Delay;
-        _utcNow = utcNow ?? (() => DateTimeOffset.UtcNow);
+        _clock = timeProvider ?? TimeProvider.System;
+        _delay = delay ?? ((duration, token) => Task.Delay(duration, _clock, token));
     }
 
     public void Start()
     {
-        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         lock (_stateGate)
         {
-            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+            ObjectDisposedException.ThrowIf(_shutdown is not null, this);
             _task ??= Task.Run(RunAsync);
         }
     }
@@ -91,7 +90,7 @@ public sealed class SubscriptionScheduler : IAsyncDisposable
         TaskCompletionSource signal;
         lock (_stateGate)
         {
-            if (Volatile.Read(ref _disposed) != 0)
+            if (_shutdown is not null)
             {
                 return;
             }
@@ -113,23 +112,25 @@ public sealed class SubscriptionScheduler : IAsyncDisposable
     {
         ArgumentNullException.ThrowIfNull(profiles);
         ArgumentNullException.ThrowIfNull(settings);
-        return DescribeCore(profiles, settings, _utcNow());
+        return DescribeCore(profiles, settings, ObserveTime());
     }
 
-    public async ValueTask DisposeAsync()
+    public ValueTask DisposeAsync()
     {
-        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        lock (_stateGate)
         {
-            return;
+            return new ValueTask(_shutdown ??= StopAsync(_task));
         }
+    }
 
-        await _cts.CancelAsync();
-        Task? task = _task;
+    private async Task StopAsync(Task? task)
+    {
+        await _cts.CancelAsync().ConfigureAwait(false);
         if (task is not null)
         {
             try
             {
-                await task;
+                await task.ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
@@ -152,12 +153,13 @@ public sealed class SubscriptionScheduler : IAsyncDisposable
                     .Where(profile => profile.SubscriptionUri is not null)
                     .ToArray();
                 RemoveMissingProfiles(subscriptions);
-                DateTimeOffset now = _utcNow();
+                ClockSample observation = ObserveTime();
+                DateTimeOffset now = observation.Utc;
                 AppSettings currentSettings = _settings();
                 IReadOnlyList<SubscriptionScheduleInfo> schedules = DescribeCore(
                     subscriptions,
                     currentSettings,
-                    now);
+                    observation);
                 HashSet<string> dueIds = schedules
                     .Where(schedule => schedule.NextRefreshAt is not { } next || next <= now)
                     .Select(schedule => schedule.ProfileId)
@@ -172,21 +174,16 @@ public sealed class SubscriptionScheduler : IAsyncDisposable
                             continue;
                         }
 
-                        await RefreshOneAsync(profile, token).ConfigureAwait(false);
+                        await RefreshOneAsync(profile, observation, token).ConfigureAwait(false);
                     }
 
                     continue;
                 }
 
-                TimeSpan nextDelay = schedules
-                    .Select(schedule => schedule.NextRefreshAt)
-                    .OfType<DateTimeOffset>()
-                    .DefaultIfEmpty(now + GetRefreshInterval(currentSettings))
-                    .Min() - now;
-                if (nextDelay < TimeSpan.FromSeconds(1))
-                {
-                    nextDelay = TimeSpan.FromSeconds(1);
-                }
+                TimeSpan interval = GetRefreshInterval(currentSettings);
+                TimeSpan nextDelay = schedules.Min(schedule => schedule.NextRefreshAt - now) ?? interval;
+                // A persisted future date can be beyond the system timer's range.
+                nextDelay = TimeSpan.FromTicks(Math.Clamp(nextDelay.Ticks, TimeSpan.TicksPerSecond, interval.Ticks));
 
                 await WaitForScheduleChangeAsync(nextDelay, token).ConfigureAwait(false);
             }
@@ -199,7 +196,7 @@ public sealed class SubscriptionScheduler : IAsyncDisposable
                 NotifyCycleFailed(exception);
                 try
                 {
-                    await _delay(TimeSpan.FromMinutes(5), token).ConfigureAwait(false);
+                    await WaitForScheduleChangeAsync(TimeSpan.FromMinutes(5), token).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) when (token.IsCancellationRequested)
                 {
@@ -210,7 +207,7 @@ public sealed class SubscriptionScheduler : IAsyncDisposable
     }
 
     [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "A per-profile refresh failure is recorded and reported without terminating the scheduler loop.")]
-    private async Task RefreshOneAsync(ConfigurationProfile profile, CancellationToken token)
+    private async Task RefreshOneAsync(ConfigurationProfile profile, ClockSample observation, CancellationToken token)
     {
         try
         {
@@ -222,7 +219,7 @@ public sealed class SubscriptionScheduler : IAsyncDisposable
             lock (_stateGate)
             {
                 _failures.Remove(profile.Id);
-                _lastSuccessfulAttempts[profile.Id] = _utcNow();
+                _lastSuccessfulAttempts[profile.Id] = new(profile.LastRefreshed, _clock.GetUtcNow());
             }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
@@ -231,33 +228,34 @@ public sealed class SubscriptionScheduler : IAsyncDisposable
         }
         catch (Exception exception)
         {
-            RecordFailure(profile, exception);
+            RecordFailure(profile, observation, exception);
         }
     }
 
-    private void RecordFailure(ConfigurationProfile profile, Exception exception)
+    private void RecordFailure(ConfigurationProfile profile, ClockSample observation, Exception exception)
     {
-        DateTimeOffset now = _utcNow();
+        ClockSample failed = ObserveTime();
         lock (_stateGate)
         {
-            int consecutiveFailures = _failures.TryGetValue(profile.Id, out SubscriptionFailure? existing)
-                ? existing.ConsecutiveFailures + 1
-                : 1;
-            _failures[profile.Id] = new SubscriptionFailure(
-                consecutiveFailures,
-                now,
-                ErrorSanitizer.Sanitize(exception));
+            SubscriptionFailure? previous = FailureFor(profile);
+            // The whole batch was due at observation, even if UTC changed during another download.
+            TimeSpan? successAge = previous?.SuccessAgeAtFailure is { } age
+                ? age + _clock.GetElapsedTime(previous.FailedAt.Timestamp, failed.Timestamp)
+                : observation.Utc - LastSuccessfulRefresh(profile) + _clock.GetElapsedTime(observation.Timestamp, failed.Timestamp);
+            _failures[profile.Id] = new(
+                Math.Min((previous?.ConsecutiveFailures ?? 0) + 1, RetryDelays.Length),
+                profile.LastRefreshed, failed, successAge, ErrorSanitizer.Sanitize(exception));
         }
 
         NotifyRefreshFailed(profile, exception);
-        NotifyScheduleChanged();
     }
 
     private List<SubscriptionScheduleInfo> DescribeCore(
         IReadOnlyList<ConfigurationProfile> profiles,
         AppSettings settings,
-        DateTimeOffset now)
+        ClockSample observation)
     {
+        DateTimeOffset now = observation.Utc;
         TimeSpan interval = GetRefreshInterval(settings);
         List<SubscriptionScheduleInfo> result = [];
         lock (_stateGate)
@@ -269,31 +267,20 @@ public sealed class SubscriptionScheduler : IAsyncDisposable
                     continue;
                 }
 
-                DateTimeOffset? lastSuccess = profile.LastRefreshed;
-                if (_lastSuccessfulAttempts.TryGetValue(profile.Id, out DateTimeOffset completedAt)
-                    && (lastSuccess is null || completedAt > lastSuccess.Value))
+                DateTimeOffset? lastSuccess = LastSuccessfulRefresh(profile);
+                SubscriptionFailure? failure = FailureFor(profile);
+                DateTimeOffset nextRefresh;
+                if (failure is null)
                 {
-                    lastSuccess = completedAt;
+                    nextRefresh = lastSuccess is { } success ? DueAfter(success, interval) : now;
                 }
-
-                SubscriptionFailure? failure = _failures.GetValueOrDefault(profile.Id);
-                if (failure is not null
-                    && profile.LastRefreshed is { } persistedSuccess
-                    && persistedSuccess >= failure.LastFailureAt)
+                else
                 {
-                    failure = null;
-                }
-
-                DateTimeOffset nextRefresh = lastSuccess is { } success
-                    ? success + interval
-                    : now;
-                if (failure is not null)
-                {
-                    DateTimeOffset retryAt = failure.LastFailureAt + GetRetryDelay(failure.ConsecutiveFailures);
-                    if (retryAt > nextRefresh)
-                    {
-                        nextRefresh = retryAt;
-                    }
+                    TimeSpan wait = RetryDelays[failure.ConsecutiveFailures - 1];
+                    // An interval increase can postpone a retry. Both waits run from the same monotonic observation.
+                    if (failure.SuccessAgeAtFailure is { } age && interval - age > wait) { wait = interval - age; }
+                    TimeSpan remaining = wait - _clock.GetElapsedTime(failure.FailedAt.Timestamp, observation.Timestamp);
+                    nextRefresh = remaining > TimeSpan.Zero ? DueAfter(now, remaining) : now;
                 }
 
                 result.Add(new SubscriptionScheduleInfo(
@@ -301,12 +288,20 @@ public sealed class SubscriptionScheduler : IAsyncDisposable
                     profile.LastRefreshed,
                     nextRefresh,
                     failure?.Reason,
-                    failure?.LastFailureAt));
+                    failure?.FailedAt.Utc));
             }
         }
 
         return result;
     }
+
+    private SubscriptionFailure? FailureFor(ConfigurationProfile profile) =>
+        _failures.TryGetValue(profile.Id, out SubscriptionFailure? failure)
+        && failure.PersistedSuccess == profile.LastRefreshed ? failure : null;
+
+    private DateTimeOffset? LastSuccessfulRefresh(ConfigurationProfile profile) =>
+        _lastSuccessfulAttempts.TryGetValue(profile.Id, out SuccessfulAttempt? attempt)
+        && attempt.PersistedSuccess == profile.LastRefreshed ? attempt.CompletedAt : profile.LastRefreshed;
 
     private void RemoveMissingProfiles(IReadOnlyList<ConfigurationProfile> subscriptions)
     {
@@ -379,12 +374,8 @@ public sealed class SubscriptionScheduler : IAsyncDisposable
     private static TimeSpan GetRefreshInterval(AppSettings settings) =>
         TimeSpan.FromHours(Math.Clamp(settings.SubscriptionRefreshHours, 1, 168));
 
-    private static TimeSpan GetRetryDelay(int consecutiveFailures)
-    {
-        int index = Math.Clamp(consecutiveFailures - 1, 0, RetryDelays.Length - 1);
-        TimeSpan interval = RetryDelays[index];
-        return interval;
-    }
+    private static DateTimeOffset DueAfter(DateTimeOffset timestamp, TimeSpan interval) =>
+        new(Math.Min(timestamp.UtcTicks + interval.Ticks, DateTimeOffset.MaxValue.Ticks), TimeSpan.Zero);
 
     private static TaskCompletionSource CreateSignal() =>
         new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -413,8 +404,15 @@ public sealed class SubscriptionScheduler : IAsyncDisposable
         }
     }
 
+    private ClockSample ObserveTime() => new(_clock.GetUtcNow(), _clock.GetTimestamp());
+    private readonly record struct ClockSample(DateTimeOffset Utc, long Timestamp);
+
+    private sealed record SuccessfulAttempt(DateTimeOffset? PersistedSuccess, DateTimeOffset CompletedAt);
+
     private sealed record SubscriptionFailure(
         int ConsecutiveFailures,
-        DateTimeOffset LastFailureAt,
+        DateTimeOffset? PersistedSuccess,
+        ClockSample FailedAt,
+        TimeSpan? SuccessAgeAtFailure,
         string Reason);
 }

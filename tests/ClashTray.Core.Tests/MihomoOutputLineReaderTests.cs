@@ -4,6 +4,63 @@ namespace ClashTray.Core.Tests;
 public sealed class MihomoOutputLineReaderTests
 {
     [TestMethod]
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Security", "CA5394", Justification = "Fixed seeds reproduce the generated test inputs.")]
+    public async Task GeneratedChunkPartitionsPreserveTheBoundedLineSequence()
+    {
+        const int limit = 64 * 1024;
+        int[] sizes = [0, 1, 2, 1023, 1024, 1025, 4095, 4096, 4097, limit - 1, limit, limit + 1];
+        for (int seed = 0; seed < 32; seed++)
+        {
+            Random random = new(seed);
+            int[] chunks = Enumerable.Range(0, 7).Select(_ => random.Next(1, 9000)).ToArray();
+            string[] lines = sizes.Select(n => new string(seed % 3 == 0 ? ' ' : '界', n)
+                + new string('\r', random.Next(4))).ToArray();
+            random.Shuffle(lines);
+            string text = string.Join('\n', lines);
+            string[] expected = lines.Select(line => line.Length > limit
+                    ? line[..limit].TrimEnd('\r') + " … [日志行已截断]" : line.TrimEnd('\r'))
+                .Where(line => !string.IsNullOrWhiteSpace(line)).ToArray();
+            using ChunkedTextReader reader = new(text, chunks);
+            (string Line, bool IsError)[] actual = await DrainAsync(reader);
+            CollectionAssert.AreEqual(expected, actual.Select(entry => entry.Line).ToArray(), $"seed={seed}");
+        }
+    }
+
+    [TestMethod]
+    public async Task SplittingSupplementaryCharactersAtTheLogLimitPreservesValidText()
+    {
+        const int limit = 64 * 1024;
+        foreach (int start in new[] { limit - 2, limit - 1, limit })
+        {
+            string prefix = new('a', start);
+            string input = prefix + "😀xy\nnext";
+            string expected = (start == limit - 2 ? prefix + "😀" : prefix) + " … [日志行已截断]";
+            foreach (int[] chunks in new int[][] { [4096], [7, 1, 13], [4095, 2] })
+            {
+                using ChunkedTextReader reader = new(input, chunks);
+                (string Line, bool IsError)[] actual = await DrainAsync(reader);
+                CollectionAssert.AreEqual(new[] { expected, "next" }, actual.Select(entry => entry.Line).ToArray(),
+                    $"surrogate starts at {start}, chunk {chunks[0]}");
+                _ = new System.Text.UTF8Encoding(false, true).GetByteCount(actual[0].Line);
+            }
+        }
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task OversizedUtf8LineAndBothFollowingLinesSurviveOnEitherPipe(bool isError)
+    {
+        const int limit = 64 * 1024;
+        string prefix = new('X', limit);
+        using MemoryStream stream = new(System.Text.Encoding.UTF8.GetBytes(prefix + "X\nfollowing\nlast"));
+        using StreamReader reader = new(stream);
+        List<(string, bool)> lines = [];
+        await MihomoProcessManager.DrainOutputAsync(reader, isError, (line, error) => lines.Add((line, error)), CancellationToken.None);
+        CollectionAssert.AreEqual(new[] { (prefix + " … [日志行已截断]", isError), ("following", isError), ("last", isError) }, lines.ToArray());
+    }
+
+    [TestMethod]
     public async Task DifferentReadChunkingProducesTheSameCompleteLogSequence()
     {
         const string text = "first\r\nsecond\nthird\r\nfourth-at-eof";

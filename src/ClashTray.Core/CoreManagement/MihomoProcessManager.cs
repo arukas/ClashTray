@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Security.Principal;
 using System.Text;
+using System.Threading.Channels;
 using ClashTray.Contracts;
 
 namespace ClashTray.Core;
@@ -10,21 +11,24 @@ public sealed class MihomoProcessManager : IAsyncDisposable
     private const int MaxLogLineCharacters = 64 * 1024;
     private static readonly TimeSpan DefaultValidationTimeout = TimeSpan.FromSeconds(15);
     private static readonly TimeSpan DefaultStopTimeout = TimeSpan.FromSeconds(10);
-    private readonly SemaphoreSlim _operationLock = new(1, 1);
+    // A granted operation occupies the slot until it releases it. Completion rejects queued
+    // admissions and waits for the current owner before shutdown touches the process.
+    private readonly Channel<byte> _operations = Channel.CreateBounded<byte>(1);
     private readonly object _processGate = new();
-    private readonly object _stateEventGate = new();
+    private readonly SnapshotPublicationQueue _stateEvents;
     private readonly TimeSpan _validationTimeout;
     private readonly TimeSpan _stopTimeout;
     private readonly Func<ProcessStartInfo, Process> _processStartInfoFactory;
     private readonly Func<ProcessStartInfo, Process> _validationProcessFactory;
-    private Process? _process;
-    private CancellationTokenSource? _lifetimeCts;
-    private ProcessJobObject? _processJob;
+    private ChildProcess? _child;
+    private Task? _shutdown;
+    private volatile CoreState _state = CoreState.Stopped;
     private long _generation;
+    private int _reportedObserverFailures;
     private Guid _instanceId;
     private readonly Guid _ownerInstanceId = Guid.NewGuid();
 
-    public CoreState State { get; private set; } = CoreState.Stopped;
+    public CoreState State => _state;
 
     /// <summary>
     /// Monotonically increasing process generation. Controller and TUN
@@ -69,6 +73,7 @@ public sealed class MihomoProcessManager : IAsyncDisposable
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(validationTimeout, TimeSpan.Zero);
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(stopTimeout, TimeSpan.Zero);
 
+        _stateEvents = new SnapshotPublicationQueue(_processGate);
         _validationTimeout = validationTimeout;
         _stopTimeout = stopTimeout;
         _processStartInfoFactory = processStartInfoFactory ?? (startInfo => new Process
@@ -82,110 +87,80 @@ public sealed class MihomoProcessManager : IAsyncDisposable
     public async Task<bool> ValidateAsync(MihomoProcessOptions options, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(options);
-        await _operationLock.WaitAsync(cancellationToken);
+        await EnterOperationAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            State = CoreState.Validating;
-            OnStateChanged();
+            bool publishValidation = !await HasLiveChildAsync().ConfigureAwait(false);
+            void Report(CoreState state)
+            {
+                if (publishValidation) { SetState(state); }
+            }
+
+            Report(CoreState.Validating);
             using CancellationTokenSource timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeout.CancelAfter(_validationTimeout);
             try
             {
-                int result = await RunOneShotAsync(options, timeout.Token);
-                State = result == 0 ? CoreState.Stopped : CoreState.Failed;
-                OnStateChanged();
+                int result = await RunOneShotAsync(options, timeout.Token).ConfigureAwait(false);
+                Report(result == 0 ? CoreState.Stopped : CoreState.Failed);
                 return result == 0;
             }
             catch (OperationCanceledException exception) when (!cancellationToken.IsCancellationRequested)
             {
-                State = CoreState.Failed;
-                OnStateChanged();
+                Report(CoreState.Failed);
                 throw new TimeoutException($"Mihomo 配置验证超过 {_validationTimeout.TotalSeconds:0} 秒。", exception);
             }
             catch (OperationCanceledException)
             {
-                State = CoreState.Stopped;
-                OnStateChanged();
+                Report(CoreState.Stopped);
                 throw;
             }
             catch
             {
-                State = CoreState.Failed;
-                OnStateChanged();
+                Report(CoreState.Failed);
                 throw;
             }
         }
-        finally
-        {
-            _operationLock.Release();
-        }
+        finally { _operations.Reader.TryRead(out _); }
     }
 
     public async Task StartAsync(MihomoProcessOptions options, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(options);
-        await _operationLock.WaitAsync(cancellationToken);
+        await EnterOperationAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            Process? exitedProcess = null;
-            CancellationTokenSource? exitedLifetime = null;
-            ProcessJobObject? exitedJob = null;
-            lock (_processGate)
+            if (!await HasLiveChildAsync().ConfigureAwait(false))
             {
-                if (_process is not null)
-                {
-                    if (!HasExited(_process))
-                    {
-                        return;
-                    }
-
-                    exitedProcess = _process;
-                    exitedLifetime = _lifetimeCts;
-                    exitedJob = _processJob;
-                    _process = null;
-                    _lifetimeCts = null;
-                    _processJob = null;
-                }
+                await StartProcessAsync(options).ConfigureAwait(false);
             }
-
-            DisposeProcess(exitedProcess, exitedLifetime, exitedJob);
-            State = CoreState.Starting;
-            OnStateChanged();
-            StartProcess(options);
+            else if (State == CoreState.Failed)
+            {
+                throw new InvalidOperationException("请先停止尚未退出的 Mihomo 进程。");
+            }
         }
-        finally
-        {
-            _operationLock.Release();
-        }
+        finally { _operations.Reader.TryRead(out _); }
     }
 
     public async Task StopAsync(CancellationToken cancellationToken = default)
     {
-        await _operationLock.WaitAsync(cancellationToken);
-        try
-        {
-            await StopCoreAsync();
-        }
-        finally
-        {
-            _operationLock.Release();
-        }
+        await EnterOperationAsync(cancellationToken).ConfigureAwait(false);
+        try { await StopCoreAsync().ConfigureAwait(false); }
+        finally { _operations.Reader.TryRead(out _); }
     }
 
     internal bool TryMarkReady(long expectedGeneration)
     {
         lock (_processGate)
         {
-            if (expectedGeneration != Generation
-                || _process is null
-                || HasExited(_process))
+            if (_state is not (CoreState.Starting or CoreState.Running)
+                || expectedGeneration != _generation || _child is null || HasExited(_child.Process))
             {
                 return false;
             }
-
-            State = CoreState.Running;
+            if (_state == CoreState.Running) { return true; }
+            _state = CoreState.Running;
         }
-
         OnStateChanged();
         return State == CoreState.Running && expectedGeneration == Generation;
     }
@@ -193,234 +168,177 @@ public sealed class MihomoProcessManager : IAsyncDisposable
     public async Task RestartAsync(MihomoProcessOptions options, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(options);
-        await _operationLock.WaitAsync(cancellationToken);
+        await EnterOperationAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            State = CoreState.Restarting;
-            OnStateChanged();
-            await StopCoreAsync();
+            SetState(CoreState.Restarting);
+            await StopCoreAsync().ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
-            State = CoreState.Starting;
-            OnStateChanged();
-            StartProcess(options);
+            await StartProcessAsync(options).ConfigureAwait(false);
         }
-        finally
+        finally { _operations.Reader.TryRead(out _); }
+    }
+
+    private async ValueTask EnterOperationAsync(CancellationToken token)
+    {
+        try { await _operations.Writer.WriteAsync(0, token).ConfigureAwait(false); }
+        catch (ChannelClosedException) { throw new ObjectDisposedException(nameof(MihomoProcessManager)); }
+    }
+
+    public ValueTask DisposeAsync()
+    {
+        lock (_processGate)
         {
-            _operationLock.Release();
+            _operations.Writer.TryComplete();
+            return new ValueTask(_shutdown ??= FinishShutdownAsync());
         }
     }
 
-    public async ValueTask DisposeAsync()
+    private async Task FinishShutdownAsync()
     {
-        await StopAsync();
-        _operationLock.Dispose();
-        _lifetimeCts?.Dispose();
+        // Even an idle manager must release the gate before calling state subscribers.
+        await _operations.Reader.Completion.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+        try { await StopCoreAsync().ConfigureAwait(false); }
+        catch
+        {
+            lock (_processGate) { _shutdown = null; }
+            throw;
+        }
+    }
+
+    private async Task<bool> HasLiveChildAsync()
+    {
+        ChildProcess? child = _child;
+        if (child is null) { return false; }
+        if (!HasExited(child.Process)) { return true; }
+        await ReleaseExitedChildAsync(child).ConfigureAwait(false);
+        return false;
     }
 
     private async Task StopCoreAsync()
     {
-        Process? process;
-        CancellationTokenSource? lifetime;
-        ProcessJobObject? job;
-        lock (_processGate)
+        SetState(CoreState.Stopping);
+        ChildProcess? child = _child;
+        if (child is not null)
         {
-            process = _process;
-            lifetime = _lifetimeCts;
-            job = _processJob;
-            State = CoreState.Stopping;
-        }
-
-        OnStateChanged();
-        if (lifetime is not null)
-        {
-            await lifetime.CancelAsync();
-        }
-
-        bool stopped = process is null;
-        Exception? stopException = null;
-        if (process is not null)
-        {
+            Process process = child.Process;
             try
             {
                 if (!HasExited(process))
                 {
                     process.Kill(entireProcessTree: true);
-                    await process.WaitForExitAsync().WaitAsync(_stopTimeout);
+                    await process.WaitForExitAsync().WaitAsync(_stopTimeout).ConfigureAwait(false);
                 }
-
-                stopped = true;
             }
-            catch (InvalidOperationException)
+            catch (Exception exception) when (exception is InvalidOperationException or TimeoutException or System.ComponentModel.Win32Exception)
             {
-                // The process may have exited between HasExited and Kill.
-                stopped = true;
+                if (!HasExited(process))
+                {
+                    SetState(CoreState.Failed);
+                    throw new TimeoutException("停止 Mihomo 进程失败，进程仍可重试停止。", exception);
+                }
             }
-            catch (TimeoutException exception)
-            {
-                stopException = exception;
-                stopped = HasExited(process);
-            }
-            catch (System.ComponentModel.Win32Exception exception)
-            {
-                stopException = exception;
-                stopped = HasExited(process);
-            }
+            await ReleaseExitedChildAsync(child).ConfigureAwait(false);
         }
-
-        lock (_processGate)
-        {
-            if (stopped && ReferenceEquals(_process, process))
-            {
-                _process = null;
-            }
-
-            if (stopped && ReferenceEquals(_lifetimeCts, lifetime))
-            {
-                _lifetimeCts = null;
-            }
-
-            if (stopped && ReferenceEquals(_processJob, job))
-            {
-                _processJob = null;
-            }
-
-            if (stopped)
-            {
-                _instanceId = Guid.Empty;
-            }
-
-            State = stopped ? CoreState.Stopped : CoreState.Failed;
-        }
-
-        if (stopped)
-        {
-            DisposeProcess(process, lifetime, job);
-        }
-
-        OnStateChanged();
-        if (stopException is not null)
-        {
-            throw new TimeoutException(
-                $"停止 Mihomo 进程超过 {_stopTimeout.TotalSeconds:0} 秒，进程仍可重试停止。",
-                stopException);
-        }
+        SetState(CoreState.Stopped);
     }
 
     internal LocalCoreProcessIdentity? CaptureRunningProcessIdentity()
     {
         lock (_processGate)
         {
-            Process? process = _process;
-            if (process is null || HasExited(process))
-            {
-                return null;
-            }
-
+            Process? process = _child?.Process;
+            if (process is null || HasExited(process)) { return null; }
             LocalCoreProcessIdentity identity = WindowsListenerOwnerTable.CaptureProcessIdentity(process.Id);
             return HasExited(process) ? null : identity;
         }
     }
+
     internal void GrantIdentityQueryAccess(string managedUserSid)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(managedUserSid);
         lock (_processGate)
         {
-            if (_process is null || HasExited(_process))
+            if (_child is null || HasExited(_child.Process))
             {
                 throw new InvalidOperationException("The managed Mihomo process exited before desktop query access was granted.");
             }
-
-            WindowsProcessSecurity.GrantIdentityQueryAccess(_process.SafeHandle, new SecurityIdentifier(managedUserSid));
+            WindowsProcessSecurity.GrantIdentityQueryAccess(_child.Process.SafeHandle, new SecurityIdentifier(managedUserSid));
         }
     }
 
-    private void StartProcess(MihomoProcessOptions options)
+    private async Task StartProcessAsync(MihomoProcessOptions options)
     {
-        Directory.CreateDirectory(options.WorkingDirectory);
-        ProcessStartInfo startInfo = options.CreateStartInfo(validateOnly: false);
-        Process process = _processStartInfoFactory(startInfo);
-        process.EnableRaisingEvents = true;
-        CancellationTokenSource lifetime = new CancellationTokenSource();
-        process.Exited += ProcessExited;
-        lock (_processGate)
-        {
-            _process = process;
-            _lifetimeCts = lifetime;
-            _instanceId = Guid.NewGuid();
-        }
-
+        SetState(CoreState.Starting);
+        ChildProcess? child = null;
+        bool started = false;
         try
         {
-            if (!process.Start())
-            {
-                throw new InvalidOperationException("Unable to start Mihomo.");
-            }
-
-            Interlocked.Increment(ref _generation);
-
-            ProcessJobObject? createdJob = null;
-            try
-            {
-                if (ProcessJobObject.TryCreate(process, out createdJob))
-                {
-                    lock (_processGate)
-                    {
-                        if (ReferenceEquals(_process, process))
-                        {
-                            _processJob = createdJob;
-                            createdJob = null;
-                        }
-                    }
-                }
-                else
-                {
-                    LogLineReceived?.Invoke("[ClashTray] 无法为 Mihomo 进程分配 Job Object，宿主被强制终止时核心可能残留。", true);
-                }
-            }
-            finally
-            {
-                createdJob?.Dispose();
-            }
-
-            _ = DrainAsync(process.StandardOutput, isError: false, lifetime.Token);
-            _ = DrainAsync(process.StandardError, isError: true, lifetime.Token);
-
-            bool running = !HasExited(process);
+            Directory.CreateDirectory(options.WorkingDirectory);
+            Process process = _processStartInfoFactory(options.CreateStartInfo(validateOnly: false));
+            child = new(process);
+            started = process.Start();
+            if (!started) { throw new InvalidOperationException("Unable to start Mihomo."); }
             lock (_processGate)
             {
-                if (ReferenceEquals(_process, process))
-                {
-                    State = running ? CoreState.Starting : CoreState.Failed;
-                }
+                _child = child;
+                _instanceId = Guid.NewGuid();
+                Interlocked.Increment(ref _generation);
             }
-
-            if (!running)
+            process.Exited += ProcessExited;
+            process.EnableRaisingEvents = true;
+            bool assigned;
+            lock (_processGate) { assigned = child.TryAssignJob(); }
+            if (!assigned && !HasExited(process))
             {
-                lifetime.Cancel();
+                PublishLogLine("[ClashTray] 无法为 Mihomo 进程分配 Job Object，宿主被强制终止时核心可能残留。", true);
             }
 
-            OnStateChanged();
+            child.Output = Task.WhenAll(DrainAsync(process.StandardOutput, false, child.Lifetime.Token),
+                DrainAsync(process.StandardError, true, child.Lifetime.Token));
+            if (HasExited(process)) { ProcessExited(process, EventArgs.Empty); }
+            else { OnStateChanged(); }
         }
         catch
         {
-            lifetime.Cancel();
-            ProcessJobObject? failedJob = null;
-            lock (_processGate)
+            try
             {
-                if (ReferenceEquals(_process, process))
-                {
-                    _process = null;
-                    _lifetimeCts = null;
-                    _instanceId = Guid.Empty;
-                    failedJob = _processJob;
-                    _processJob = null;
-                    State = CoreState.Failed;
-                }
+                if (started) { await StopCoreAsync().ConfigureAwait(false); }
+                else { child?.Dispose(); }
             }
-
-            DisposeProcess(process, lifetime, failedJob);
-            OnStateChanged();
+            finally { SetState(CoreState.Failed); }
             throw;
+        }
+    }
+
+    private async Task ReleaseExitedChildAsync(ChildProcess child)
+    {
+        lock (_processGate)
+        {
+            child.Process.Exited -= ProcessExited;
+            _child = null;
+            _instanceId = Guid.Empty;
+        }
+        child.CloseJob();
+        child.Lifetime.CancelAfter(_stopTimeout);
+        try { await child.Output.WaitAsync(child.Lifetime.Token).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (child.Lifetime.IsCancellationRequested) { }
+        finally { child.Dispose(); }
+    }
+
+    private sealed class ChildProcess(Process process) : IDisposable
+    {
+        public Process Process { get; } = process;
+        public CancellationTokenSource Lifetime { get; } = new();
+        private ProcessJobObject? _job;
+        public bool TryAssignJob() => ProcessJobObject.TryCreate(Process, out _job);
+        public void CloseJob() => Interlocked.Exchange(ref _job, null)?.Dispose();
+        public Task Output { get; set; } = Task.CompletedTask;
+        public void Dispose()
+        {
+            CloseJob();
+            Process.Dispose();
+            Lifetime.Dispose();
         }
     }
 
@@ -467,7 +385,7 @@ public sealed class MihomoProcessManager : IAsyncDisposable
             catch (Exception exception) when (exception is InvalidOperationException or System.ComponentModel.Win32Exception or OperationCanceledException)
             {
                 failure.Data["ValidationProcessCleanup"] = ErrorSanitizer.Sanitize(exception);
-                LogLineReceived?.Invoke($"配置验证进程清理未确认：{ErrorSanitizer.Sanitize(exception)}", true);
+                PublishLogLine($"配置验证进程清理未确认：{ErrorSanitizer.Sanitize(exception)}", true);
             }
 
             await drainCancellation.CancelAsync();
@@ -501,17 +419,21 @@ public sealed class MihomoProcessManager : IAsyncDisposable
         }
     }
 
-    private Task DrainAsync(StreamReader reader, bool isError, CancellationToken cancellationToken) =>
-        DrainOutputAsync(
+    private async Task DrainAsync(StreamReader reader, bool isError, CancellationToken cancellationToken)
+    {
+        // Either pipe can already be readable. A log subscriber must not delay attaching the other reader.
+        await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+        await DrainOutputAsync(
             reader,
             isError,
-            (line, error) => LogLineReceived?.Invoke(line, error),
-            cancellationToken);
+            PublishLogLine,
+            cancellationToken).ConfigureAwait(false);
+    }
 
     [System.Diagnostics.CodeAnalysis.SuppressMessage(
         "Design",
         "CA1031",
-        Justification = "The drain loop is fire-and-forget; an unexpected failure must be observed and surfaced as a log line instead of faulting an unobserved task.")]
+        Justification = "Report read failures from redirected process output after bounded pipe cleanup.")]
     internal static async Task DrainOutputAsync(
         TextReader reader,
         bool isError,
@@ -520,22 +442,9 @@ public sealed class MihomoProcessManager : IAsyncDisposable
     {
         ArgumentNullException.ThrowIfNull(reader);
         ArgumentNullException.ThrowIfNull(logLine);
-        BoundedOutputLineReader lineReader = new(reader);
         try
         {
-            while (!cancellationToken.IsCancellationRequested)
-            {
-                string? line = await lineReader.ReadLineLimitedAsync(cancellationToken);
-                if (line is null)
-                {
-                    break;
-                }
-
-                if (!string.IsNullOrWhiteSpace(line))
-                {
-                    logLine(line, isError);
-                }
-            }
+            await DrainLinesAsync(reader, isError, logLine, cancellationToken);
         }
         catch (OperationCanceledException)
         {
@@ -548,59 +457,61 @@ public sealed class MihomoProcessManager : IAsyncDisposable
         }
     }
 
-    private sealed class BoundedOutputLineReader(TextReader reader)
+    private static async Task DrainLinesAsync(
+        TextReader reader, bool isError, Action<string, bool> logLine, CancellationToken cancellationToken)
     {
-        private const int ReadBufferCharacters = 1024;
-        private readonly char[] _buffer = new char[ReadBufferCharacters];
-        private int _bufferOffset;
-        private int _bufferCount;
-        private bool _endOfStream;
-
-        public async Task<string?> ReadLineLimitedAsync(CancellationToken cancellationToken)
+        char[] buffer = new char[4096];
+        StringBuilder pending = new();
+        bool truncated = false;
+        while (!cancellationToken.IsCancellationRequested)
         {
-            StringBuilder builder = new(Math.Min(MaxLogLineCharacters, 1024));
-            bool truncated = false;
-            while (true)
+            int count = await reader.ReadAsync(buffer.AsMemory(), cancellationToken);
+            if (count == 0)
             {
-                if (_bufferOffset >= _bufferCount && !_endOfStream)
+                EmitPending();
+                return;
+            }
+
+            ReadOnlySpan<char> remaining = buffer.AsSpan(0, count);
+            while (!remaining.IsEmpty && !cancellationToken.IsCancellationRequested)
+            {
+                int newline = remaining.IndexOf('\n');
+                ReadOnlySpan<char> part = newline < 0 ? remaining : remaining[..newline];
+                if (newline >= 0 && pending.Length == 0)
                 {
-                    _bufferCount = await reader.ReadAsync(_buffer.AsMemory(), cancellationToken);
-                    _bufferOffset = 0;
-                    _endOfStream = _bufferCount == 0;
+                    part = part.TrimEnd('\r');
+                    if (!part.IsWhiteSpace()) { logLine(part.ToString(), isError); }
+                    remaining = remaining[(newline + 1)..];
+                    continue;
                 }
 
-                if (_endOfStream)
+                int retained = Math.Min(part.Length, MaxLogLineCharacters - pending.Length);
+                pending.Append(part[..retained]);
+                truncated |= retained != part.Length;
+                if (newline < 0)
                 {
-                    return builder.Length == 0 && !truncated
-                        ? null
-                        : FormatLogLine(builder, truncated);
+                    break;
                 }
 
-                char character = _buffer[_bufferOffset++];
-                if (character == '\n')
-                {
-                    return FormatLogLine(builder, truncated);
-                }
-
-                if (!truncated)
-                {
-                    if (builder.Length < MaxLogLineCharacters)
-                    {
-                        builder.Append(character);
-                    }
-                    else
-                    {
-                        truncated = true;
-                    }
-                }
+                EmitPending();
+                remaining = remaining[(newline + 1)..];
             }
         }
-    }
 
-    private static string FormatLogLine(StringBuilder builder, bool truncated) =>
-        truncated
-            ? $"{builder.ToString().TrimEnd('\r')} … [日志行已截断]"
-            : builder.ToString().TrimEnd('\r');
+        void EmitPending()
+        {
+            while (pending.Length > 0 && pending[^1] == '\r') { pending.Length--; }
+            if (truncated)
+            {
+                if (pending.Length > 0 && char.IsHighSurrogate(pending[^1])) { pending.Length--; }
+                pending.Append(" … [日志行已截断]");
+            }
+            string line = pending.ToString();
+            if (!string.IsNullOrWhiteSpace(line)) { logLine(line, isError); }
+            pending.Clear();
+            truncated = false;
+        }
+    }
 
     private void ProcessExited(object? sender, EventArgs e)
     {
@@ -609,27 +520,23 @@ public sealed class MihomoProcessManager : IAsyncDisposable
             return;
         }
 
-        bool shouldNotify = false;
         lock (_processGate)
         {
-            if (!ReferenceEquals(_process, process))
-            {
-                return;
-            }
-
-            _lifetimeCts?.Cancel();
+            if (_child?.Process != process) { return; }
             _instanceId = Guid.Empty;
-            if (State is not (CoreState.Stopping or CoreState.Restarting))
-            {
-                State = CoreState.Failed;
-                shouldNotify = true;
-            }
+            _child.CloseJob();
+            if (_state is not (CoreState.Starting or CoreState.Running)) { return; }
+            _state = CoreState.Failed;
+            // EOF normally drains the final error. A descendant may still hold the pipe open.
+            _child.Lifetime.CancelAfter(_stopTimeout);
         }
-
-        if (shouldNotify)
+        // Process.HasExited can invoke this handler inline during a locked identity check.
+        // Commit the exit immediately, but deliver the notification outside that caller's lock.
+        if (Monitor.IsEntered(_processGate))
         {
-            OnStateChanged();
+            ThreadPool.QueueUserWorkItem(static manager => manager.OnStateChanged(), this, preferLocal: false);
         }
+        else { OnStateChanged(); }
     }
 
     private static bool HasExited(Process process)
@@ -644,23 +551,45 @@ public sealed class MihomoProcessManager : IAsyncDisposable
         }
     }
 
-    private void DisposeProcess(Process? process, CancellationTokenSource? lifetime, ProcessJobObject? job)
+    private void SetState(CoreState state)
     {
-        if (process is not null)
-        {
-            process.Exited -= ProcessExited;
-            process.Dispose();
-        }
-
-        job?.Dispose();
-        lifetime?.Dispose();
+        lock (_processGate) { _state = state; }
+        OnStateChanged();
     }
 
-    private void OnStateChanged()
+    private void OnStateChanged() => _stateEvents.PublishSingle(() =>
     {
-        lock (_stateEventGate)
+        CoreState snapshot = _state;
+        return () => PublishState(snapshot);
+    });
+
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1031", Justification = "A failed observer must not interrupt process termination or prevent delivery to the next observer.")]
+    private void PublishState(CoreState state)
+    {
+        foreach (EventHandler<CoreState> observer in Delegate.EnumerateInvocationList(StateChanged))
         {
-            StateChanged?.Invoke(this, State);
+            try { observer(this, state); }
+            catch (Exception failure) { ReportObserverFailure(failure, isLog: false); }
+        }
+    }
+
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1031", Justification = "A failed observer must not stop draining either redirected pipe.")]
+    private void PublishLogLine(string line, bool isError)
+    {
+        foreach (Action<string, bool> observer in Delegate.EnumerateInvocationList(LogLineReceived))
+        {
+            try { observer(line, isError); }
+            catch (Exception failure) { ReportObserverFailure(failure, isLog: true); }
+        }
+    }
+
+    private void ReportObserverFailure(Exception failure, bool isLog)
+    {
+        int flag = isLog ? 1 : 2;
+        if ((Interlocked.Or(ref _reportedObserverFailures, flag) & flag) == 0)
+        {
+            string source = isLog ? nameof(LogLineReceived) : nameof(StateChanged);
+            Trace.TraceError("Mihomo {0} observer failed: {1}", source, ErrorSanitizer.Sanitize(failure));
         }
     }
 }

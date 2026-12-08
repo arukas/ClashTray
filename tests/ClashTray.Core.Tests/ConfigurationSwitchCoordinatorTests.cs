@@ -1,10 +1,144 @@
 using ClashTray.Contracts;
+using ClashTray.Testing;
 
 namespace ClashTray.Core.Tests;
 
 [TestClass]
 public sealed class ConfigurationSwitchCoordinatorTests
 {
+    [TestMethod]
+    [DataRow(ConfigurationSwitchSource.NetworkRule, false)]
+    [DataRow(ConfigurationSwitchSource.NetworkRule, true)]
+    [DataRow(ConfigurationSwitchSource.NetworkDefault, false)]
+    [DataRow(ConfigurationSwitchSource.NetworkDefault, true)]
+    public async Task ObsoleteNetworkIntentRollsBackBeforePersistingTheCandidate(ConfigurationSwitchSource source, bool running)
+    {
+        await using TestFixtureDirectory fixture = new();
+        AppPaths paths = new(Path.Combine(fixture.Root, "user"), Path.Combine(fixture.Root, "program"));
+        ConfigurationStore profiles = new(paths);
+        ConfigurationProfile candidate = await profiles.ImportLocalAsync(await RuntimeTestHelpers.WriteConfigAsync(fixture.Root, "candidate.yaml"));
+        SettingsStore settings = new(paths);
+        AppSettings previous = new(ActiveConfigurationId: "previous");
+        await settings.SaveAsync(previous);
+        AppSettings current = previous;
+        ConfigurationSwitchRuntimeState before = new(previous.ActiveConfigurationId, running, false,
+            SystemProxyState.Off, false, TunState.Off, 0, previous);
+        using CancellationTokenSource obsolete = new();
+        bool committed = false;
+        bool restartedPrevious = false;
+        ConfigurationSwitchEffects effects = new(
+            (_, _) => Task.CompletedTask,
+            (_, _) => obsolete.CancelAsync(),
+            (_, _) => { restartedPrevious = true; return Task.CompletedTask; },
+            async (profile, _) =>
+            {
+                current = current with { ActiveConfigurationId = profile.Id };
+                if (!running) { await obsolete.CancelAsync(); }
+            },
+            async (_, token) => { committed = true; await settings.SaveAsync(current, token); },
+            async (_, token) => { current = previous; await settings.SaveAsync(previous, token); },
+            () => true, () => { });
+        using OperationGate gate = new();
+        using OperationGate.Lease lease = await gate.AcquireAsync();
+        ConfigurationSwitchOperations operations = new(lease, profiles, () => current, _ => Task.FromResult(before), effects);
+        await using ConfigurationSwitchCoordinator coordinator = new(new(paths));
+        ConfigurationSwitchResult result = await coordinator.ExecuteAsync(
+            ConfigurationSwitchRequest.Create(source, candidate.Id, expectedNetworkRevision: 1), operations, obsolete.Token);
+        Assert.AreEqual(ConfigurationSwitchOutcome.RolledBack, result.Outcome);
+        Assert.IsFalse(committed);
+        Assert.AreEqual(previous, current);
+        Assert.AreEqual(previous.ActiveConfigurationId, (await settings.LoadAsync()).ActiveConfigurationId);
+        Assert.AreEqual(running, restartedPrevious);
+        Assert.IsFalse(File.Exists(paths.ConfigurationSwitchJournalFile));
+    }
+
+    [TestMethod]
+    [DataRow(ConfigurationSwitchSource.Manual)]
+    [DataRow(ConfigurationSwitchSource.SubscriptionRefresh)]
+    public async Task FailedDurableCommitRestoresThePreviouslyAppliedSelection(ConfigurationSwitchSource source)
+    {
+        await using TestFixtureDirectory fixture = new();
+        AppPaths paths = new(Path.Combine(fixture.Root, "user"), Path.Combine(fixture.Root, "service"));
+        ConfigurationSwitchJournalStore journals = new(paths);
+        FakeSwitchOperations operations = new(CreateProfile("new")) { JournalPathToLockOnApply = paths.ConfigurationSwitchJournalFile };
+        await using ConfigurationSwitchCoordinator coordinator = new(journals);
+        try
+        {
+            ConfigurationSwitchResult result = await coordinator.ExecuteAsync(ConfigurationSwitchRequest.Create(source, "new"), operations);
+            Assert.IsTrue(operations.Applied);
+            Assert.IsTrue(operations.RolledBack);
+            Assert.AreEqual("old", operations.CurrentConfigurationId);
+            Assert.AreNotEqual(ConfigurationSwitchOutcome.Committed, result.Outcome);
+            Assert.IsNotNull((await journals.LoadAsync()).Journal);
+        }
+        finally
+        {
+            if (operations.JournalBlocker is { } blocker)
+            {
+                await blocker.DisposeAsync();
+            }
+        }
+    }
+
+    [TestMethod]
+    [DataRow("old")]
+    [DataRow("new")]
+    public async Task UnreadablePendingOperationCannotBeReplacedOrReportedAsSuccessful(string target)
+    {
+        await using TestFixtureDirectory fixture = new();
+        AppPaths paths = new(Path.Combine(fixture.Root, "user"), Path.Combine(fixture.Root, "service"));
+        ConfigurationSwitchJournalStore journals = new(paths);
+        ConfigurationSwitchJournal pending = ConfigurationSwitchJournal.Create(ConfigurationSwitchSource.Manual, "first", "other",
+            false, false, SystemProxyState.Off, false, TunState.Off, 0);
+        await journals.SaveAsync(pending);
+        FakeSwitchOperations operations = new(CreateProfile(target));
+        await using ConfigurationSwitchCoordinator coordinator = new(journals);
+        using (FileStream blocker = new(paths.ConfigurationSwitchJournalFile, FileMode.Open, FileAccess.Read, FileShare.Delete))
+        {
+            ConfigurationSwitchResult result = await coordinator.ExecuteAsync(ConfigurationSwitchRequest.Create(ConfigurationSwitchSource.Manual, target), operations);
+            Assert.AreEqual(ErrorCode.ConfigurationSwitchRecoveryRequired, result.ErrorCode);
+            Assert.IsFalse(operations.Applied);
+        }
+        Assert.AreEqual(pending, (await journals.LoadAsync()).Journal);
+    }
+
+    [TestMethod]
+    [DataRow("old", false)]
+    [DataRow("new", false)]
+    [DataRow("new", true)]
+    public async Task LockedBackupPreservesTheFinalDecisionAndRetriesOnlyCleanup(string target, bool failApply)
+    {
+        await using TestFixtureDirectory fixture = new();
+        AppPaths paths = new(Path.Combine(fixture.Root, "user"), Path.Combine(fixture.Root, "service"));
+        ConfigurationSwitchJournalStore journals = new(paths);
+        ConfigurationSwitchRequest request = ConfigurationSwitchRequest.Create(ConfigurationSwitchSource.SubscriptionRefresh, target);
+        Guid backupId = Guid.NewGuid();
+        string backupPath = paths.ConfigurationSwitchBackupFile(backupId);
+        await File.WriteAllTextAsync(backupPath, "fixture backup");
+        ConfigurationSwitchJournal prepared = ConfigurationSwitchJournal.Create(request.OperationId, request.Source, "old", target,
+            false, false, SystemProxyState.Off, false, TunState.Off, 0).WithContentBackup(backupId);
+        await journals.SaveAsync(prepared);
+        FakeSwitchOperations operations = new(CreateProfile(target)) { FailApply = failApply };
+        await using ConfigurationSwitchCoordinator coordinator = new(journals);
+        await using (FileStream held = File.OpenRead(backupPath))
+        {
+            ConfigurationSwitchResult result = await coordinator.ExecuteAsync(request, operations);
+            ConfigurationSwitchOutcome expected = failApply ? ConfigurationSwitchOutcome.RolledBack
+                : target == "old" ? ConfigurationSwitchOutcome.NoOp : ConfigurationSwitchOutcome.Committed;
+            Assert.AreEqual(expected, result.Outcome);
+            Assert.IsNotNull(result.CleanupWarning);
+            Assert.AreEqual(failApply ? ConfigurationSwitchStage.RolledBack : ConfigurationSwitchStage.Committed,
+                (await journals.LoadAsync()).Journal?.Stage);
+            Assert.AreEqual(failApply ? "old" : target, operations.CurrentConfigurationId);
+            Assert.AreEqual(failApply, operations.RolledBack);
+        }
+
+        ConfigurationSwitchRequest retry = ConfigurationSwitchRequest.Create(ConfigurationSwitchSource.Manual, operations.CurrentConfigurationId!);
+        Assert.AreEqual(ConfigurationSwitchOutcome.NoOp, (await coordinator.ExecuteAsync(retry, operations)).Outcome);
+        Assert.IsFalse(File.Exists(backupPath));
+        Assert.IsFalse(File.Exists(paths.ConfigurationSwitchJournalFile));
+    }
+
     [TestMethod]
     public async Task SuccessfulSwitchCommitsAndRemovesJournal()
     {
@@ -357,17 +491,12 @@ public sealed class ConfigurationSwitchCoordinatorTests
             Applied = true;
             Stages.Add(context.Journal.Stage);
             await context.SetStageAsync(ConfigurationSwitchStage.RuntimePromoted, cancellationToken);
+            if (JournalPathToLockOnApply is not null)
+            {
+                JournalBlocker = new FileStream(JournalPathToLockOnApply, FileMode.Open, FileAccess.Read, FileShare.Read);
+            }
             if (FailApply)
             {
-                if (JournalPathToLockOnApply is not null)
-                {
-                    JournalBlocker = new FileStream(
-                        JournalPathToLockOnApply,
-                        FileMode.Open,
-                        FileAccess.Read,
-                        FileShare.Read);
-                }
-
                 throw new InvalidOperationException("candidate failed");
             }
 

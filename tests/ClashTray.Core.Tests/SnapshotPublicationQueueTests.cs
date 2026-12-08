@@ -4,6 +4,34 @@ namespace ClashTray.Core.Tests;
 public sealed class SnapshotPublicationQueueTests
 {
     [TestMethod]
+    public void EveryReentrantBurstDeliversTheNewestAppAndNewestPendingLocalRevision()
+    {
+        for (int length = 1; length <= 8; length++)
+        {
+            for (int mask = 0; mask < (1 << length); mask++)
+            {
+                SnapshotPublicationQueue queue = new(new object());
+                List<int> local = [];
+                List<int> app = [];
+                int[] expectedLocal = Enumerable.Range(1, length)
+                    .Where(revision => (mask & (1 << (revision - 1))) != 0).TakeLast(1).ToArray();
+                queue.Publish(() => new(() =>
+                {
+                    for (int i = 1; i <= length; i++)
+                    {
+                        int revision = i;
+                        bool hasLocal = (mask & (1 << (i - 1))) != 0;
+                        queue.Publish(() => new(hasLocal ? () => local.Add(revision) : null, () => app.Add(revision)));
+                    }
+                }, () => app.Add(0)));
+
+                CollectionAssert.AreEqual(expectedLocal, local, $"length={length}, mask={mask}");
+                CollectionAssert.AreEqual(new[] { 0, length }, app);
+            }
+        }
+    }
+
+    [TestMethod]
     public void ReentrantBurstCoalescesButAppOnlyPublicationRetainsPendingLocalNotification()
     {
         SnapshotPublicationQueue publisher = new(new object());

@@ -10,22 +10,44 @@ internal sealed record EndpointTestFeedback(PageCommandResult Command, EndpointH
 [SuppressMessage("Performance", "CA1812:Avoid uninstantiated internal classes", Justification = "Instantiated by the WinUI settings page in the App assembly.")]
 internal sealed class SettingsEndpointEditor(ClashTrayRuntime runtime, PageCommandRunner commands)
 {
-    public EndpointId? EditingId { get; set; }
-    public EndpointId? TestingId { get; private set; }
+    public EndpointDescriptor? EditingEndpoint { get; set; }
+    public EndpointId? EditingId => EditingEndpoint?.Id;
+    private string? _testingId;
+    public EndpointId? TestingId => Volatile.Read(ref _testingId) is string value ? new EndpointId(value) : null;
 
     public Task<PageCommandResult> SaveAsync(EndpointDraftSubmission submission)
     {
         ArgumentNullException.ThrowIfNull(submission);
-        EndpointId? editingId = EditingId;
-        return commands.RunAsync(() => editingId is EndpointId id
-            ? runtime.UpdateRemoteEndpointAsync(id, submission.Descriptor, submission.Secret,
+        EndpointDescriptor? original = EditingEndpoint;
+        return commands.RunAsync(() => original is not null
+            ? runtime.UpdateRemoteEndpointDetailsAsync(original, submission.Descriptor, submission.Secret,
                 submission.CustomCaCertificate, submission.InsecureHttpAcknowledgedAtUtc)
             : runtime.ProvisionRemoteEndpointAsync(submission.Descriptor, submission.Secret,
                 submission.CustomCaCertificate, submission.InsecureHttpAcknowledgedAtUtc));
     }
 
-    public Task<PageCommandResult> SelectAsync(EndpointId id) =>
-        commands.RunAsync(() => runtime.SelectEndpointAsync(id));
+    public async Task<PageCommandResult> SelectAsync(EndpointId id)
+    {
+        long revision = 0;
+        EndpointSession? selected = null;
+        PageCommandResult result = await commands.RunAsync(async () =>
+        {
+            (revision, selected) = await runtime.SelectEndpointWithRevisionAsync(id).ConfigureAwait(false);
+        }).ConfigureAwait(false);
+        if (!result.Succeeded) { return result; }
+        EndpointSessionStatusEventArgs status = runtime.EndpointSessionStatus;
+        bool IsCurrent()
+        {
+            EndpointSessionStatusEventArgs current = runtime.EndpointSessionStatus;
+            return current.Endpoint.Id == id && current.SelectionRevision == revision;
+        }
+        return result with
+        {
+            Succeeded = IsCurrent() && (id == EndpointId.Local || selected is not null),
+            Error = id != EndpointId.Local && selected is null ? status.ErrorMessage : null,
+            IsCurrent = IsCurrent
+        };
+    }
 
     public async Task<EndpointRemovalFeedback> RemoveAsync(EndpointId id)
     {
@@ -37,17 +59,13 @@ internal sealed class SettingsEndpointEditor(ClashTrayRuntime runtime, PageComma
 
     public async Task<EndpointTestFeedback> TestAsync(EndpointId id)
     {
-        TestingId = id;
-        try
+        EndpointHandshakeResult? handshake = null;
+        PageCommandResult command = await commands.RunAsync(async () =>
         {
-            EndpointHandshakeResult? handshake = null;
-            PageCommandResult command = await commands.RunAsync(async () =>
-                handshake = await runtime.TestRemoteEndpointAsync(id).ConfigureAwait(false)).ConfigureAwait(false);
-            return new(command, handshake);
-        }
-        finally
-        {
-            TestingId = null;
-        }
+            Volatile.Write(ref _testingId, id.Value);
+            try { handshake = await runtime.TestRemoteEndpointAsync(id).ConfigureAwait(false); }
+            finally { Volatile.Write(ref _testingId, null); }
+        }).ConfigureAwait(false);
+        return new(command, handshake);
     }
 }

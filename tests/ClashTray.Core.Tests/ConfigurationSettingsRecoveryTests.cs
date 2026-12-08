@@ -40,6 +40,38 @@ public sealed class ConfigurationSettingsRecoveryTests
     }
 
     [TestMethod]
+    [DataRow("settings")]
+    [DataRow("yaml")]
+    [DataRow("metadata")]
+    public async Task FailedActiveDeletionRetainsTheSelectionAndBothFiles(string fault)
+    {
+        await using TestFixtureDirectory fixture = new();
+        AppPaths paths = new(Path.Combine(fixture.Root, "local"), Path.Combine(fixture.Root, "service"));
+        NetworkDisableRecoveryTests.RecoveryStore settings = new();
+        await using ClashTrayRuntime runtime = Create(paths, settings);
+        string source = Path.Combine(fixture.Root, "source.yaml");
+        await File.WriteAllTextAsync(source, "mode: direct\n");
+        ConfigurationProfile profile = await runtime.ImportLocalConfigurationAsync(source);
+        string metadata = Path.Combine(paths.ConfigurationsRoot, profile.Id + ".json");
+        Exception? failure = null;
+        await using (FileStream? held = fault == "settings" ? null : File.OpenRead(fault == "yaml" ? profile.Path : metadata))
+        {
+            settings.FailNextSaves = fault == "settings" ? 1 : 0;
+            try { await runtime.DeleteConfigurationAsync(profile); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { failure = error; }
+        }
+
+        Assert.IsNotNull(failure);
+        Assert.AreEqual(profile.Id, settings.Settings.ActiveConfigurationId);
+        Assert.AreEqual(profile.Id, runtime.Snapshot.Configurations.Single(item => item.IsActive).Id);
+        Assert.AreEqual(profile, await new ConfigurationStore(paths).FindAsync(profile.Id));
+        Assert.AreEqual("mode: direct\n", await File.ReadAllTextAsync(profile.Path));
+        await runtime.DeleteConfigurationAsync(profile);
+        Assert.IsNull(settings.Settings.ActiveConfigurationId);
+        Assert.IsEmpty(runtime.Snapshot.Configurations);
+    }
+
+    [TestMethod]
     public async Task AppRestartCoordinatesBothJournalsWithoutRestoringOldNetworkPreferences()
     {
         string root = TestFixtureDirectory.Create();
@@ -54,7 +86,9 @@ public sealed class ConfigurationSettingsRecoveryTests
             await using (ClashTrayRuntime seed = Create(paths, store))
             {
                 first = await seed.ImportLocalConfigurationAsync(source, "first");
+                await File.AppendAllTextAsync(source, "# second profile\n");
                 second = await seed.ImportLocalConfigurationAsync(source, "second");
+                Assert.AreNotEqual(first.Id, second.Id);
             }
             AppSettings previous = store.Settings with { SystemProxyEnabled = true, TunEnabled = true };
             SettingsRecoveryJournal settingsJournal = new(paths);
@@ -115,7 +149,9 @@ public sealed class ConfigurationSettingsRecoveryTests
             await using (ClashTrayRuntime seed = Create(paths, store))
             {
                 first = await seed.ImportLocalConfigurationAsync(source, "first");
+                await File.AppendAllTextAsync(source, "# second profile\n");
                 second = await seed.ImportLocalConfigurationAsync(source, "second");
+                Assert.AreNotEqual(first.Id, second.Id);
             }
             AppSettings previous = store.Settings;
             SettingsRecoveryJournal journal = new(paths);
@@ -207,7 +243,9 @@ public sealed class ConfigurationSettingsRecoveryTests
             string source = Path.Combine(root, "source.yaml");
             await File.WriteAllTextAsync(source, "proxies: []\nproxy-groups: []\nrules: []\n");
             ConfigurationProfile first = await runtime.ImportLocalConfigurationAsync(source, "first");
+            await File.AppendAllTextAsync(source, "# second profile\n");
             ConfigurationProfile second = await runtime.ImportLocalConfigurationAsync(source, "second");
+            Assert.AreNotEqual(first.Id, second.Id);
             await runtime.SetSystemProxyAsync(false);
             await runtime.UpdateSettingsAsync(new AppSettingsPatch(Theme: SettingPatchValue.Set("dark")));
             store.FailNextSaves = 1;

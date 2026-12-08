@@ -49,8 +49,8 @@ internal static class YamlStructure
                 continue;
             }
 
-            string trimmed = line.TrimStart();
-            if (trimmed.Length == 0 || trimmed.StartsWith('#'))
+            ReadOnlySpan<char> trimmed = line.AsSpan().TrimStart();
+            if (trimmed.IsEmpty || trimmed[0] == '#')
             {
                 continue;
             }
@@ -61,7 +61,7 @@ internal static class YamlStructure
                     "Non-comment YAML content follows the explicit document end marker.");
             }
 
-            int indentation = GetIndent(line);
+            int indentation = line.Length - trimmed.Length;
             if (indentation > 0)
             {
                 if (!hasDocumentContent)
@@ -107,50 +107,12 @@ internal static class YamlStructure
 
     internal static int FindInlineEntryEnd(string value, int start)
     {
-        char quote = '\0';
-        bool escaped = false;
+        YamlQuoteState quotes = default;
         List<char> delimiters = [];
         for (int index = start; index < value.Length; index++)
         {
+            if (quotes.Consume(value, ref index)) { continue; }
             char current = value[index];
-            if (quote == '"')
-            {
-                if (escaped)
-                {
-                    escaped = false;
-                }
-                else if (current == '\\')
-                {
-                    escaped = true;
-                }
-                else if (current == '"')
-                {
-                    quote = '\0';
-                }
-
-                continue;
-            }
-
-            if (quote == '\'')
-            {
-                if (current == '\'' && index + 1 < value.Length && value[index + 1] == '\'')
-                {
-                    index++;
-                }
-                else if (current == '\'')
-                {
-                    quote = '\0';
-                }
-
-                continue;
-            }
-
-            if (current is '"' or '\'')
-            {
-                quote = current;
-                continue;
-            }
-
             if (current is '{' or '[' or '(')
             {
                 delimiters.Add(current);
@@ -190,49 +152,13 @@ internal static class YamlStructure
 
     internal static int FindMatchingFlowMapEnd(string value, int start)
     {
-        char quote = '\0';
-        bool escaped = false;
+        YamlQuoteState quotes = default;
         int depth = 0;
         for (int index = start; index < value.Length; index++)
         {
+            if (quotes.Consume(value, ref index)) { continue; }
             char current = value[index];
-            if (quote == '"')
-            {
-                if (escaped)
-                {
-                    escaped = false;
-                }
-                else if (current == '\\')
-                {
-                    escaped = true;
-                }
-                else if (current == '"')
-                {
-                    quote = '\0';
-                }
-
-                continue;
-            }
-
-            if (quote == '\'')
-            {
-                if (current == '\'' && index + 1 < value.Length && value[index + 1] == '\'')
-                {
-                    index++;
-                }
-                else if (current == '\'')
-                {
-                    quote = '\0';
-                }
-
-                continue;
-            }
-
-            if (current is '"' or '\'')
-            {
-                quote = current;
-            }
-            else if (current == '{')
+            if (current == '{')
             {
                 depth++;
             }
@@ -247,48 +173,12 @@ internal static class YamlStructure
 
     internal static int FindInlineCommentStart(string line)
     {
-        char quote = '\0';
-        bool escaped = false;
+        YamlQuoteState quotes = default;
         for (int index = 0; index < line.Length; index++)
         {
+            if (quotes.Consume(line, ref index)) { continue; }
             char current = line[index];
-            if (quote == '"')
-            {
-                if (escaped)
-                {
-                    escaped = false;
-                }
-                else if (current == '\\')
-                {
-                    escaped = true;
-                }
-                else if (current == '"')
-                {
-                    quote = '\0';
-                }
-
-                continue;
-            }
-
-            if (quote == '\'')
-            {
-                if (current == '\'' && index + 1 < line.Length && line[index + 1] == '\'')
-                {
-                    index++;
-                }
-                else if (current == '\'')
-                {
-                    quote = '\0';
-                }
-
-                continue;
-            }
-
-            if (current is '"' or '\'')
-            {
-                quote = current;
-            }
-            else if (current == '#'
+            if (current == '#'
                 && (index == 0 || char.IsWhiteSpace(line[index - 1])))
             {
                 return index;
@@ -550,48 +440,12 @@ internal static class YamlStructure
     internal static bool IsFlowCollectionBalanced(string value)
     {
         Stack<char> closing = new();
-        char quote = '\0';
-        bool escaped = false;
+        YamlQuoteState quotes = default;
         for (int index = 0; index < value.Length; index++)
         {
+            if (quotes.Consume(value, ref index)) { continue; }
             char current = value[index];
-            if (quote == '"')
-            {
-                if (escaped)
-                {
-                    escaped = false;
-                }
-                else if (current == '\\')
-                {
-                    escaped = true;
-                }
-                else if (current == '"')
-                {
-                    quote = '\0';
-                }
-
-                continue;
-            }
-
-            if (quote == '\'')
-            {
-                if (current == '\'' && index + 1 < value.Length && value[index + 1] == '\'')
-                {
-                    index++;
-                }
-                else if (current == '\'')
-                {
-                    quote = '\0';
-                }
-
-                continue;
-            }
-
-            if (current is '"' or '\'')
-            {
-                quote = current;
-            }
-            else if (current == '{')
+            if (current == '{')
             {
                 if (closing.Count >= MaximumFlowCollectionDepth)
                 {
@@ -621,11 +475,11 @@ internal static class YamlStructure
             }
         }
 
-        return quote == '\0' && closing.Count == 0;
+        return !quotes.IsOpen && closing.Count == 0;
     }
 
 
-    internal static int GetIndent(string line) => line.Length - line.TrimStart().Length;
+    internal static int GetIndent(string line) => line.Length - line.AsSpan().TrimStart().Length;
     internal static string StripComment(string line)
     {
         int comment = FindInlineCommentStart(line);

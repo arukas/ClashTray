@@ -1,3 +1,4 @@
+using ClashTray.Testing;
 using System.Net;
 using ClashTray.Contracts;
 
@@ -35,7 +36,8 @@ public sealed class RuntimeSystemProxyAddressTests
     [DataRow(false, true)]
     public async Task MissingOrMismatchedMixedTcpEvidenceCannotEnableProxy(bool udpOnly, bool wrongPort)
     {
-        string root = Path.Combine(Path.GetTempPath(), "ClashTrayTests", Guid.NewGuid().ToString("N"));
+        await using TestFixtureDirectory fixtureDirectory = new();
+        string root = fixtureDirectory.Root;
         AppSettings settings = RuntimeTestHelpers.CreatePortSafeSettings();
         FakeSystemProxyController proxy = new(SystemProxyState.Off);
         using ControllerHandler handler = new();
@@ -44,36 +46,27 @@ public sealed class RuntimeSystemProxyAddressTests
         await using ClashTrayRuntime runtime = RuntimeTestBuilder.Create(
             new AppPaths(Path.Combine(root, "local"), Path.Combine(root, "program")),
             null, null, new TestSettingsStore(settings), proxy);
-        try
+        runtime.AttachControllerForTesting(api, usingServiceCore: true);
+        CoreRuntimeBinding binding = runtime.ActiveRuntimeBinding!;
+        runtime.SetRuntimeBindingForTesting(binding with
         {
-            runtime.AttachControllerForTesting(api, usingServiceCore: true);
-            CoreRuntimeBinding binding = runtime.ActiveRuntimeBinding!;
-            runtime.SetRuntimeBindingForTesting(binding with
-            {
-                ListenerBindings = udpOnly || wrongPort
-                    ? [new RuntimeListenerBinding("mixed-tcp", "127.0.0.1", wrongPort ? settings.HttpPort : settings.MixedPort,
-                        udpOnly ? RuntimeListenerTransport.Udp : RuntimeListenerTransport.Tcp)]
-                    : null
-            });
+            ListenerBindings = udpOnly || wrongPort
+                ? [new RuntimeListenerBinding("mixed-tcp", "127.0.0.1", wrongPort ? settings.HttpPort : settings.MixedPort,
+                    udpOnly ? RuntimeListenerTransport.Udp : RuntimeListenerTransport.Tcp)]
+                : null
+        });
 
-            await runtime.SetSystemProxyAsync(true);
+        await runtime.SetSystemProxyAsync(true);
 
-            Assert.AreEqual(0, proxy.EnableCount);
-            Assert.AreEqual(SystemProxyState.Off, runtime.Snapshot.SystemProxy);
-            Assert.AreEqual(CoreState.Running, runtime.Snapshot.Core.State);
-        }
-        finally
-        {
-            if (Directory.Exists(root))
-            {
-                Directory.Delete(root, recursive: true);
-            }
-        }
+        Assert.AreEqual(0, proxy.EnableCount);
+        Assert.AreEqual(SystemProxyState.Off, runtime.Snapshot.SystemProxy);
+        Assert.AreEqual(CoreState.Running, runtime.Snapshot.Core.State);
     }
 
     private static async Task VerifyAddressAsync(string address, bool dualMode, bool eligible, bool recover)
     {
-        string root = Path.Combine(Path.GetTempPath(), "ClashTrayTests", Guid.NewGuid().ToString("N"));
+        await using TestFixtureDirectory fixtureDirectory = new();
+        string root = fixtureDirectory.Root;
         AppSettings settings = RuntimeTestHelpers.CreatePortSafeSettings() with { SystemProxyEnabled = recover };
         CoreRuntimeBinding binding = RuntimeTestHelpers.CreateRuntimeBinding(settings);
         binding = binding with
@@ -89,39 +82,29 @@ public sealed class RuntimeSystemProxyAddressTests
             new AppPaths(Path.Combine(root, "local"), Path.Combine(root, "program")),
             null, new RunningService(binding), new TestSettingsStore(settings),
             proxy, ownership: new FixtureCoreOwnershipObservationSource(), controllerApiFactory: () => api);
-        try
+        if (recover)
         {
-            if (recover)
-            {
-                await runtime.InitializeAsync();
-            }
-            else
-            {
-                runtime.AttachControllerForTesting(api, usingServiceCore: true);
-                runtime.SetRuntimeBindingForTesting(binding);
-                await runtime.SetSystemProxyAsync(true);
-            }
-
-            Assert.AreEqual(eligible ? 1 : 0, proxy.EnableCount);
-            Assert.AreEqual(eligible ? SystemProxyState.On : SystemProxyState.Off, runtime.Snapshot.SystemProxy);
-            Assert.AreEqual(CoreState.Running, runtime.Snapshot.Core.State, "Proxy eligibility must not revoke core health.");
-            Assert.IsTrue(runtime.IsCoreHealthConfirmedForTesting);
-            Assert.IsTrue(runtime.Settings.SystemProxyEnabled);
-            if (eligible)
-            {
-                Assert.AreEqual(binding.MixedPort, proxy.EnabledPorts.Single());
-            }
-            else
-            {
-                StringAssert.Contains(runtime.Snapshot.ErrorMessage, "127.0.0.1", StringComparison.Ordinal);
-            }
+            await runtime.InitializeAsync();
         }
-        finally
+        else
         {
-            if (Directory.Exists(root))
-            {
-                Directory.Delete(root, recursive: true);
-            }
+            runtime.AttachControllerForTesting(api, usingServiceCore: true);
+            runtime.SetRuntimeBindingForTesting(binding);
+            await runtime.SetSystemProxyAsync(true);
+        }
+
+        Assert.AreEqual(eligible ? 1 : 0, proxy.EnableCount);
+        Assert.AreEqual(eligible ? SystemProxyState.On : SystemProxyState.Off, runtime.Snapshot.SystemProxy);
+        Assert.AreEqual(CoreState.Running, runtime.Snapshot.Core.State, "Proxy eligibility must not revoke core health.");
+        Assert.IsTrue(runtime.IsCoreHealthConfirmedForTesting);
+        Assert.IsTrue(runtime.Settings.SystemProxyEnabled);
+        if (eligible)
+        {
+            Assert.AreEqual(binding.MixedPort, proxy.EnabledPorts.Single());
+        }
+        else
+        {
+            StringAssert.Contains(runtime.Snapshot.ErrorMessage, "127.0.0.1", StringComparison.Ordinal);
         }
     }
 

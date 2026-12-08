@@ -6,6 +6,33 @@ namespace ClashTray.Core.Tests;
 public sealed class SubscriptionImportInputTests
 {
     [TestMethod]
+    [DataRow("HtTp", true)]
+    [DataRow("HTTPS", true)]
+    [DataRow("ftp", false)]
+    [DataRow("ws", false)]
+    [DataRow("file", false)]
+    public void AuthorityAndEscapedPathSurviveTrimmingForEveryAcceptedScheme(string scheme, bool expected)
+    {
+        string[] authorities = ["example.invalid", "127.0.0.1:9091", "[::1]:8123"];
+        string[] paddings = ["", "  ", "\t"];
+        foreach (string authority in authorities)
+        {
+            foreach (string padding in paddings)
+            {
+                string source = $"{scheme}://{authority}/p%2Fq?fixture=1%202";
+                bool accepted = SubscriptionImportInput.TryParseUri(padding + source + padding, out Uri? parsed);
+                Assert.AreEqual(expected, accepted, source);
+                if (accepted)
+                {
+                    Assert.IsNotNull(parsed);
+                    Assert.AreEqual(new Uri(source).AbsoluteUri, parsed.AbsoluteUri);
+                }
+                else { Assert.IsNull(parsed); }
+            }
+        }
+    }
+
+    [TestMethod]
     [DataRow("https://example.invalid/mihomo.yaml", "https://example.invalid/mihomo.yaml")]
     [DataRow("  HTTP://EXAMPLE.INVALID/config  ", "http://example.invalid/config")]
     public void AcceptsAbsoluteHttpUrlsAndTrimsInput(string input, string expected)

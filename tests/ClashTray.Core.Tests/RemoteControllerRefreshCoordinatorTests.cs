@@ -11,7 +11,7 @@ public sealed class RemoteControllerRefreshCoordinatorTests
         EndpointSessionManager sessions = CreateSessionManager();
         RemoteControllerRefreshCoordinator coordinator = CreateCoordinator(sessions);
 
-        Assert.IsNull(coordinator.BuildActiveControllerSnapshot());
+        Assert.IsNull(coordinator.BuildActiveControllerSnapshot(sessions.Status, sessions.Current));
 
         coordinator.Dispose();
         await sessions.DisposeAsync();
@@ -36,7 +36,7 @@ public sealed class RemoteControllerRefreshCoordinatorTests
         RemoteControllerRefreshCoordinator coordinator = CreateCoordinator(sessions);
 
         coordinator.HandleSessionStatusChanged(null, sessions.Status);
-        Assert.IsNull(coordinator.BuildActiveControllerSnapshot());
+        Assert.IsNull(coordinator.BuildActiveControllerSnapshot(sessions.Status, sessions.Current));
 
         await coordinator.StopRefreshAsync().WaitAsync(TimeSpan.FromSeconds(2));
         coordinator.Dispose();

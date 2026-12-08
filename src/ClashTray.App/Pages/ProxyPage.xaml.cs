@@ -45,7 +45,7 @@ public sealed partial class ProxyPage : UserControl
         _controllerWritable = controllerWritable;
         _controllerCapabilities = capabilities;
         _expectedCommandTarget = expectedCommandTarget;
-        bool proxyDataUnchanged = ProxyPanelDataComparer.Equals(_snapshot, snapshot);
+        bool proxyDataUnchanged = SnapshotDataComparer.HasSameProxyData(_snapshot, snapshot);
         _snapshot = snapshot;
         // Traffic updates should not recreate controls or disturb keyboard focus.
         EmptyTitle.Text = snapshot.Core.State == CoreState.Running

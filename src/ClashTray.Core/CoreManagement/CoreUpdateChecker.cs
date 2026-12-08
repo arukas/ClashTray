@@ -70,7 +70,8 @@ public sealed class CoreUpdateChecker : IDisposable
                 linked.Token).ConfigureAwait(false);
             response.EnsureSuccessStatusCode();
             await using Stream stream = await response.Content.ReadAsStreamAsync(linked.Token).ConfigureAwait(false);
-            byte[] payload = await ReadBoundedAsync(stream, MaxResponseBytes, linked.Token).ConfigureAwait(false);
+            byte[] payload = await BoundedStreamCopy.ReadBytesAsync(stream, MaxResponseBytes,
+                "GitHub 更新响应超过允许的大小限制。", linked.Token).ConfigureAwait(false);
             return ParseRelease(payload, installedVersion);
         }
         catch (OperationCanceledException exception) when (
@@ -221,12 +222,12 @@ public sealed class CoreUpdateChecker : IDisposable
                 throw new InvalidDataException("GitHub 更新响应格式无效。");
             }
 
-            if (root.TryGetProperty("draft", out JsonElement draft) && draft.ValueKind == JsonValueKind.True)
+            if (ReadReleaseFlag(root, "draft"))
             {
                 throw new InvalidDataException("GitHub 返回了草稿版本，已拒绝更新检查结果。");
             }
 
-            if (root.TryGetProperty("prerelease", out JsonElement prerelease) && prerelease.ValueKind == JsonValueKind.True)
+            if (ReadReleaseFlag(root, "prerelease"))
             {
                 throw new InvalidDataException("GitHub 返回了预发布版本，已拒绝更新检查结果。");
             }
@@ -276,6 +277,7 @@ public sealed class CoreUpdateChecker : IDisposable
             }
 
             if (!asset.TryGetProperty("size", out JsonElement sizeElement)
+                || sizeElement.ValueKind != JsonValueKind.Number
                 || !sizeElement.TryGetInt64(out long size)
                 || size <= 0
                 || size > MaxArchiveBytes)
@@ -299,9 +301,22 @@ public sealed class CoreUpdateChecker : IDisposable
             ? value.GetString()
             : null;
 
+    private static bool ReadReleaseFlag(JsonElement root, string property)
+    {
+        if (!root.TryGetProperty(property, out JsonElement flag)) { return false; }
+        return flag.ValueKind switch
+        {
+            JsonValueKind.True => true,
+            JsonValueKind.False => false,
+            _ => throw new InvalidDataException($"GitHub 更新响应中的 {property} 字段无效。")
+        };
+    }
+
     private static string? ReadDigest(JsonElement asset)
     {
-        string? digest = ReadString(asset, "digest");
+        if (!asset.TryGetProperty("digest", out JsonElement value) || value.ValueKind == JsonValueKind.Null) { return null; }
+        if (value.ValueKind != JsonValueKind.String) { throw new InvalidDataException("GitHub 更新响应中的核心资产校验信息无效。"); }
+        string? digest = value.GetString();
         if (string.IsNullOrWhiteSpace(digest))
         {
             return null;
@@ -320,30 +335,6 @@ public sealed class CoreUpdateChecker : IDisposable
         }
 
         return sha256.ToUpperInvariant();
-    }
-
-    private static async Task<byte[]> ReadBoundedAsync(
-        Stream stream,
-        int maximumBytes,
-        CancellationToken cancellationToken)
-    {
-        using MemoryStream buffer = new();
-        byte[] chunk = new byte[16 * 1024];
-        while (true)
-        {
-            int read = await stream.ReadAsync(chunk.AsMemory(), cancellationToken).ConfigureAwait(false);
-            if (read == 0)
-            {
-                return buffer.ToArray();
-            }
-
-            if (buffer.Length > maximumBytes - read)
-            {
-                throw new InvalidDataException("GitHub 更新响应超过允许的大小限制。");
-            }
-
-            await buffer.WriteAsync(chunk.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
-        }
     }
 
     private static string GetProductVersion()

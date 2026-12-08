@@ -1,3 +1,4 @@
+using ClashTray.Testing;
 using ClashTray.Contracts;
 
 namespace ClashTray.Core.Tests;
@@ -359,28 +360,19 @@ public sealed class RuntimeConfigBuilderRuntimeTests
     [TestMethod]
     public async Task RunningCoreUsesProgramNetworkSettingsOverControllerConfig()
     {
-        string root = Path.Combine(Path.GetTempPath(), "ClashTrayTests", Guid.NewGuid().ToString("N"));
+        await using TestFixtureDirectory fixtureDirectory = new();
+        string root = fixtureDirectory.Root;
         AppPaths paths = new AppPaths(Path.Combine(root, "local"), Path.Combine(root, "program"));
         using RuntimeControllerHandler handler = new RuntimeControllerHandler();
         using HttpClient httpClient = new HttpClient(handler);
         MihomoApiClient api = new MihomoApiClient(httpClient, new Uri("http://127.0.0.1:9090/"), "test-secret");
         await using ClashTrayRuntime runtime = RuntimeTestBuilder.Create(paths);
 
-        try
-        {
-            runtime.AttachControllerForTesting(api, usingServiceCore: false);
-            await runtime.UpdateSettingsAsync(new AppSettingsPatch(AllowLan: SettingPatchValue.Set(true), Ipv6: SettingPatchValue.Set(false)));
+        runtime.AttachControllerForTesting(api, usingServiceCore: false);
+        await runtime.UpdateSettingsAsync(new AppSettingsPatch(AllowLan: SettingPatchValue.Set(true), Ipv6: SettingPatchValue.Set(false)));
 
-            Assert.IsTrue(handler.AllowLan);
-            Assert.IsFalse(handler.Ipv6);
-            Assert.AreEqual(1, handler.NetworkPatchCount);
-        }
-        finally
-        {
-            if (Directory.Exists(root))
-            {
-                Directory.Delete(root, recursive: true);
-            }
-        }
+        Assert.IsTrue(handler.AllowLan);
+        Assert.IsFalse(handler.Ipv6);
+        Assert.AreEqual(1, handler.NetworkPatchCount);
     }
 }

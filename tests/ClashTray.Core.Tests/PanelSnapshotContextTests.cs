@@ -7,6 +7,47 @@ namespace ClashTray.Core.Tests;
 public sealed class PanelSnapshotContextTests
 {
     [TestMethod]
+    public void PanelActionsRequireAKnownEndpointKindAndConfirmedWritableSession()
+    {
+        RuntimeSnapshot local = new(new(CoreState.Running, "local", null, ProxyMode.Rule, 0, 0, 0, 0, 0, 0, null),
+            SystemProxyState.On, TunState.Off, SubscriptionState.Idle, [], [], [], [], [], [], [], [], null);
+        AppSnapshot app = RuntimeSnapshotAdapter.ToAppSnapshot(local, new());
+        EndpointKind[] kinds = [EndpointKind.Local, EndpointKind.Remote, (EndpointKind)(-1), (EndpointKind)42];
+        EndpointCapability[] grants = [EndpointCapability.None, EndpointCapability.SwitchMode, EndpointCapability.ControlTun, (EndpointCapability)int.MaxValue];
+        foreach (EndpointKind kind in kinds)
+        {
+            foreach (EndpointSessionState state in Enum.GetValues<EndpointSessionState>())
+            {
+                foreach (EndpointCapability granted in grants)
+                {
+                    ControllerSessionSnapshot observation = app.ActiveController with
+                    {
+                        Endpoint = app.ActiveController.Endpoint with { Kind = kind }, State = state, Capabilities = granted
+                    };
+                    AppSnapshot snapshot = app with { ActiveController = observation };
+                    PanelSnapshotContext panel = PanelSnapshotContext.Create(snapshot);
+                    bool writable = kind == EndpointKind.Local || (kind == EndpointKind.Remote && state == EndpointSessionState.Connected);
+                    Assert.AreEqual(writable, PanelSnapshotContext.CanRefreshPage(snapshot));
+                    Assert.AreEqual(kind == EndpointKind.Remote && state == EndpointSessionState.Connected,
+                        PanelSnapshotContext.CanRefreshPage(snapshot with { LocalDevice = app.LocalDevice with { CoreState = CoreState.Stopped } }));
+                    Assert.AreEqual(writable, panel.ControllerWritable, $"{kind}, {state}");
+                    foreach (EndpointCommand command in Enum.GetValues<EndpointCommand>())
+                    {
+                        EndpointCommandDecision policy = EndpointCommandPolicy.Evaluate(kind, granted, command);
+                        bool advertised = policy.RequiredCapability != EndpointCapability.None
+                            && (panel.ControllerCapabilities & policy.RequiredCapability) == policy.RequiredCapability;
+                        Assert.AreEqual(policy.Allowed, advertised, $"{kind}, {command}, {granted}");
+                    }
+                    Assert.AreEqual(writable && EndpointCommandPolicy.Evaluate(kind, granted, EndpointCommand.SwitchMode).Allowed,
+                        panel.ModeSwitchTarget.HasValue);
+                    if (kind is not (EndpointKind.Local or EndpointKind.Remote)) { Assert.AreEqual(EndpointCapability.None, panel.ControllerCapabilities); }
+                    Assert.AreSame(app.LocalDevice, panel.Device);
+                }
+            }
+        }
+    }
+
+    [TestMethod]
     public void RemoteControllerStatusDoesNotReplaceLocalTrayOrNetworkFacts()
     {
         RuntimeSnapshot local = new(new(CoreState.Running, "local", null, ProxyMode.Rule, 0, 0, 0, 0, 0, 0, null),

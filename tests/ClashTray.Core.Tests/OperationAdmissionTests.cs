@@ -534,6 +534,57 @@ public sealed class OperationAdmissionTests
     }
 
     [TestMethod]
+    [DataRow(false, false)]
+    [DataRow(false, true)]
+    [DataRow(true, false)]
+    [DataRow(true, true)]
+    public async Task EverySubsetOfCanceledWaitersPreservesTheSharedOperation(bool booleanTarget, bool cancelWhenEmpty)
+    {
+        for (int canceled = 0; canceled < 16; canceled++)
+        {
+            SingleFlightOperation<int> single = new("delay", cancelWhenEmpty);
+            BooleanSingleFlight<int> toggle = new("TUN", cancelWhenEmpty);
+            Task<int> Request(Func<CancellationToken, Task<int>> action, CancellationToken token = default) =>
+                booleanTarget ? toggle.RequestAsync(true, (_, lifetime) => action(lifetime), token) : single.RequestAsync(action, token);
+
+            using CancellationTokenSource first = new();
+            using CancellationTokenSource second = new();
+            using CancellationTokenSource third = new();
+            using CancellationTokenSource fourth = new();
+            CancellationTokenSource[] callers = [first, second, third, fourth];
+            TaskCompletionSource<int> release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            CancellationToken shared = default;
+            int starts = 0;
+            Task<int>[] requests = callers.Select(caller => Request(lifetime =>
+            {
+                Interlocked.Increment(ref starts);
+                shared = lifetime;
+                return release.Task;
+            }, caller.Token)).ToArray();
+
+            for (int i = 0; i < requests.Length; i++)
+            {
+                if ((canceled & (1 << i)) == 0) { continue; }
+                await callers[i].CancelAsync();
+                await Assert.ThrowsAsync<OperationCanceledException>(() => requests[i]);
+            }
+
+            bool retired = cancelWhenEmpty && canceled == 15;
+            Assert.AreEqual(retired, shared.IsCancellationRequested);
+            Task<int> next = Request(_ => { Interlocked.Increment(ref starts); return Task.FromResult(2); });
+            Assert.AreEqual(1, Volatile.Read(ref starts));
+            release.SetResult(1);
+            Assert.AreEqual(retired ? 2 : 1, await next.WaitAsync(TimeSpan.FromSeconds(5)));
+            for (int i = 0; i < requests.Length; i++)
+            {
+                if ((canceled & (1 << i)) == 0) { Assert.AreEqual(1, await requests[i]); }
+            }
+            Assert.AreEqual(retired ? 2 : 1, Volatile.Read(ref starts));
+            Assert.IsFalse(booleanTarget ? toggle.IsBusy : single.IsBusy);
+        }
+    }
+
+    [TestMethod]
     public void TunConfigurationValidationUsesEffectiveAddressSources()
     {
         using JsonDocument explicitInvalid = JsonDocument.Parse(

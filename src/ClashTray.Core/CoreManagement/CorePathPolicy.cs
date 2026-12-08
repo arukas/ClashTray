@@ -12,15 +12,7 @@ public static class CorePathPolicy
             return PathEquals(fullPath, paths.ManagedCoreExecutable)
                 && !HasReparsePointOnPath(fullPath, paths.ProgramRoot);
         }
-        catch (ArgumentException)
-        {
-            return false;
-        }
-        catch (IOException)
-        {
-            return false;
-        }
-        catch (UnauthorizedAccessException)
+        catch (Exception exception) when (exception is ArgumentException or IOException or UnauthorizedAccessException)
         {
             return false;
         }
@@ -37,15 +29,7 @@ public static class CorePathPolicy
             return PathEquals(fullPath, expected)
                 && !HasReparsePointOnPath(fullPath, paths.ProgramRoot);
         }
-        catch (ArgumentException)
-        {
-            return false;
-        }
-        catch (IOException)
-        {
-            return false;
-        }
-        catch (UnauthorizedAccessException)
+        catch (Exception exception) when (exception is ArgumentException or IOException or UnauthorizedAccessException)
         {
             return false;
         }
@@ -63,15 +47,7 @@ public static class CorePathPolicy
                 && IsManagedRuntimeDirectory(paths, directory)
                 && !HasReparsePointOnPath(fullPath, paths.ProgramRoot);
         }
-        catch (ArgumentException)
-        {
-            return false;
-        }
-        catch (IOException)
-        {
-            return false;
-        }
-        catch (UnauthorizedAccessException)
+        catch (Exception exception) when (exception is ArgumentException or IOException or UnauthorizedAccessException)
         {
             return false;
         }

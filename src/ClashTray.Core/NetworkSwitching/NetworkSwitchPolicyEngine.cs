@@ -4,7 +4,9 @@ namespace ClashTray.Core;
 
 public static class NetworkSwitchPolicyEngine
 {
-    public static NetworkSwitchDecision Evaluate(NetworkSwitchPolicyInput input)
+    public static NetworkSwitchDecision Evaluate(NetworkSwitchPolicyInput input) => Evaluate(input, null);
+
+    internal static NetworkSwitchDecision Evaluate(NetworkSwitchPolicyInput input, bool? coolingDown)
     {
         ArgumentNullException.ThrowIfNull(input);
         ArgumentNullException.ThrowIfNull(input.Context);
@@ -63,8 +65,7 @@ public static class NetworkSwitchPolicyEngine
                 Message: "当前网络会话存在手动配置覆盖。");
         }
 
-        if (input.CoolingDownUntilUtc is DateTimeOffset coolingUntil
-            && coolingUntil > input.Context.ObservedAtUtc)
+        if (coolingDown ?? (input.CoolingDownUntilUtc is DateTimeOffset until && until > input.Context.ObservedAtUtc))
         {
             return NoAction(
                 NetworkSwitchState.CoolingDown,
