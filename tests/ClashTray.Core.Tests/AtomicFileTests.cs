@@ -57,15 +57,19 @@ public sealed class AtomicFileTests
                 {
                     await Task.Delay(1, deadline.Token);
                 }
-                await Task.Delay(25);
                 byte[] observed = new byte[3];
                 await reader.ReadExactlyAsync(observed);
                 Assert.AreEqual("123", Encoding.ASCII.GetString(observed));
-                if (cancel) { await lifetime.CancelAsync(); }
+                if (cancel)
+                {
+                    await lifetime.CancelAsync();
+                    // Keep the deny-delete handle until the writer has observed cancellation.
+                    // A move already entering the OS may otherwise win when we release it.
+                    await Assert.ThrowsAsync<OperationCanceledException>(() => writer);
+                }
             }
 
-            if (cancel) { await Assert.ThrowsAsync<OperationCanceledException>(() => writer); }
-            else { await writer; }
+            if (!cancel) { await writer; }
             Assert.AreEqual(cancel ? "123" : "456", await File.ReadAllTextAsync(path));
             Assert.IsFalse(Directory.EnumerateFiles(root, "*.tmp").Any());
         }, () => TestFixtureDirectory.DeleteAsync(root));
