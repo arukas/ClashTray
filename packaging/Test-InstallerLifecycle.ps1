@@ -33,7 +33,8 @@ function Invoke-SetupProcess {
         [Parameter(Mandatory)][string]$Path,
         [Parameter(Mandatory)][string]$Name,
         [string[]]$Arguments = @(),
-        [switch]$ExpectFailure
+        [switch]$ExpectFailure,
+        [switch]$Uninstall
     )
     $log = Join-Path $results "$Name.log"
     $options = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', ('/LOG="{0}"' -f $log))
@@ -46,6 +47,22 @@ function Invoke-SetupProcess {
         if (($process.ExitCode -ne 0) -ne $ExpectFailure.IsPresent) {
             Get-Content -LiteralPath $log -Tail 30 -ErrorAction SilentlyContinue | Write-Host
             throw "$Name returned unexpected exit code $($process.ExitCode)."
+        }
+        if ($Uninstall) {
+            # Inno's original uninstaller exits so its second phase can remove it.
+            # The second phase still owns the post-uninstall cleanup at that point.
+            $deadline = [Diagnostics.Stopwatch]::StartNew()
+            while ($true) {
+                $tail = @(Get-Content -LiteralPath $log -Tail 16 -ErrorAction Stop)
+                if ($tail -match 'Log closed\.$') {
+                    if (!($tail -match 'Uninstallation process succeeded\.$')) {
+                        throw "$Name closed the uninstall log without reporting success. See $log"
+                    }
+                    break
+                }
+                if ($deadline.Elapsed.TotalSeconds -ge 180) { throw "$Name did not finish its second phase. See $log" }
+                Start-Sleep -Milliseconds 200
+            }
         }
         Write-Host "$Name returned exit code $($process.ExitCode)."
     } finally {
@@ -155,7 +172,7 @@ try {
     if ($runKey.GetValueNames() -contains 'ClashTray') { throw 'Expected no pre-existing startup registration in the fixture.' }
     $command = '"{0}" --startup' -f (Join-Path $installRoot 'App\ClashTray.App.exe')
     $runKey.SetValue('ClashTray',$command,[Microsoft.Win32.RegistryValueKind]::ExpandString)
-    Invoke-SetupProcess -Path $uninstallers[0].FullName -Name 'silent-uninstall'
+    Invoke-SetupProcess -Path $uninstallers[0].FullName -Name 'silent-uninstall' -Uninstall
     if ($runKey.GetValueKind('ClashTray') -ne [Microsoft.Win32.RegistryValueKind]::ExpandString -or
         $runKey.GetValue('ClashTray',$null,[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames) -cne $command) {
         throw 'Uninstall removed or changed a third-party startup registration.'
@@ -165,7 +182,7 @@ try {
     $runKey.SetValue('ClashTray',$command,[Microsoft.Win32.RegistryValueKind]::String)
     $secondUninstallers = @(Get-ChildItem -LiteralPath $installRoot -File -Filter 'unins*.exe')
     if ($secondUninstallers.Count -ne 1) { throw 'Expected exactly one uninstaller after reinstall.' }
-    Invoke-SetupProcess -Path $secondUninstallers[0].FullName -Name 'uninstall-owned-startup'
+    Invoke-SetupProcess -Path $secondUninstallers[0].FullName -Name 'uninstall-owned-startup' -Uninstall
     if ($runKey.GetValueNames() -contains 'ClashTray') { throw 'Uninstall left its own startup registration behind.' }
 } finally {
     $runKey.Dispose()
