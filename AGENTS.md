@@ -117,7 +117,7 @@ Unless the user explicitly selects a smaller prototype or the advanced scope, im
 - Core discovery, version display, configuration validation, start, stop, restart, and crash detection.
 - Import local `.yaml` and `.yml` configurations.
 - Import subscription URLs with optional local name.
-- Select, reload, refresh, and delete configurations.
+- Select, reload, refresh, and delete configurations. Retry interrupted same-profile subscription transactions before downloading. Only hot-reload proxy, group and rule changes on a healthy local controller with TUN confirmed off and unchanged managed settings and listeners. Revalidate ownership after reload.
 - Mihomo modes: `rule`, `global`, and `direct`.
 - Proxy groups, current selections, node switching, and latency tests.
 - System Proxy enable/disable with bypass-list support.

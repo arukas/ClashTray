@@ -569,6 +569,21 @@ public static class RuntimeConfigBuilder
         return result;
     }
 
+    internal static async Task<bool> OnlyRoutingDataChangedAsync(string current, string candidate, CancellationToken token)
+    {
+        static async Task<List<string>?> ReadFixedSettingsAsync(string path, CancellationToken token)
+        {
+            string[] lines = await BoundedYamlReader.ReadFileAsync(path, token).ConfigureAwait(false);
+            YamlStructureDocument document = YamlStructureDocument.Read(lines, token);
+            if (document.ScopeError is not null || document.UnresolvedRoots.Count > 0) { return null; }
+            return RemoveRootEntries(document, key => key is "proxies" or "proxy-groups" or "rules", token);
+        }
+
+        List<string>? before = await ReadFixedSettingsAsync(current, token).ConfigureAwait(false);
+        List<string>? after = await ReadFixedSettingsAsync(candidate, token).ConfigureAwait(false);
+        return before is not null && after is not null && before.SequenceEqual(after, StringComparer.Ordinal);
+    }
+
     internal static int FindQuotedScalarEnd(IReadOnlyList<string> source, int firstLine, int parentIndent, char quote, CancellationToken cancellationToken) =>
         YamlStructure.FindQuotedScalarEnd(source, firstLine, parentIndent, quote, cancellationToken);
 

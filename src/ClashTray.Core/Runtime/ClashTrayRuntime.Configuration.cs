@@ -460,7 +460,7 @@ public sealed partial class ClashTrayRuntime
                 (operationLease, token) => StartCoreCoreAsync(operationLease, token), RestartCoreCoreAsync,
                 PromoteConfigurationInMemoryAsync, CommitConfigurationSelectionAsync,
                 RestoreConfigurationSelectionAsync, IsCoreHealthy, Publish,
-                (operationLease, token) => RecoverFailedStopAsync(original, operationLease, token)));
+                (operationLease, token) => RecoverFailedStopAsync(original, operationLease, token), TryReloadSubscriptionAsync));
     }
 
     private async Task RecoverFailedStopAsync(CoreRuntimeBinding? original, OperationGate.Lease lease, CancellationToken token)

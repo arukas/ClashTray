@@ -11,7 +11,8 @@ internal sealed record ConfigurationSwitchEffects(
     Func<ConfigurationSwitchRuntimeState, CancellationToken, Task> Restore,
     Func<bool> IsCoreHealthy,
     Action Publish,
-    Func<OperationGate.Lease, CancellationToken, Task>? RecoverFailedStop = null);
+    Func<OperationGate.Lease, CancellationToken, Task>? RecoverFailedStop = null,
+    Func<ConfigurationProfile, CancellationToken, Task<bool>>? TryReloadSubscription = null);
 
 // An operation-scoped adapter: its lease is immutable and belongs to exactly
 // one coordinator invocation. It cannot borrow another invocation's lease.
@@ -32,6 +33,12 @@ internal sealed class ConfigurationSwitchOperations(
     public async Task ApplyAsync(ConfigurationSwitchContext context, CancellationToken cancellationToken)
     {
         bool restartCore = context.Request.RestartCore && context.PreviousState.CoreWasRunning;
+        if (restartCore && context.Request.Source == ConfigurationSwitchSource.SubscriptionRefresh
+            && context.Journal.ContentBackupId.HasValue && effects.TryReloadSubscription is { } reload
+            && string.Equals(context.PreviousState.ActiveConfigurationId, context.Candidate.Id, StringComparison.OrdinalIgnoreCase))
+        {
+            restartCore = !await reload(context.Candidate, cancellationToken).ConfigureAwait(false);
+        }
         if (restartCore)
         {
             _stopUnconfirmed = true;

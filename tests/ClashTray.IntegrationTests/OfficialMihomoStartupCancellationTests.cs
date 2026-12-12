@@ -72,6 +72,65 @@ public sealed class OfficialMihomoStartupCancellationTests
         });
     }
 
+    [TestMethod]
+    [TestCategory("RequiresOfficialMihomo")]
+    public async Task SubscriptionRulesReloadInTheSameManagedProcessAndPreserveListeners()
+    {
+        string? executable = OfficialMihomoTestSupport.FindMihomoExecutable();
+        if (executable is null) { Assert.Inconclusive("Official Mihomo payload not found."); return; }
+        await using TestFixtureDirectory fixture = new();
+        AppPaths paths = new(Path.Combine(fixture.Root, "local"), Path.Combine(fixture.Root, "program"));
+        paths.EnsureDirectories();
+        Directory.CreateDirectory(paths.CoreRoot);
+        File.Copy(executable, paths.ManagedCoreExecutable);
+        await using (FileStream stream = File.OpenRead(paths.ManagedCoreExecutable))
+        {
+            ManagedCoreMetadata metadata = new(BundledMihomo.Version,
+                new Uri($"https://github.com/MetaCubeX/mihomo/releases/download/{BundledMihomo.Version}/mihomo-windows-amd64-{BundledMihomo.Version}.zip"),
+                OfficialMihomoTestSupport.PinnedArchiveSha256, Convert.ToHexString(await SHA256.HashDataAsync(stream)));
+            await File.WriteAllTextAsync(paths.ManagedCoreMetadata, JsonSerializer.Serialize(metadata));
+        }
+        int[] ports = LoopbackPortReservations.Allocate(4);
+        await new SettingsStore(paths).SaveAsync(new AppSettings(ControllerPort: ports[0], HttpPort: ports[1],
+            SocksPort: ports[2], MixedPort: ports[3]));
+        using RefreshHandler handler = new();
+        await using ClashTrayRuntime runtime = RuntimeTestBuilder.Create(paths, subscriptionHttpMessageHandler: handler);
+        await runtime.InitializeAsync();
+        ConfigurationProfile subscription = await runtime.ImportSubscriptionAsync(new Uri("https://example.invalid/profile"));
+        await runtime.StartCoreAsync();
+        CoreRuntimeBinding before = runtime.ActiveRuntimeBinding ?? throw new AssertFailedException(runtime.Snapshot.ErrorMessage ?? "Missing core binding");
+        using HttpClient client = new();
+        MihomoApiClient api = new(client, new Uri($"http://127.0.0.1:{ports[0]}/"), string.Empty);
+        handler.Action = "REJECT";
+        await runtime.RefreshSubscriptionAsync(subscription);
+        Assert.AreEqual(before.InstanceId, runtime.ActiveRuntimeBinding?.InstanceId);
+        Assert.AreEqual(before.ProcessId, runtime.ActiveRuntimeBinding?.ProcessId);
+        Assert.IsTrue(runtime.IsCoreHealthConfirmedForTesting);
+        using JsonDocument rules = await api.GetRulesAsync();
+        Assert.AreEqual("REJECT", rules.RootElement.GetProperty("rules")[0].GetProperty("proxy").GetString());
+        using JsonDocument config = await api.GetConfigurationAsync(false);
+        Assert.IsFalse(MihomoDataParser.ParseTunEnabled(config));
+        Assert.AreEqual(ports[3], MihomoDataParser.ParseListenerPorts(config).Mixed);
+        Assert.IsFalse(File.Exists(paths.ConfigurationSwitchJournalFile));
+        handler.Mode = "direct";
+        await runtime.RefreshSubscriptionAsync(subscription);
+        Assert.AreNotEqual(before.InstanceId, runtime.ActiveRuntimeBinding?.InstanceId);
+        Assert.AreEqual(CoreState.Running, runtime.Snapshot.Core.State);
+        await runtime.StopCoreAsync();
+    }
+
+    private sealed class RefreshHandler : HttpMessageHandler
+    {
+        public string Action { get; set; } = "DIRECT";
+        public string Mode { get; set; } = "rule";
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                Content = new StringContent($"mode: {Mode}\nexternal-controller: 0.0.0.0:9999\nmixed-port: 12345\ntun:\n  enable: true\nproxies: []\nproxy-groups: []\nrules:\n  - MATCH,{Action}\n")
+            });
+    }
+
     private sealed class MemoryProxyRegistry(ProxyRegistryState initial) : ISystemProxyRegistry
     {
         public ProxyRegistryState State { get; private set; } = initial;
