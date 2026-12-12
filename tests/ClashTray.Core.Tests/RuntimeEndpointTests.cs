@@ -893,6 +893,64 @@ public sealed class RuntimeEndpointTests
     }
 
     [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task DelayCoalescesOnlyWithinTheSameEndpointAndGeneration(bool group)
+    {
+        await using TestFixtureDirectory fixture = new();
+        TaskCompletionSource entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        int requests = 0;
+        StaticConnector connector = new()
+        {
+            BeforeResponse = async (request, _) =>
+            {
+                if (request.RequestUri!.AbsolutePath.EndsWith("/delay", StringComparison.Ordinal)
+                    && Interlocked.Increment(ref requests) == 1)
+                {
+                    entered.SetResult();
+                    await release.Task.WaitAsync(TimeSpan.FromSeconds(10), CancellationToken.None);
+                }
+            }
+        };
+        await using ClashTrayRuntime runtime = await CreateSelectionFixtureAsync(fixture.Root, connector);
+        EndpointSession? original = await runtime.SelectEndpointAsync(new("office"));
+        Assert.IsNotNull(original);
+        EndpointCommandTarget stale = new(original.Endpoint.Id, original.Generation);
+        Task<int?> first = Measure();
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        Task<int?> duplicate = Measure();
+        try
+        {
+            using CancellationTokenSource cancellation = new();
+            Task<int?> canceled = Measure(cancellation.Token);
+            await cancellation.CancelAsync();
+            await Assert.ThrowsAsync<OperationCanceledException>(() => canceled);
+            Assert.AreEqual(1, requests);
+            foreach (string id in new[] { "second", "office" })
+            {
+                await runtime.SelectEndpointAsync(new(id));
+                Assert.AreEqual(123, await Measure().WaitAsync(TimeSpan.FromSeconds(3)));
+            }
+            await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => runtime.TestProxyGroupDelayAsync("Auto", stale));
+            Assert.AreEqual(3, requests);
+        }
+        finally { release.TrySetResult(); }
+        await AssertStale(first);
+        await AssertStale(duplicate);
+
+        async Task<int?> Measure(CancellationToken token = default) => group
+            ? (await runtime.TestProxyGroupDelayAsync("Auto", token))["node"]
+            : await runtime.TestProxyDelayAsync("backup", token);
+
+        static async Task AssertStale(Task<int?> pending)
+        {
+            Exception error = await Assert.ThrowsAsync<Exception>(() => pending);
+            Assert.IsTrue(error is InvalidOperationException or OperationCanceledException);
+        }
+    }
+
+    [TestMethod]
     public async Task SlowPageSubscriberCannotCompleteTheNextSelectionBeforeItsInitialRefresh()
     {
         await using TestFixtureDirectory fixture = new();

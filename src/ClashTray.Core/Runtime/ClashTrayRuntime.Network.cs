@@ -84,7 +84,13 @@ public sealed partial class ClashTrayRuntime
     public Task<IReadOnlyDictionary<string, int?>> TestProxyGroupDelayAsync(
         string group,
         CancellationToken cancellationToken = default) =>
-        _proxyOps.TestProxyGroupDelayAsync(group, cancellationToken);
+        _proxyOps.TestProxyGroupDelayAsync(group, cancellationToken: cancellationToken);
+
+    public Task<IReadOnlyDictionary<string, int?>> TestProxyGroupDelayAsync(
+        string group,
+        EndpointCommandTarget expectedTarget,
+        CancellationToken cancellationToken = default) =>
+        _proxyOps.TestProxyGroupDelayAsync(group, expectedTarget, cancellationToken);
 
     private async Task CommitGroupDelayResultsAsync(
         MihomoApiClient api,
@@ -95,9 +101,13 @@ public sealed partial class ClashTrayRuntime
         await _dataRefreshLock.WaitAsync(cancellationToken);
         try
         {
-            // Refresh now/history from the core and apply the confirmed batch result atomically.
+            EndpointCommandTarget target = new(EndpointId.Local, generation);
+            const string stale = "测速期间核心会话已切换，请重新测速。";
+            if (CaptureCurrentEndpointCommandTarget() != target) { throw new InvalidOperationException(stale); }
             ProxyDataResult proxies = await _dataRefresh.TryGetProxyDataAsync(api, cancellationToken);
-            EnsureControllerSession(api, generation, "测速期间核心会话已切换，请重新测速。");
+            cancellationToken.ThrowIfCancellationRequested();
+            EnsureControllerSession(api, generation, stale);
+            if (CaptureCurrentEndpointCommandTarget() != target) { throw new InvalidOperationException(stale); }
 
             string? LatestDelay(string name, string? previous) => delays.TryGetValue(name, out int? delay)
                 ? delay?.ToString(System.Globalization.CultureInfo.InvariantCulture) : previous;

@@ -9,7 +9,7 @@ public sealed partial class ProxyPage : UserControl
 {
     private readonly ClashTrayRuntime _runtime;
     private readonly HashSet<string> _expanded = new(StringComparer.Ordinal);
-    private readonly HashSet<string> _testingGroups = new(StringComparer.Ordinal);
+    private readonly HashSet<(EndpointCommandTarget Target, string Group)> _testingGroups = [];
     private readonly DispatcherTimer _searchTimer = new() { Interval = TimeSpan.FromMilliseconds(180) };
     private RuntimeSnapshot? _snapshot;
     private bool _controllerWritable;
@@ -44,6 +44,7 @@ public sealed partial class ProxyPage : UserControl
             || _expectedCommandTarget != expectedCommandTarget;
         _controllerWritable = controllerWritable;
         _controllerCapabilities = capabilities;
+        if (_expectedCommandTarget != expectedCommandTarget) { DelayText.Text = string.Empty; }
         _expectedCommandTarget = expectedCommandTarget;
         bool proxyDataUnchanged = SnapshotDataComparer.HasSameProxyData(_snapshot, snapshot);
         _snapshot = snapshot;
@@ -123,40 +124,12 @@ public sealed partial class ProxyPage : UserControl
                 IsEnabled = HasCapability(EndpointCapability.TestDelay)
                     && snapshot.Core.State == CoreState.Running
                     && group.Members.Count > 0
-                    && !_testingGroups.Contains(group.Name)
+                    && _expectedCommandTarget is { } target && !_testingGroups.Contains((target, group.Name))
             };
             ToolTipService.SetToolTip(test, GetActionTooltip("ToolTipTestGroup", EndpointCapability.TestDelay));
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(test, LocalizationService.Format("AutomationTestGroupFormat", group.Name));
-            test.Click += async (_, _) =>
-            {
-                if (!HasCapability(EndpointCapability.TestDelay))
-                {
-                    return;
-                }
-
-                if (!_testingGroups.Add(group.Name))
-                {
-                    return;
-                }
-
-                test.IsEnabled = false;
-                DelayText.Text = LocalizationService.Format("TestingGroupFormat", group.Name);
-                try
-                {
-                    IReadOnlyDictionary<string, int?> results = await _runtime.TestProxyGroupDelayAsync(group.Name);
-                    int available = results.Count(result => result.Value > 0);
-                    DelayText.Text = LocalizationService.Format("TestCompleteFormat", group.Name, available, results.Count - available);
-                }
-                catch (Exception exception) { DelayText.Text = LocalizationService.Format("TestFailedFormat", group.Name, ErrorSanitizer.Sanitize(exception)); }
-                finally
-                {
-                    _testingGroups.Remove(group.Name);
-                    if (_snapshot is not null)
-                    {
-                        RenderGroups(_snapshot);
-                    }
-                }
-            };
+            test.Click += async (_, _) => await TestGroupAsync(group.Name, test,
+                target => _runtime.TestProxyGroupDelayAsync(group.Name, target));
 
             StackPanel body = new StackPanel { Spacing = 4, Margin = new Thickness(4, 0, 4, 4) };
             ListView list = new ListView
@@ -350,6 +323,34 @@ public sealed partial class ProxyPage : UserControl
             : LocalizationService.Format("GroupCountFormat", snapshot.ProxyGroups.Count);
         NoResultsText.Visibility = searching && GroupsPanel.Children.Count == 0 && snapshot.ProxyGroups.Count > 0
             ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    internal async Task TestGroupAsync(string name, Button button,
+        Func<EndpointCommandTarget, Task<IReadOnlyDictionary<string, int?>>> request)
+    {
+        if (_expectedCommandTarget is not { } target || !HasCapability(EndpointCapability.TestDelay)
+            || !_testingGroups.Add((target, name))) { return; }
+        button.IsEnabled = false;
+        DelayText.Text = LocalizationService.Format("TestingGroupFormat", name);
+        try
+        {
+            IReadOnlyDictionary<string, int?> results = await request(target);
+            if (_expectedCommandTarget != target) { return; }
+            int available = results.Count(result => result.Value > 0);
+            DelayText.Text = LocalizationService.Format("TestCompleteFormat", name, available, results.Count - available);
+        }
+        catch (Exception exception)
+        {
+            if (_expectedCommandTarget == target)
+            {
+                DelayText.Text = LocalizationService.Format("TestFailedFormat", name, ErrorSanitizer.Sanitize(exception));
+            }
+        }
+        finally
+        {
+            _testingGroups.Remove((target, name));
+            if (_expectedCommandTarget == target && _snapshot is not null) { RenderGroups(_snapshot); }
+        }
     }
 
     private void RenderProviders(RuntimeSnapshot snapshot)

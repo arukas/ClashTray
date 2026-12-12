@@ -145,6 +145,34 @@ public sealed partial class MainWindow
             throw new InvalidOperationException("Connected remote controller actions did not recover.");
         }
 
+        string group = connectedController.ProxyGroups[0].Name;
+        TextBlock delay = (TextBlock)_proxyPage.FindName("DelayText");
+        TaskCompletionSource<IReadOnlyDictionary<string, int?>> old = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource<IReadOnlyDictionary<string, int?>> current = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task previousTest = _proxyPage.TestGroupAsync(group, connectedTestButton, target =>
+            target == new EndpointCommandTarget(remote.Id, 1) ? old.Task : throw new InvalidOperationException("Wrong target."));
+        connectedController = connectedController with { Generation = 2 };
+        UpdateAppSnapshot(remoteSnapshot with { ActiveController = connectedController });
+        Button CurrentTestButton() => (Button)((Grid)((StackPanel)((Border)connectedGroups.Children[0]).Child).Children[0]).Children[2];
+        if (!CurrentTestButton().IsEnabled || delay.Text.Length != 0)
+        {
+            throw new InvalidOperationException("New generation inherited a busy delay test.");
+        }
+        Task currentTest = _proxyPage.TestGroupAsync(group, CurrentTestButton(), target =>
+            target == new EndpointCommandTarget(remote.Id, 2) ? current.Task : throw new InvalidOperationException("Wrong target."));
+        old.SetException(new InvalidOperationException("Expired delay response"));
+        await previousTest;
+        if (CurrentTestButton().IsEnabled || delay.Text != LocalizationService.Format("TestingGroupFormat", group))
+        {
+            throw new InvalidOperationException("An expired test overwrote the current test.");
+        }
+        current.SetResult(new Dictionary<string, int?> { ["node"] = 20 });
+        await currentTest;
+        if (!CurrentTestButton().IsEnabled || delay.Text != LocalizationService.Format("TestCompleteFormat", group, 1, 0))
+        {
+            throw new InvalidOperationException("The current delay test did not complete.");
+        }
+
         EndpointCapability restrictedCapabilities = EndpointCapabilityDefaults.Remote
             & ~EndpointCapability.ObserveRules
             & ~EndpointCapability.ObserveProviders
