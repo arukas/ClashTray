@@ -8,15 +8,6 @@ internal sealed record ProxyDataResult(
     IReadOnlyList<ProxyGroup> Groups,
     IReadOnlyList<ProxyNode> Nodes);
 
-internal readonly record struct TrafficDataResult(bool Succeeded, TrafficSnapshot? Value);
-
-internal readonly record struct MemoryDataResult(bool Succeeded, long Value);
-
-internal readonly record struct ConnectionDataResult(
-    bool Succeeded,
-    IReadOnlyList<ConnectionInfo> Value,
-    ControllerListSummary? Summary = null);
-
 internal readonly record struct CoreBindingEpochs(
     long LifecycleEpoch,
     long ProcessGeneration,
@@ -36,13 +27,8 @@ internal delegate void ControllerFailureLogger(
     TimeSpan? elapsed);
 
 /// <summary>
-/// Owns the local controller data-ingestion pipeline: bounded per-endpoint
-/// readers with snapshot fallbacks, the aggregated optional-data refresh, and
-/// the scoped mode/proxy-selection refreshes applied after mutations. Every
-/// commit is guarded by the core binding epochs so results from a replaced
-/// core process or controller session are discarded instead of racing the new
-/// binding. The polling loop and core-health confirmation stay in
-/// <see cref="ClashTrayRuntime"/>.
+/// Commits local samples only while the core binding is current. Scoped mode
+/// and selection confirmations share the same refresh lock.
 /// </summary>
 internal sealed class RuntimeDataRefreshCoordinator
 {
@@ -94,98 +80,17 @@ internal sealed class RuntimeDataRefreshCoordinator
             return;
         }
 
-        bool includeProxies = (demand & ControllerDataDemand.Proxies) != 0;
-        bool includeMetrics = (demand & ControllerDataDemand.Metrics) != 0;
-        bool includeConnections = (demand & ControllerDataDemand.Connections) != 0;
-        bool includeRules = (demand & ControllerDataDemand.Rules) != 0;
-        bool includeProviders = (demand & ControllerDataDemand.Providers) != 0;
         CoreBindingEpochs epochs = _captureEpochs();
         await _dataRefreshLock.WaitAsync(cancellationToken);
         try
         {
-            if (!IsCurrentBinding(api, epochs))
-            {
-                return;
-            }
+            if (!IsCurrentBinding(api, epochs)) { return; }
+            ControllerSamples samples = await ReadSamplesAsync(api, demand, cancellationToken);
+            if (!IsCurrentBinding(api, epochs)) { return; }
 
-            Task<ProxyDataResult> proxyTask = includeProxies
-                ? TryGetProxyDataAsync(api, cancellationToken)
-                : Task.FromResult(new ProxyDataResult(false, [], []));
-            Task<TrafficDataResult> trafficTask = includeMetrics
-                ? TryGetTrafficSnapshotAsync(api, cancellationToken)
-                : Task.FromResult(default(TrafficDataResult));
-            Task<MemoryDataResult> memoryTask = includeMetrics
-                ? TryGetMemoryAsync(api, cancellationToken)
-                : Task.FromResult(default(MemoryDataResult));
-            Task<ConnectionDataResult> connectionsTask = includeConnections
-                ? TryGetConnectionDataAsync(api, cancellationToken)
-                : Task.FromResult(new ConnectionDataResult(false, []));
-            Task<ControllerListData<RuleInfo>> rulesTask = includeRules
-                ? TryGetRulesAsync(api, cancellationToken)
-                : Task.FromResult(new ControllerListData<RuleInfo>([], null));
-            Task<(IReadOnlyList<ProviderStatus> Providers, IReadOnlyList<ProviderStatus> RuleProviders)> providersTask =
-                includeProviders
-                    ? TryGetProvidersAsync(api, cancellationToken)
-                    : Task.FromResult<(IReadOnlyList<ProviderStatus> Providers, IReadOnlyList<ProviderStatus> RuleProviders)>(
-                        ([], []));
-            await Task.WhenAll(proxyTask, trafficTask, memoryTask, connectionsTask, rulesTask, providersTask);
-
-            if (!IsCurrentBinding(api, epochs))
-            {
-                return;
-            }
-
-            ProxyDataResult proxyData = await proxyTask;
-            TrafficDataResult trafficData = await trafficTask;
-            MemoryDataResult memoryData = await memoryTask;
-            ConnectionDataResult connectionData = await connectionsTask;
-            ControllerListData<RuleInfo> rulesData = await rulesTask;
-            (IReadOnlyList<ProviderStatus> Providers, IReadOnlyList<ProviderStatus> RuleProviders) providerData = await providersTask;
-            TrafficSnapshot? traffic = trafficData.Value;
             bool committed = _stateStore.TryUpdate(
-                snapshot => snapshot.Core.State == CoreState.Running
-                    && IsCurrentBinding(api, epochs),
-                snapshot =>
-                {
-                    CoreStatus currentCore = snapshot.Core;
-                    return snapshot with
-                    {
-                        Core = currentCore with
-                        {
-                            UploadBytes = traffic?.UploadBytes ?? currentCore.UploadBytes,
-                            DownloadBytes = traffic?.DownloadBytes ?? currentCore.DownloadBytes,
-                            UploadBytesPerSecond = traffic?.UploadBytesPerSecond ?? currentCore.UploadBytesPerSecond,
-                            DownloadBytesPerSecond = traffic?.DownloadBytesPerSecond ?? currentCore.DownloadBytesPerSecond,
-                            TrafficAvailable = includeMetrics ? trafficData.Succeeded : currentCore.TrafficAvailable,
-                            ConnectionCount = connectionData.Succeeded
-                                ? connectionData.Summary?.ReportedCount ?? connectionData.Value.Count
-                                : currentCore.ConnectionCount,
-                            MemoryBytes = includeMetrics ? memoryData.Value : currentCore.MemoryBytes,
-                            MemoryAvailable = includeMetrics ? memoryData.Succeeded : currentCore.MemoryAvailable
-                        },
-                        ProxyGroups = proxyData.Succeeded
-                            ? SnapshotDataComparer.ReuseIfEqual(snapshot.ProxyGroups, proxyData.Groups, SnapshotDataComparer.ProxyGroupsEqual)
-                            : snapshot.ProxyGroups,
-                        ProxyNodes = proxyData.Succeeded
-                            ? SnapshotDataComparer.ReuseIfEqual(snapshot.ProxyNodes, proxyData.Nodes, SnapshotDataComparer.ProxyNodesEqual)
-                            : snapshot.ProxyNodes,
-                        Connections = connectionData.Succeeded
-                            ? SnapshotDataComparer.ReuseIfEqual(snapshot.Connections, connectionData.Value)
-                            : snapshot.Connections,
-                        ConnectionsSummary = connectionData.Succeeded ? connectionData.Summary : snapshot.ConnectionsSummary,
-                        RulesSummary = includeRules ? rulesData.Summary : snapshot.RulesSummary,
-                        Rules = includeRules
-                            ? SnapshotDataComparer.ReuseIfEqual(snapshot.Rules, rulesData.Items)
-                            : snapshot.Rules,
-                        Providers = includeProviders
-                            ? SnapshotDataComparer.ReuseIfEqual(snapshot.Providers, providerData.Providers)
-                            : snapshot.Providers,
-                        RuleProviders = includeProviders
-                            ? SnapshotDataComparer.ReuseIfEqual(snapshot.RuleProviders, providerData.RuleProviders)
-                            : snapshot.RuleProviders
-                    };
-                },
-                out _);
+                snapshot => snapshot.Core.State == CoreState.Running && IsCurrentBinding(api, epochs),
+                snapshot => ApplySamples(snapshot, samples), out _);
             if (committed)
             {
                 await _requestThrottledPublish(cancellationToken);
@@ -195,6 +100,38 @@ internal sealed class RuntimeDataRefreshCoordinator
         {
             _dataRefreshLock.Release();
         }
+    }
+
+    private static RuntimeSnapshot ApplySamples(RuntimeSnapshot snapshot, ControllerSamples samples)
+    {
+        CoreStatus core = snapshot.Core;
+        TrafficSnapshot? traffic = samples.Traffic?.Value;
+        (IReadOnlyList<ProxyGroup> groups, IReadOnlyList<ProxyNode> nodes) = samples.Proxies is { Succeeded: true } result
+            ? result.Value : (snapshot.ProxyGroups, snapshot.ProxyNodes);
+        ControllerListData<ConnectionInfo>? connections = samples.Connections?.Value;
+        ControllerListData<RuleInfo>? rules = samples.Rules?.Value;
+        return snapshot with
+        {
+            Core = core with
+            {
+                UploadBytes = traffic?.UploadBytes ?? core.UploadBytes,
+                DownloadBytes = traffic?.DownloadBytes ?? core.DownloadBytes,
+                UploadBytesPerSecond = traffic?.UploadBytesPerSecond ?? core.UploadBytesPerSecond,
+                DownloadBytesPerSecond = traffic?.DownloadBytesPerSecond ?? core.DownloadBytesPerSecond,
+                TrafficAvailable = samples.Traffic?.Succeeded ?? core.TrafficAvailable,
+                ConnectionCount = samples.ConnectionCount ?? core.ConnectionCount,
+                MemoryBytes = samples.Memory?.Value ?? core.MemoryBytes,
+                MemoryAvailable = samples.Memory?.Succeeded ?? core.MemoryAvailable
+            },
+            ProxyGroups = SnapshotDataComparer.ReuseIfEqual(snapshot.ProxyGroups, groups, SnapshotDataComparer.ProxyGroupsEqual),
+            ProxyNodes = SnapshotDataComparer.ReuseIfEqual(snapshot.ProxyNodes, nodes, SnapshotDataComparer.ProxyNodesEqual),
+            Connections = SnapshotDataComparer.ReuseIfEqual(snapshot.Connections, connections?.Items ?? snapshot.Connections),
+            ConnectionsSummary = connections is null ? snapshot.ConnectionsSummary : connections.Summary,
+            Rules = SnapshotDataComparer.ReuseIfEqual(snapshot.Rules, rules?.Items ?? snapshot.Rules),
+            RulesSummary = rules is null ? snapshot.RulesSummary : rules.Summary,
+            Providers = SnapshotDataComparer.ReuseIfEqual(snapshot.Providers, samples.Providers?.Value ?? snapshot.Providers),
+            RuleProviders = SnapshotDataComparer.ReuseIfEqual(snapshot.RuleProviders, samples.RuleProviders?.Value ?? snapshot.RuleProviders)
+        };
     }
 
     internal async Task<ProxyMode> RefreshModeSnapshotAsync(
@@ -250,76 +187,29 @@ internal sealed class RuntimeDataRefreshCoordinator
 
     internal async Task<ProxyDataResult> TryGetProxyDataAsync(MihomoApiClient api, CancellationToken cancellationToken)
     {
-        ControllerResourceRead<(IReadOnlyList<ProxyGroup> Groups, IReadOnlyList<ProxyNode> Nodes)> result =
-            await ReadResourceAsync("代理数据刷新", "/proxies", () => api.GetProxiesAsync(cancellationToken),
-                MihomoDataParser.ParseProxies,
-                () => (_stateStore.Snapshot.ProxyGroups, _stateStore.Snapshot.ProxyNodes), cancellationToken).ConfigureAwait(false);
-        return new(result.Succeeded, result.Value.Groups, result.Value.Nodes);
+        ControllerSamples samples = await ReadSamplesAsync(api, ControllerDataDemand.Proxies, cancellationToken).ConfigureAwait(false);
+        if (samples.Proxies is { Succeeded: true } result) { return new(true, result.Value.Groups, result.Value.Nodes); }
+        RuntimeSnapshot previous = _stateStore.Snapshot;
+        return new(false, previous.ProxyGroups, previous.ProxyNodes);
     }
 
-    internal async Task<TrafficDataResult> TryGetTrafficSnapshotAsync(MihomoApiClient api, CancellationToken cancellationToken)
+    private async Task<ControllerSamples> ReadSamplesAsync(MihomoApiClient api, ControllerDataDemand demand, CancellationToken cancellationToken)
     {
-        ControllerResourceRead<TrafficSnapshot?> result = await ReadResourceAsync<TrafficSnapshot?>(
-            "指标刷新", "/traffic", () => api.GetTrafficAsync(cancellationToken),
-            MihomoDataParser.ParseTraffic, static () => null, cancellationToken, measureDuration: true).ConfigureAwait(false);
-        return new(result.Succeeded, result.Value);
-    }
+        ControllerSamples samples = await ControllerResourceSampler.ReadBatchAsync(
+            api, demand, ControllerReadCancellationPolicy.PropagateRequested, cancellationToken).ConfigureAwait(false);
+        Log(samples.Proxies, "代理数据刷新", "/proxies");
+        Log(samples.Traffic, "指标刷新", "/traffic", true);
+        Log(samples.Memory, "指标刷新", "/memory", true);
+        Log(samples.Connections, "连接数据刷新", "/connections");
+        Log(samples.Rules, "规则数据刷新", "/rules");
+        Log(samples.Providers, "Provider 数据刷新", "/providers/proxies");
+        Log(samples.RuleProviders, "Provider 数据刷新", "/providers/rules");
+        return samples;
 
-    internal async Task<MemoryDataResult> TryGetMemoryAsync(MihomoApiClient api, CancellationToken cancellationToken)
-    {
-        ControllerResourceRead<long> result = await ReadResourceAsync(
-            "指标刷新", "/memory", () => api.GetMemoryAsync(cancellationToken),
-            MihomoDataParser.ParseMemoryBytes, () => _stateStore.Snapshot.Core.MemoryBytes,
-            cancellationToken, measureDuration: true).ConfigureAwait(false);
-        return new(result.Succeeded, result.Value);
-    }
-
-    internal async Task<ConnectionDataResult> TryGetConnectionDataAsync(MihomoApiClient api, CancellationToken cancellationToken)
-    {
-        ControllerResourceRead<ControllerListData<ConnectionInfo>> result = await ReadResourceAsync(
-            "连接数据刷新", "/connections", () => api.GetConnectionsAsync(cancellationToken),
-            MihomoDataParser.ParseConnectionsWithSummary, () =>
-            {
-                RuntimeSnapshot previous = _stateStore.Snapshot;
-                return new(previous.Connections, previous.ConnectionsSummary);
-            }, cancellationToken).ConfigureAwait(false);
-        return new(result.Succeeded, result.Value.Items, result.Value.Summary);
-    }
-
-    internal async Task<ControllerListData<RuleInfo>> TryGetRulesAsync(MihomoApiClient api, CancellationToken cancellationToken)
-    {
-        ControllerResourceRead<ControllerListData<RuleInfo>> result = await ReadResourceAsync(
-            "规则数据刷新", "/rules", () => api.GetRulesAsync(cancellationToken),
-            MihomoDataParser.ParseRulesWithSummary, () =>
-            {
-                RuntimeSnapshot previous = _stateStore.Snapshot;
-                return new(previous.Rules, previous.RulesSummary);
-            }, cancellationToken).ConfigureAwait(false);
-        return result.Value;
-    }
-
-    internal async Task<(IReadOnlyList<ProviderStatus> Providers, IReadOnlyList<ProviderStatus> RuleProviders)> TryGetProvidersAsync(
-        MihomoApiClient api, CancellationToken cancellationToken)
-    {
-        (ControllerResourceRead<IReadOnlyList<ProviderStatus>> proxy, ControllerResourceRead<IReadOnlyList<ProviderStatus>> rule) = await ControllerResourceSampler.ReadProvidersAsync(api,
-            rules => rules ? _stateStore.Snapshot.RuleProviders : _stateStore.Snapshot.Providers, true, cancellationToken,
-            ControllerReadCancellationPolicy.PropagateRequested).ConfigureAwait(false);
-        if (proxy.Failure is Exception proxyError) { _failureLogger("Provider 数据刷新", "/providers/proxies", proxyError, 0, null); }
-        if (rule.Failure is Exception ruleError) { _failureLogger("Provider 数据刷新", "/providers/rules", ruleError, 0, null); }
-        return (proxy.Value, rule.Value);
-    }
-
-    private async Task<ControllerResourceRead<T>> ReadResourceAsync<T>(
-        string phase, string path, Func<Task<JsonDocument>> request, Func<JsonDocument, T> parse,
-        Func<T> fallback, CancellationToken cancellationToken, bool measureDuration = false)
-    {
-        ControllerResourceRead<T> result = await ControllerResourceSampler.ReadDocumentAsync(
-            request, parse, fallback, cancellationToken, ControllerReadCancellationPolicy.PropagateRequested).ConfigureAwait(false);
-        if (result.Failure is Exception failure)
+        void Log<T>(ControllerResourceRead<T>? result, string phase, string path, bool timed = false)
         {
-            _failureLogger(phase, path, failure, 0, measureDuration ? result.Elapsed : null);
+            if (result?.Failure is Exception error) { _failureLogger(phase, path, error, 0, timed ? result.Elapsed : null); }
         }
-        return result;
     }
 
     private bool IsCurrentBinding(MihomoApiClient api, CoreBindingEpochs epochs) =>

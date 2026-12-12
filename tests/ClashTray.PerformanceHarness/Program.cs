@@ -28,6 +28,12 @@ if (args.Contains("--refresh-paths", StringComparer.Ordinal))
     return;
 }
 
+if (args.Contains("--controller-refresh", StringComparer.Ordinal))
+{
+    ClashTray.PerformanceHarness.RefreshPathBenchmark.RunControllerRefresh();
+    return;
+}
+
 if (args.Contains("--listener-ownership", StringComparer.Ordinal))
 {
     ClashTray.PerformanceHarness.ListenerOwnershipBenchmark.Run();

@@ -18,6 +18,37 @@ public sealed class RuntimeDataRefreshCoordinatorTests
     }
 
     [TestMethod]
+    public async Task EveryDemandCombinationReadsExactlyTheRequestedResourcesInBothPipelines()
+    {
+        List<string> paths = [];
+        MihomoApiClient api = CreateApiClient(request =>
+        {
+            string path = request.RequestUri!.AbsolutePath;
+            paths.Add(path);
+            return OptionalResponse(path);
+        });
+        RuntimeDataRefreshCoordinator coordinator = CreateCoordinator(new(CreateSnapshot(CoreState.Running)),
+            static (_, _, _, _) => true, static (_, _, _, _, _) => { }, static () => { }, static () => { });
+        for (ControllerDataDemand demand = 0; demand <= ControllerDataDemand.All; demand++)
+        {
+            List<string> expected = [];
+            if (demand.HasFlag(ControllerDataDemand.Metrics)) { expected.AddRange(["/traffic", "/memory"]); }
+            if (demand.HasFlag(ControllerDataDemand.Proxies)) { expected.Add("/proxies"); }
+            if (demand.HasFlag(ControllerDataDemand.Connections)) { expected.Add("/connections"); }
+            if (demand.HasFlag(ControllerDataDemand.Rules)) { expected.Add("/rules"); }
+            if (demand.HasFlag(ControllerDataDemand.Providers)) { expected.AddRange(["/providers/proxies", "/providers/rules"]); }
+
+            paths.Clear();
+            await coordinator.RefreshOptionalDataAsync(api, CancellationToken.None, demand);
+            CollectionAssert.AreEquivalent(expected, paths, $"Local {demand}");
+            paths.Clear();
+            await MihomoControllerSnapshotReader.ReadWithDemandAsync(api, "test", "test", null, false, demand);
+            expected.Add("/configs");
+            CollectionAssert.AreEquivalent(expected, paths, $"Remote {demand}");
+        }
+    }
+
+    [TestMethod]
     public async Task SkippingOptionalDataPreservesConfirmedValuesAndAvailability()
     {
         List<string> paths = [];

@@ -7,6 +7,39 @@ namespace ClashTray.PerformanceHarness;
 
 internal static class RefreshPathBenchmark
 {
+    internal static void RunControllerRefresh()
+    {
+        using MetricHandler handler = new();
+        using HttpClient client = new(handler, disposeHandler: false);
+        MihomoApiClient api = new(client, new Uri("http://127.0.0.1:9090/"), string.Empty);
+        foreach (ControllerDataDemand demand in new[] { ControllerDataDemand.None, ControllerDataDemand.Metrics })
+        {
+            MihomoControllerSnapshotData? previous = null;
+            Measure($"controller/{demand}", 512, () =>
+            {
+                previous = MihomoControllerSnapshotReader.ReadWithDemandAsync(api, "test", "test", previous,
+                    includeLogs: false, demand).GetAwaiter().GetResult();
+                return previous.ErrorMessage is null && previous.Status.Mode == ProxyMode.Global
+                    ? (int)(previous.Status.MemoryBytes + previous.Status.UploadBytesPerSecond) : -1;
+            }, demand == ControllerDataDemand.None ? 0 : 45, includeWorkerAllocations: true);
+        }
+    }
+
+    private sealed class MetricHandler : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                Content = new StringContent(request.RequestUri!.AbsolutePath switch
+                {
+                    "/configs" => "{\"mode\":\"global\"}",
+                    "/traffic" => "{\"upTotal\":100,\"downTotal\":200,\"up\":3,\"down\":4}\n",
+                    "/memory" => "{\"inuse\":42}\n",
+                    _ => throw new InvalidOperationException("Unexpected request.")
+                })
+            });
+    }
+
     internal static void RunEndpointRows()
     {
         foreach (int count in new[] { 0, 8, 32 })
