@@ -49,6 +49,7 @@ public sealed partial class ClashTrayRuntime
         catch (Exception exception)
         {
             UpdateSubscriptionState(SubscriptionState.Failed, ErrorSanitizer.Sanitize(exception));
+            SubscriptionFailed?.Invoke(this, exception);
             throw;
         }
         finally
@@ -131,6 +132,7 @@ public sealed partial class ClashTrayRuntime
         catch (Exception exception)
         {
             UpdateSubscriptionState(SubscriptionState.Failed, ErrorSanitizer.Sanitize(exception));
+            SubscriptionFailed?.Invoke(this, exception);
             throw;
         }
         finally

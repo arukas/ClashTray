@@ -218,6 +218,9 @@ public sealed partial class MainWindow
         await Task.Delay(100);
         ToggleSwitch windows = (ToggleSwitch)page.FindName("StartWithWindowsSwitch");
         ToggleSwitch core = (ToggleSwitch)page.FindName("StartCoreSwitch");
+        ToggleSwitch reporting = (ToggleSwitch)page.FindName("ErrorReportingSwitch");
+        if (reporting.IsOn) { throw new InvalidOperationException("Error reporting must default to off."); }
+        reporting.IsOn = true;
         NumberBox port = (NumberBox)page.FindName("HttpPortBox");
         TextBox bypass = (TextBox)page.FindName("BypassListBox");
         ComboBox theme = (ComboBox)page.FindName("ThemeBox");
@@ -296,7 +299,7 @@ public sealed partial class MainWindow
         AppPaths paths = new(Path.Combine(directory, "user"), Path.Combine(directory, "service"));
         SettingsStore store = new(paths);
         AppSettings persisted = await store.LoadAsync();
-        if (!persisted.StartCoreAutomatically || persisted.StartWithWindows || persisted.HttpPort != draftPort
+        if (!persisted.ErrorReportingEnabled || !persisted.StartCoreAutomatically || persisted.StartWithWindows || persisted.HttpPort != draftPort
             || persisted.BypassList != "localhost;127.*;example.test")
         {
             throw new InvalidOperationException("Saved startup/core preferences and edited fields did not survive reload.");

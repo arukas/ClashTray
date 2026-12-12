@@ -12,6 +12,24 @@ public sealed class SettingsStoreTests
     private static readonly bool[] RemoveFile = [true, false];
 
     [TestMethod]
+    public async Task ErrorReportingRequiresOptInAndCanBeTurnedOffAgain()
+    {
+        await using TestFixtureDirectory fixture = new();
+        AppPaths paths = new(Path.Combine(fixture.Root, "local"), Path.Combine(fixture.Root, "service"));
+        SettingsStore store = new(paths);
+        await File.WriteAllTextAsync(paths.SettingsFile, "{\"schemaVersion\":4}");
+        AppSettings original = await store.LoadAsync();
+        Assert.IsFalse(original.ErrorReportingEnabled);
+        AppSettingsPatch optIn = AppSettingsPatch.Diff(original, original with { ErrorReportingEnabled = true });
+        Assert.IsFalse(optIn.IsEmpty);
+        await store.SaveAsync(optIn.Apply(original));
+        AppSettings enabled = await store.LoadAsync();
+        Assert.IsTrue(enabled.ErrorReportingEnabled);
+        await store.SaveAsync(AppSettingsPatch.Diff(enabled, original).Apply(enabled));
+        Assert.IsFalse((await store.LoadAsync()).ErrorReportingEnabled);
+    }
+
+    [TestMethod]
     public async Task EarlyLanguageAndFullSettingsUseTheSameCaseAndLastValueRules()
     {
         string root = TestFixtureDirectory.Create();

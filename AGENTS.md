@@ -257,7 +257,7 @@ Do not build every screen as a static shell before proving the end-to-end core p
 - Do not swallow exceptions. Convert expected failures into typed results and actionable user-visible errors.
 - Avoid adding dependencies for functionality available reliably in the .NET or Windows SDK.
 - Pin dependency versions through central package management once the solution exists.
-- Do not add telemetry, analytics, crash upload, advertisements, or account systems unless the user explicitly requests them.
+- Desktop Sentry error reporting is opt-in and disabled by default. Rebuild events from operation, error category and code, app version and application stack frames. Replace raw exception text, subscription links and node information before transmission. Keep service and core logs local. Do not add other telemetry, analytics, crash upload, advertisements, or account systems unless the user explicitly requests them.
 
 ## Testing and completion rules
 

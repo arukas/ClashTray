@@ -14,6 +14,7 @@ public partial class App : Application, IAsyncDisposable
     private TrayIconService? _trayIcon;
     private readonly ClashTrayRuntime _runtime;
     private readonly ShutdownCoordinator _shutdownCoordinator;
+    internal DesktopErrorReporter Errors { get; }
 #if DEBUG
     private readonly string? _smokeDirectory;
 #endif
@@ -57,8 +58,12 @@ public partial class App : Application, IAsyncDisposable
                 _mainWindow?.Close();
                 Environment.Exit(_shutdownResult?.IsFullyClean == true ? 0 : 2);
             });
+        Errors = new DesktopErrorReporter(() => smokeDirectory is null && _runtime.Settings.ErrorReportingEnabled);
+        _runtime.SubscriptionFailed += OnSubscriptionFailed;
+        AppDomain.CurrentDomain.UnhandledException += OnProcessFailure;
         UnhandledException += (_, e) =>
         {
+            Errors.Capture(e.Exception, DesktopOperation.Unhandled);
             BoundedDiagnosticWriter.TryWriteException(GetDiagnosticDirectory(), e.Exception);
         };
 
@@ -78,6 +83,14 @@ public partial class App : Application, IAsyncDisposable
 #endif
 
         InitializeComponent();
+    }
+
+    private void OnSubscriptionFailed(object? sender, Exception exception) =>
+        Errors.Capture(exception, DesktopOperation.Subscription);
+
+    private void OnProcessFailure(object sender, System.UnhandledExceptionEventArgs args)
+    {
+        if (args.ExceptionObject is Exception exception) { Errors.Capture(exception, DesktopOperation.Unhandled); }
     }
 
     protected override void OnLaunched(LaunchActivatedEventArgs args)
@@ -225,6 +238,9 @@ public partial class App : Application, IAsyncDisposable
         _disposed = true;
         _instanceCoordinator.ActivationRequested -= OnActivationRequested;
         _runtime.AppSnapshotChanged -= OnAppSnapshotChanged;
+        _runtime.SubscriptionFailed -= OnSubscriptionFailed;
+        AppDomain.CurrentDomain.UnhandledException -= OnProcessFailure;
+        await Errors.DisposeAsync();
 
         lock (_snapshotDispatchGate)
         {
@@ -421,6 +437,7 @@ public partial class App : Application, IAsyncDisposable
     private void ShowCommandError(Exception exception)
     {
         ArgumentNullException.ThrowIfNull(exception);
+        Errors.Capture(exception, DesktopOperation.Command);
         string message = exception switch
         {
             OperationBusyException => LocalizationService.Get("OperationBusy"),

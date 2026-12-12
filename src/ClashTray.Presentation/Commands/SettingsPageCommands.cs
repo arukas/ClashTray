@@ -12,7 +12,7 @@ internal sealed record PageCommandResult(bool Admitted, bool Succeeded, string? 
     public bool CanPresent => PresentationOwner?.CanPresent(PageGeneration) == true && (IsCurrent?.Invoke() ?? true);
 }
 
-internal sealed class PageCommandRunner
+internal sealed class PageCommandRunner(Action<Exception>? reportError = null)
 {
     private int _busy;
     private long _pageGeneration;
@@ -34,19 +34,22 @@ internal sealed class PageCommandRunner
             return new(true, true, null, this, generation);
         }
         catch (Exception exception)
-        { return new(true, false, ErrorSanitizer.Sanitize(exception), this, generation); }
+        {
+            reportError?.Invoke(exception);
+            return new(true, false, ErrorSanitizer.Sanitize(exception), this, generation);
+        }
         finally { Volatile.Write(ref _busy, 0); }
     }
 }
 
 [SuppressMessage("Performance", "CA1812:Avoid uninstantiated internal classes", Justification = "Instantiated by SettingsPage in the App assembly; tests reference this production assembly without WinUI.")]
-internal sealed class SettingsPageCommands(ClashTrayRuntime runtime)
+internal sealed class SettingsPageCommands(ClashTrayRuntime runtime, Action<Exception>? reportError = null)
 {
-    public PageCommandRunner Settings { get; } = new();
-    public PageCommandRunner Network { get; } = new();
-    public PageCommandRunner Maintenance { get; } = new();
-    public PageCommandRunner Endpoints { get; } = new();
-    public PageCommandRunner NetworkRules { get; } = new();
+    public PageCommandRunner Settings { get; } = new(reportError);
+    public PageCommandRunner Network { get; } = new(reportError);
+    public PageCommandRunner Maintenance { get; } = new(reportError);
+    public PageCommandRunner Endpoints { get; } = new(reportError);
+    public PageCommandRunner NetworkRules { get; } = new(reportError);
     public void Activate() { Settings.Activate(); Network.Activate(); Maintenance.Activate(); Endpoints.Activate(); NetworkRules.Activate(); }
     public void Deactivate() { Settings.Deactivate(); Network.Deactivate(); Maintenance.Deactivate(); Endpoints.Deactivate(); NetworkRules.Deactivate(); }
     public Task<PageCommandResult> SaveAsync(AppSettingsPatch patch) => Settings.RunAsync(() => runtime.UpdateSettingsAsync(patch, reconcileStartup: true));

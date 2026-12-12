@@ -257,6 +257,7 @@ public sealed partial class MainWindow
         }
         catch (Exception exception)
         {
+            if (selected.SubscriptionUri is null) { _app.Errors.Capture(exception, DesktopOperation.Configuration); }
             string message = ErrorSanitizer.Sanitize(exception);
             Feedback(LocalizationService.Format("RefreshFailedFormat", message));
             ShowError(message);
@@ -313,6 +314,7 @@ public sealed partial class MainWindow
         }
         catch (Exception exception)
         {
+            _app.Errors.Capture(exception, DesktopOperation.Configuration);
             ShowError(exception.Message);
         }
         finally

@@ -90,6 +90,8 @@ dotnet test ClashTray.sln --configuration Debug --property:Platform=x64 --no-bui
 
 桌面 App 负责 WinUI 3 面板、托盘、每用户设置、订阅、System Proxy 和 loopback REST/WebSocket 客户端。Windows Service 负责需要提升权限的核心生命周期和 TUN 操作，并通过受限命名管道接受白名单命令。Mihomo 始终作为独立进程运行，External Controller 默认只监听 `127.0.0.1`。
 
+「设置」中的「向 Sentry 发送错误报告」默认关闭，勾选并保存后生效。报告包含应用版本、操作、异常类型、错误码和应用内调用栈。原始错误文本统一替换为 `[redacted]`，订阅链接、节点信息、配置、连接和日志留在本机。自行构建时可设置 `SENTRY_DSN` 指定接收项目，正式构建使用发布工作流中的公开客户端 DSN。
+
 用户数据位于 `%LOCALAPPDATA%\ClashTray`，服务运行数据位于 `%PROGRAMDATA%\ClashTray`。控制器密钥使用 Windows 保护存储；配置、订阅 URL、授权头和代理凭据不会写入日志。运行时的连接、流量和日志缓冲区都有上限，避免异常核心耗尽 UI 内存。
 
 ## 规划

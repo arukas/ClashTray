@@ -27,4 +27,5 @@ public sealed record AppSettings(
     bool NakhimovUnlocked = false,
     string Language = "system",
     string TunStack = "configuration",
-    ControllerPortConflictPolicy ControllerPortConflictPolicy = ControllerPortConflictPolicy.AutomaticFallback);
+    ControllerPortConflictPolicy ControllerPortConflictPolicy = ControllerPortConflictPolicy.AutomaticFallback,
+    bool ErrorReportingEnabled = false);

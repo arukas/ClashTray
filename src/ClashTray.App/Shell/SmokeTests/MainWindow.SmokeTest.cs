@@ -33,6 +33,31 @@ public sealed partial class MainWindow
 
     private void UpdateSnapshot(RuntimeSnapshot snapshot) => RenderSnapshot(CreateLocalSmokeContext(snapshot));
     private static readonly JsonSerializerOptions DiagnosticJsonOptions = new() { WriteIndented = true };
+
+    private static void VerifyErrorReportRedaction()
+    {
+        try
+        {
+            throw new HttpRequestException(HttpRequestError.SecureConnectionError,
+                "https://private.invalid/path-key?token=secret Node-ZZ 192.0.2.1:443",
+                new InvalidOperationException("Node-ZZ"));
+        }
+        catch (HttpRequestException exception)
+        {
+            exception.Data["address"] = "private.invalid";
+            using MemoryStream stream = new();
+            using (Utf8JsonWriter writer = new(stream))
+            {
+                DesktopErrorReporter.CreateEvent(exception, DesktopOperation.Subscription).WriteTo(writer, null);
+            }
+            string report = System.Text.Encoding.UTF8.GetString(stream.ToArray());
+            string[] privateValues = ["private.invalid", "path-key", "secret", "Node-ZZ", "192.0.2.1", "ClashTray\\\\src"];
+            if (privateValues.Any(value => report.Contains(value, StringComparison.OrdinalIgnoreCase))
+                || !report.Contains("SecureConnectionError", StringComparison.Ordinal)
+                || !report.Contains(nameof(VerifyErrorReportRedaction), StringComparison.Ordinal))
+            { throw new InvalidOperationException("The error report did not satisfy the privacy or stack frame requirements."); }
+        }
+    }
     private bool _capturingSyntheticSmoke;
     // Explicit developer-only smoke mode. Uses synthetic data, isolated storage,
     // no core initialization, no tray registration, and no network changes.
@@ -40,6 +65,7 @@ public sealed partial class MainWindow
     {
         Directory.CreateDirectory(directory);
         _capturingSyntheticSmoke = true;
+        VerifyErrorReportRedaction();
         if (_proxyPage is null || _rulesPage is not null || _connectionsPage is not null || _logsPage is not null || _settingsPage is not null)
         {
             throw new InvalidOperationException("Only the default page should be constructed at startup.");

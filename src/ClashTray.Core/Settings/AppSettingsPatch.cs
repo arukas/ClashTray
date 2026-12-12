@@ -39,7 +39,8 @@ public sealed record AppSettingsPatch(
     SettingPatchValue<bool> DisconnectConnectionsAfterProxySwitch = default,
     SettingPatchValue<bool> NakhimovUnlocked = default,
     SettingPatchValue<string> Language = default,
-    SettingPatchValue<string> TunStack = default)
+    SettingPatchValue<string> TunStack = default,
+    SettingPatchValue<bool> ErrorReportingEnabled = default)
 {
     private static readonly AppSettingsPatch Empty = new();
 
@@ -64,7 +65,8 @@ public sealed record AppSettingsPatch(
         && !DisconnectConnectionsAfterProxySwitch.IsSpecified
         && !NakhimovUnlocked.IsSpecified
         && !Language.IsSpecified
-        && !TunStack.IsSpecified;
+        && !TunStack.IsSpecified
+        && !ErrorReportingEnabled.IsSpecified;
 
     public AppSettings Apply(AppSettings latest)
     {
@@ -91,7 +93,8 @@ public sealed record AppSettingsPatch(
             DisconnectConnectionsAfterProxySwitch = DisconnectConnectionsAfterProxySwitch.Merge(latest.DisconnectConnectionsAfterProxySwitch),
             NakhimovUnlocked = NakhimovUnlocked.Merge(latest.NakhimovUnlocked),
             Language = Language.Merge(latest.Language),
-            TunStack = TunStack.Merge(latest.TunStack)
+            TunStack = TunStack.Merge(latest.TunStack),
+            ErrorReportingEnabled = ErrorReportingEnabled.Merge(latest.ErrorReportingEnabled)
         };
     }
 
@@ -127,7 +130,8 @@ public sealed record AppSettingsPatch(
                 proposed.DisconnectConnectionsAfterProxySwitch, DisconnectConnectionsAfterProxySwitch),
             Changed(baseline.NakhimovUnlocked, proposed.NakhimovUnlocked, NakhimovUnlocked),
             Changed(baseline.Language, proposed.Language, Language),
-            Changed(baseline.TunStack, proposed.TunStack, TunStack));
+            Changed(baseline.TunStack, proposed.TunStack, TunStack),
+            Changed(baseline.ErrorReportingEnabled, proposed.ErrorReportingEnabled, ErrorReportingEnabled));
     }
 
     private static SettingPatchValue<T> Changed<T>(T baseline, T proposed, SettingPatchValue<T> previous) =>

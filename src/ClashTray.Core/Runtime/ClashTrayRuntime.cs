@@ -299,6 +299,8 @@ public sealed partial class ClashTrayRuntime : IAsyncDisposable
 
     public event EventHandler<AppSnapshot>? AppSnapshotChanged;
 
+    public event EventHandler<Exception>? SubscriptionFailed;
+
     private void Publish() => Publish(includeRuntime: true);
 
     private void PublishAppSnapshot() => Publish(includeRuntime: false);

@@ -136,6 +136,8 @@ Start the core to see proxy groups and nodes here.</value></data>
   <data name="RunModeHeader.Text" xml:space="preserve"><value>Behavior</value></data>
   <data name="NetworkConfigurationHeader.Text" xml:space="preserve"><value>Network configuration</value></data>
   <data name="StartWithWindowsSwitch.Header" xml:space="preserve"><value>Start with Windows</value></data>
+  <data name="ErrorReportingSwitch.Header" xml:space="preserve"><value>Send error reports to Sentry</value></data>
+  <data name="ErrorReportingHint.Text" xml:space="preserve"><value>Applies after saving. Reports include the app version, operation, error type and stack frames. Subscription URLs, node details and original error text are redacted.</value></data>
   <data name="StartCoreSwitch.Header" xml:space="preserve"><value>Start the core automatically</value></data>
   <data name="AllowLanSwitch.Header" xml:space="preserve"><value>Allow LAN connections</value></data>
   <data name="Ipv6Switch.Header" xml:space="preserve"><value>Enable IPv6</value></data>

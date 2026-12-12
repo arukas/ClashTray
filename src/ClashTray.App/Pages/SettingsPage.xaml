@@ -19,6 +19,8 @@
                 <ToggleSwitch x:Name="StartCoreSwitch" x:Uid="StartCoreSwitch" />
                 <ToggleSwitch x:Name="DisconnectAfterProxySwitch" x:Uid="DisconnectAfterProxySwitch" />
                 <TextBlock x:Uid="DisconnectAfterProxySwitchHint" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" FontSize="12" Margin="0,2,0,0" />
+                <ToggleSwitch x:Name="ErrorReportingSwitch" x:Uid="ErrorReportingSwitch" />
+                <TextBlock x:Uid="ErrorReportingHint" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" FontSize="12" />
                 <TextBlock x:Uid="SubscriptionRefreshHeader" FontWeight="SemiBold" Margin="0,6,0,0" />
                 <NumberBox ValidationMode="Disabled" x:Name="SubscriptionRefreshHoursBox" x:Uid="SubscriptionRefreshHoursBox" Minimum="1" Maximum="168" SmallChange="1" Value="24" />
                 <TextBlock x:Name="StartupStatusText" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" FontSize="12" />

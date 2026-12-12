@@ -57,6 +57,8 @@ internal sealed class SettingsFileDto
 
     public string TunStack { get; set; } = "configuration";
 
+    public bool ErrorReportingEnabled { get; set; }
+
     public bool DisconnectConnectionsAfterProxySwitch { get; set; }
 
     public bool NakhimovUnlocked { get; set; }
@@ -92,6 +94,7 @@ internal sealed class SettingsFileDto
             SystemProxyEnabled = settings.SystemProxyEnabled,
             TunEnabled = settings.TunEnabled,
             TunStack = settings.TunStack,
+            ErrorReportingEnabled = settings.ErrorReportingEnabled,
             DisconnectConnectionsAfterProxySwitch = settings.DisconnectConnectionsAfterProxySwitch,
             NakhimovUnlocked = settings.NakhimovUnlocked,
             Language = settings.Language,
@@ -122,5 +125,6 @@ internal sealed class SettingsFileDto
         NakhimovUnlocked: NakhimovUnlocked,
         Language: Language,
         TunStack: TunStack,
+        ErrorReportingEnabled: ErrorReportingEnabled,
         ControllerPortConflictPolicy: ControllerPortConflictPolicy);
 }

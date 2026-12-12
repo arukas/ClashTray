@@ -23,8 +23,10 @@ public sealed partial class SettingsPage : UserControl
     {
         ArgumentNullException.ThrowIfNull(runtime);
         _runtime = runtime;
-        _commands = new(runtime);
+        DesktopErrorReporter errors = ((App)Application.Current).Errors;
+        _commands = new(runtime, exception => errors.Capture(exception, DesktopOperation.Settings));
         InitializeComponent();
+        ErrorReportingSwitch.IsEnabled = DesktopErrorReporter.IsConfigured;
         RestoreSystemProxyButton.Content = LocalizationService.Get("MenuRestoreSystemProxy");
         EndpointSection.Initialize(runtime, _commands);
         ProviderSection.Initialize(_commands);
@@ -241,6 +243,7 @@ public sealed partial class SettingsPage : UserControl
         {
             StartWithWindows = StartWithWindowsSwitch.IsOn,
             StartCoreAutomatically = StartCoreSwitch.IsOn,
+            ErrorReportingEnabled = ErrorReportingSwitch.IsOn,
             AllowLan = AllowLanSwitch.IsOn,
             Ipv6 = Ipv6Switch.IsOn,
             TcpConcurrent = TcpConcurrentSwitch.IsOn,
@@ -289,6 +292,7 @@ public sealed partial class SettingsPage : UserControl
         AppSettings settings = _edit.Values;
         SetSwitch(StartWithWindowsSwitch, settings.StartWithWindows);
         SetSwitch(StartCoreSwitch, settings.StartCoreAutomatically);
+        SetSwitch(ErrorReportingSwitch, settings.ErrorReportingEnabled);
         SetSwitch(AllowLanSwitch, settings.AllowLan);
         SetSwitch(Ipv6Switch, settings.Ipv6);
         SetSwitch(TcpConcurrentSwitch, settings.TcpConcurrent);
