@@ -122,7 +122,7 @@
                                 <StackPanel Width="310" Spacing="10">
                                     <TextBlock x:Uid="ConfigManagementTitle" FontSize="18" FontWeight="SemiBold"/>
                                     <Grid ColumnSpacing="6">
-                                        <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                        <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                                         <ComboBox x:Name="ConfigurationsComboBox" x:Uid="ConfigurationsComboBox" HorizontalAlignment="Stretch" SelectionChanged="ConfigurationsComboBox_SelectionChanged">
                                             <ComboBox.ItemTemplate>
                                                 <DataTemplate xmlns:local="using:ClashTray.App" x:DataType="local:ConfigurationChoice">
@@ -130,9 +130,11 @@
                                                 </DataTemplate>
                                             </ComboBox.ItemTemplate>
                                         </ComboBox>
-                                        <Button Grid.Column="1" x:Name="EditSubscriptionButton" x:Uid="EditSubscriptionButton" IsEnabled="False" Click="EditSubscriptionButton_Click"/>
+                                        <Button Grid.Column="1" x:Name="RefreshSubscriptionButton" IsEnabled="False" Click="RefreshConfigurationButton_Click"/>
+                                        <Button Grid.Column="2" x:Name="EditSubscriptionButton" x:Uid="EditSubscriptionButton" IsEnabled="False" Click="EditSubscriptionButton_Click"/>
                                     </Grid>
                                     <StackPanel x:Name="SubscriptionSchedulePanel" Spacing="2" Visibility="Collapsed">
+                                        <TextBlock x:Name="RefreshFeedback" AutomationProperties.LiveSetting="Polite" TextWrapping="Wrap" Visibility="Collapsed"/>
                                         <TextBlock x:Name="SubscriptionScheduleText" FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
                                         <TextBlock x:Name="SubscriptionFailureText" FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource SystemFillColorCriticalBrush}"/>
                                     </StackPanel>
@@ -141,11 +143,7 @@
                                         <Button x:Uid="ImportLocalButton" Click="ImportLocalButton_Click" HorizontalAlignment="Stretch"/>
                                         <Button Grid.Column="1" x:Uid="ImportSubscriptionButton" Click="ImportSubscriptionButton_Click" HorizontalAlignment="Stretch"/>
                                     </Grid>
-                                    <Grid ColumnSpacing="6">
-                                        <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
-                                        <Button x:Uid="ReloadConfigButton" Click="RefreshConfigurationButton_Click" HorizontalAlignment="Stretch"/>
-                                        <Button Grid.Column="1" x:Uid="DeleteConfigButton" Click="DeleteConfigurationButton_Click" HorizontalAlignment="Stretch"/>
-                                    </Grid>
+                                    <Button x:Uid="DeleteConfigButton" Click="DeleteConfigurationButton_Click" HorizontalAlignment="Stretch"/>
                                 </StackPanel>
                             </Flyout>
                         </Button.Flyout>

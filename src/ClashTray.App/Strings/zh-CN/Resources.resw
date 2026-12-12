@@ -54,7 +54,10 @@
   <data name="ConfigurationsComboBox.PlaceholderText" xml:space="preserve"><value>选择配置</value></data>
   <data name="ImportLocalButton.Content" xml:space="preserve"><value>导入 YAML</value></data>
   <data name="ImportSubscriptionButton.Content" xml:space="preserve"><value>添加订阅</value></data>
-  <data name="ReloadConfigButton.Content" xml:space="preserve"><value>重新加载</value></data>
+  <data name="ReloadLocalConfig" xml:space="preserve"><value>重新加载</value></data>
+  <data name="RefreshSubscription" xml:space="preserve"><value>刷新</value></data>
+  <data name="RefreshingSubscription" xml:space="preserve"><value>正在刷新订阅…</value></data>
+  <data name="SubscriptionRefreshed" xml:space="preserve"><value>订阅已刷新</value></data>
   <data name="DeleteConfigButton.Content" xml:space="preserve"><value>删除配置</value></data>
   <data name="ConfigRowLabel.Text" xml:space="preserve"><value>配置</value></data>
   <data name="ConfigurationText.Text" xml:space="preserve"><value>导入配置</value></data>

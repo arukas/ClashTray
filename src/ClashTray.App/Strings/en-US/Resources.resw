@@ -54,7 +54,10 @@
   <data name="ConfigurationsComboBox.PlaceholderText" xml:space="preserve"><value>Select a configuration</value></data>
   <data name="ImportLocalButton.Content" xml:space="preserve"><value>Import YAML</value></data>
   <data name="ImportSubscriptionButton.Content" xml:space="preserve"><value>Add subscription</value></data>
-  <data name="ReloadConfigButton.Content" xml:space="preserve"><value>Reload</value></data>
+  <data name="ReloadLocalConfig" xml:space="preserve"><value>Reload</value></data>
+  <data name="RefreshSubscription" xml:space="preserve"><value>Refresh</value></data>
+  <data name="RefreshingSubscription" xml:space="preserve"><value>Refreshing subscription…</value></data>
+  <data name="SubscriptionRefreshed" xml:space="preserve"><value>Subscription refreshed</value></data>
   <data name="DeleteConfigButton.Content" xml:space="preserve"><value>Delete</value></data>
   <data name="ConfigRowLabel.Text" xml:space="preserve"><value>Configuration</value></data>
   <data name="ConfigurationText.Text" xml:space="preserve"><value>Import a configuration</value></data>

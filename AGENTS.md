@@ -138,7 +138,7 @@ Unless the user explicitly selects a smaller prototype or the advanced scope, im
 - `allow-lan`, IPv6, TCP concurrent, and log-level settings.
 - Clear DNS and FakeIP cache actions.
 - Geo database update action.
-- Scheduled subscription refresh. The Edit button beside the configuration picker updates a subscription's name, URL and optional 1–168 hour interval. An empty interval follows the global setting. Keep the profile ID stable and validate a changed URL's content before applying it.
+- Scheduled subscription refresh. Refresh beside the configuration picker downloads the selected subscription immediately and gives progress and result feedback. Edit updates a subscription's name, URL and optional 1–168 hour interval. An empty interval follows the global setting. Keep the profile ID stable and validate a changed URL's content before applying it.
 - Mihomo core update with verified provenance (official release source only), optional checksum validation (verified when a SHA-256 is supplied), atomic replacement, and rollback.
 - Clean install, upgrade, and uninstall behavior.
 

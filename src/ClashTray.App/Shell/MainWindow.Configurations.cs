@@ -15,6 +15,8 @@ public sealed partial class MainWindow
 {
     private int _pendingSelections;
     private bool _syncingChoices;
+    private bool _refreshingConfiguration;
+    private string? _refreshFeedbackId;
     private string? SelectedConfigurationId => (ConfigurationsComboBox.SelectedItem as ConfigurationChoice)?.Id;
 
     private void UpdateConfigurationChoices(RuntimeSnapshot snapshot)
@@ -232,16 +234,37 @@ public sealed partial class MainWindow
     private async void RefreshConfigurationButton_Click(object sender, RoutedEventArgs e)
     {
         ConfigurationProfile? selected = GetSelectedConfiguration();
-        if (selected is not null && _runtime is not null)
+        if (selected is null || _runtime is null || _refreshingConfiguration || _pendingSelections != 0) { return; }
+        void Feedback(string text)
         {
-            try
+            if (selected.SubscriptionUri is null || SelectedConfigurationId != selected.Id || _allowClose) { return; }
+            _refreshFeedbackId = selected.Id;
+            RefreshFeedback.Text = text;
+            RefreshFeedback.Visibility = Visibility.Visible;
+        }
+
+        _refreshingConfiguration = true;
+        try
+        {
+            UpdateSubscriptionSchedule(_runtime.Snapshot);
+            Feedback(LocalizationService.Get("RefreshingSubscription"));
+            await _runtime.ReloadConfigurationAsync(selected);
+            if (_runtime.Snapshot.Subscription == SubscriptionState.Succeeded)
             {
-                await _runtime.ReloadConfigurationAsync(selected);
+                Feedback(LocalizationService.Get("SubscriptionRefreshed"));
             }
-            catch (Exception exception)
-            {
-                ShowError(exception.Message);
-            }
+            else { RefreshFeedback.Visibility = Visibility.Collapsed; }
+        }
+        catch (Exception exception)
+        {
+            string message = ErrorSanitizer.Sanitize(exception);
+            Feedback(LocalizationService.Format("RefreshFailedFormat", message));
+            ShowError(message);
+        }
+        finally
+        {
+            _refreshingConfiguration = false;
+            if (!_allowClose) { UpdateSubscriptionSchedule(_runtime.Snapshot); }
         }
     }
 

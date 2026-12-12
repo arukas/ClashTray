@@ -415,6 +415,12 @@ public sealed partial class MainWindow
         Click(ConfigButton);
         await WaitForSmokeConditionAsync(() => EditSubscriptionButton.IsLoaded && EditSubscriptionButton.IsEnabled, "configuration editor button");
         await SaveDiagnosticFrameAsync(directory, "subscription-picker", (FrameworkElement)((Flyout)ConfigButton.Flyout).Content);
+        Click(RefreshSubscriptionButton);
+        await WaitForSmokeConditionAsync(() => RefreshSubscriptionButton.IsEnabled
+            && _runtime.Snapshot.Configurations.Single().LastRefreshed > profile.LastRefreshed
+            && RefreshFeedback.Text == LocalizationService.Get("SubscriptionRefreshed"), "manual subscription refresh");
+        if (_runtime.Snapshot.Configurations.Single().SubscriptionUri != initial || !EditSubscriptionButton.IsEnabled)
+        { throw new InvalidOperationException("Manual refresh changed the subscription or blocked editing."); }
         Click(EditSubscriptionButton);
         const string title = "DialogEditSubscriptionTitle";
         await WaitForSmokeConditionAsync(() => FindOpenDialog(title) is not null, "subscription editor");
@@ -448,7 +454,8 @@ public sealed partial class MainWindow
         { throw new InvalidOperationException("Edited subscription, selection or next refresh time did not match."); }
         await _runtime.DeleteConfigurationAsync(saved);
         UpdateSnapshot(_runtime.Snapshot);
-        if (EditSubscriptionButton.IsEnabled) { throw new InvalidOperationException("Missing subscription remained editable."); }
+        if (EditSubscriptionButton.IsEnabled || RefreshSubscriptionButton.IsEnabled)
+        { throw new InvalidOperationException("Missing subscription remained editable or refreshable."); }
         UpdateSnapshot(original);
     }
 

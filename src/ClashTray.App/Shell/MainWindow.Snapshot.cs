@@ -126,7 +126,12 @@ public sealed partial class MainWindow
         string? id = SelectedConfigurationId;
         SubscriptionScheduleInfo? schedule = snapshot.SubscriptionSchedules?
             .FirstOrDefault(item => string.Equals(item.ProfileId, id, StringComparison.OrdinalIgnoreCase));
-        EditSubscriptionButton.IsEnabled = _pendingSelections == 0 && schedule is not null;
+        bool canRefresh = id is not null && _pendingSelections == 0 && !_refreshingConfiguration;
+        RefreshSubscriptionButton.IsEnabled = ReloadConfigurationButton.IsEnabled = canRefresh;
+        RefreshSubscriptionButton.Content = LocalizationService.Get(schedule is null ? "ReloadLocalConfig" : "RefreshSubscription");
+        EditSubscriptionButton.Visibility = schedule is null ? Visibility.Collapsed : Visibility.Visible;
+        EditSubscriptionButton.IsEnabled = canRefresh && schedule is not null;
+        if (_refreshFeedbackId != id) { RefreshFeedback.Visibility = Visibility.Collapsed; }
         if (schedule is null)
         {
             SubscriptionSchedulePanel.Visibility = Visibility.Collapsed;
