@@ -27,6 +27,7 @@ public sealed partial class MainWindow
 
     private void RenderSnapshot(PanelSnapshotContext context)
     {
+        RuntimeSnapshot? previous = _snapshotContext?.Pages;
         _snapshotContext = context;
         RuntimeSnapshot snapshot = context.Pages;
         ApplyTheme(_runtime?.Settings.Theme ?? "system");
@@ -85,7 +86,7 @@ public sealed partial class MainWindow
                     FormatRate(core.DownloadBytesPerSecond))
                 : LocalizationService.Get("TrafficUnavailable"));
         MemoryText.Text = core.MemoryAvailable ? FormatBytes(core.MemoryBytes) : LocalizationService.Get("MemoryUnavailable");
-        ConfigurationText.Text = core.ConfigurationName ?? snapshot.Configurations.FirstOrDefault(c => c.IsActive)?.Name ?? LocalizationService.Get("ConfigImportPrompt");
+        ConfigurationText.Text = core.ConfigurationName ?? context.Device.ActiveConfigurationName ?? LocalizationService.Get("ConfigImportPrompt");
         ErrorBanner.Message = FormatDisplayedError(
             header.IsLocal ? ErrorCode.None : context.Controller.ErrorCode,
             snapshot.ErrorMessage ?? core.ErrorMessage);
@@ -109,68 +110,22 @@ public sealed partial class MainWindow
             MixedEndpointButton.Tag = $"127.0.0.1:{settings.MixedPort}";
         }
 
-        string? activeConfigurationId = snapshot.Configurations
-            .FirstOrDefault(configuration => configuration.IsActive)
-            ?.Id;
-        bool configurationItemsChanged = ConfigurationsComboBox.Items.Count != snapshot.Configurations.Count;
-        if (!configurationItemsChanged)
+        if (!ReferenceEquals(previous?.Configurations, snapshot.Configurations))
         {
-            for (int index = 0; index < snapshot.Configurations.Count; index++)
-            {
-                ConfigurationProfile configuration = snapshot.Configurations[index];
-                if (ConfigurationsComboBox.Items[index] is not ComboBoxItem item
-                    || !string.Equals(item.Tag as string, configuration.Id, StringComparison.Ordinal)
-                    || !string.Equals(item.Content as string, configuration.Name, StringComparison.Ordinal))
-                {
-                    configurationItemsChanged = true;
-                    break;
-                }
-            }
+            UpdateConfigurationChoices(snapshot);
         }
-
-        if (configurationItemsChanged)
+        else if (!ReferenceEquals(previous?.SubscriptionSchedules, snapshot.SubscriptionSchedules))
         {
-            ConfigurationsComboBox.SelectionChanged -= ConfigurationsComboBox_SelectionChanged;
-            ConfigurationsComboBox.Items.Clear();
-            foreach (ConfigurationProfile configuration in snapshot.Configurations)
-            {
-                ConfigurationsComboBox.Items.Add(new ComboBoxItem
-                {
-                    Content = configuration.Name,
-                    Tag = configuration.Id
-                });
-            }
-
-            ConfigurationsComboBox.SelectionChanged += ConfigurationsComboBox_SelectionChanged;
+            UpdateSubscriptionSchedule(snapshot);
         }
-
-        if (!_configurationSelectionInProgress)
-        {
-            _selectedConfigurationId = activeConfigurationId
-                ?? snapshot.Configurations.FirstOrDefault(configuration =>
-                    string.Equals(configuration.Id, _selectedConfigurationId, StringComparison.OrdinalIgnoreCase))?.Id;
-            ComboBoxItem? selectedItem = ConfigurationsComboBox.Items
-                .OfType<ComboBoxItem>()
-                .FirstOrDefault(item => string.Equals(item.Tag as string, _selectedConfigurationId, StringComparison.OrdinalIgnoreCase));
-            if (!ReferenceEquals(ConfigurationsComboBox.SelectedItem, selectedItem))
-            {
-                ConfigurationsComboBox.SelectionChanged -= ConfigurationsComboBox_SelectionChanged;
-                ConfigurationsComboBox.SelectedItem = selectedItem;
-                ConfigurationsComboBox.SelectionChanged += ConfigurationsComboBox_SelectionChanged;
-            }
-        }
-
-        UpdateSubscriptionSchedule(snapshot);
         UpdateActivePage(context);
     }
 
     private void UpdateSubscriptionSchedule(RuntimeSnapshot snapshot)
     {
+        string? id = SelectedConfigurationId;
         SubscriptionScheduleInfo? schedule = snapshot.SubscriptionSchedules?
-            .FirstOrDefault(item => string.Equals(
-                item.ProfileId,
-                _selectedConfigurationId,
-                StringComparison.OrdinalIgnoreCase));
+            .FirstOrDefault(item => string.Equals(item.ProfileId, id, StringComparison.OrdinalIgnoreCase));
         if (schedule is null)
         {
             SubscriptionSchedulePanel.Visibility = Visibility.Collapsed;

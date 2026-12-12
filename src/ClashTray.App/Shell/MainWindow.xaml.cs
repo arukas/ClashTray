@@ -25,11 +25,9 @@ public sealed partial class MainWindow : Window
     private bool _isPinned;
     private bool _isVisible;
     private bool _allowClose;
-    private string? _selectedConfigurationId;
     private AppWindow? _appWindow;
     private bool _updatingThemeControls;
     private readonly PanelPageRefresh _pageRefresh;
-    private bool _configurationSelectionInProgress;
     private bool _coreUpdateCheckStarted;
     private CoreUpdateCheckResult? _availableCoreUpdate;
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Reliability", "CA2213:Disposable fields should be disposed", Justification = "Cancelled during AllowClose; the background check may still hold the token while it unwinds.")]

@@ -7,9 +7,34 @@ using Windows.Storage;
 
 namespace ClashTray.App;
 
+public sealed record ConfigurationChoice(string Id, string Name);
+
 public sealed partial class MainWindow
 {
-    internal async Task ImportLocalConfigurationAsync()
+    private int _pendingSelections;
+    private bool _syncingChoices;
+    private string? SelectedConfigurationId => (ConfigurationsComboBox.SelectedItem as ConfigurationChoice)?.Id;
+
+    private void UpdateConfigurationChoices(RuntimeSnapshot snapshot)
+    {
+        string? selectedId = _pendingSelections > 0 ? SelectedConfigurationId
+            : snapshot.Configurations.FirstOrDefault(profile => profile.IsActive)?.Id;
+        ConfigurationChoice[] choices = snapshot.Configurations.Select(profile => new ConfigurationChoice(profile.Id, profile.Name)).ToArray();
+        _syncingChoices = true;
+        try
+        {
+            if (ConfigurationsComboBox.ItemsSource is not ConfigurationChoice[] current || !current.SequenceEqual(choices))
+            {
+                ConfigurationsComboBox.ItemsSource = choices;
+            }
+            ConfigurationsComboBox.SelectedIndex = Array.FindIndex(choices, choice =>
+                string.Equals(choice.Id, selectedId, StringComparison.OrdinalIgnoreCase));
+        }
+        finally { _syncingChoices = false; }
+        UpdateSubscriptionSchedule(snapshot);
+    }
+
+    private async Task ImportLocalConfigurationAsync()
     {
         if (_runtime is null)
         {
@@ -36,7 +61,7 @@ public sealed partial class MainWindow
         }
     }
 
-    internal async Task ImportSubscriptionAsync()
+    private async Task ImportSubscriptionAsync()
     {
         if (_runtime is null)
         {
@@ -158,28 +183,26 @@ public sealed partial class MainWindow
 
     private async void ConfigurationsComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (ConfigurationsComboBox.SelectedItem is ComboBoxItem { Tag: string id } && _runtime is not null)
+        if (_syncingChoices || SelectedConfigurationId is not { } id || _runtime is null) { return; }
+        _pendingSelections++;
+        try
         {
-            _selectedConfigurationId = id;
-            _configurationSelectionInProgress = true;
-            try
-            {
-                await _runtime.SetActiveConfigurationAsync(id);
-            }
-            catch (Exception exception)
-            {
-                ShowError(exception.Message);
-            }
-            finally
-            {
-                _configurationSelectionInProgress = false;
-            }
+            UpdateSubscriptionSchedule(_runtime.Snapshot);
+            await _runtime.SetActiveConfigurationAsync(id);
+        }
+        catch (Exception exception)
+        {
+            ShowError(exception.Message);
+        }
+        finally
+        {
+            if (--_pendingSelections == 0 && !_allowClose) { UpdateConfigurationChoices(_runtime.Snapshot); }
         }
     }
 
     private ConfigurationProfile? GetSelectedConfiguration()
     {
-        string? id = (ConfigurationsComboBox.SelectedItem as ComboBoxItem)?.Tag as string;
+        string? id = SelectedConfigurationId;
         return _runtime?.Snapshot.Configurations.FirstOrDefault(configuration => configuration.Id == id);
     }
 }

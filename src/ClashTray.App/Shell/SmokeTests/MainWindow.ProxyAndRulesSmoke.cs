@@ -299,6 +299,30 @@ public sealed partial class MainWindow
 
     private async Task VerifyConfigurationDeletionDialogAsync(string directory)
     {
+        RuntimeSnapshot original = _snapshotContext!.Pages;
+        ConfigurationProfile[] profiles = Enumerable.Range(0, 512).Select(i =>
+            new ConfigurationProfile($"id{i}", $"name{i}", "fixture.yaml", null, null, i == 511)).ToArray();
+        RuntimeSnapshot fixture = original with { Configurations = profiles };
+        UpdateSnapshot(fixture);
+        object items = ConfigurationsComboBox.ItemsSource;
+        UpdateSnapshot(fixture with { Core = fixture.Core with { ConnectionCount = 777 } });
+        if (!ReferenceEquals(items, ConfigurationsComboBox.ItemsSource) || SelectedConfigurationId != "id511" || _pendingSelections != 0)
+        { throw new InvalidOperationException("A metrics update changed the configuration picker."); }
+        ConfigurationProfile[] renamed = [.. profiles];
+        renamed[^1] = renamed[^1] with { Name = "renamed" };
+        UpdateSnapshot(fixture with { Configurations = renamed });
+        if (ConfigurationsComboBox.SelectedItem is not ConfigurationChoice { Id: "id511", Name: "renamed" })
+        { throw new InvalidOperationException("The renamed configuration lost its selection."); }
+        UpdateSnapshot(fixture with { Configurations = profiles[..^1] });
+        if (ConfigurationsComboBox.SelectedIndex != -1 || _pendingSelections != 0)
+        { throw new InvalidOperationException("The deleted configuration remained selected."); }
+        ConfigurationsComboBox.SelectedIndex = 0;
+        UpdateSnapshot(fixture);
+        ConfigurationsComboBox.SelectedIndex = 1;
+        await WaitForSmokeConditionAsync(() => _pendingSelections == 0, "invalid profile selections");
+        if (ConfigurationsComboBox.SelectedIndex != -1 || _runtime!.Snapshot.Configurations.Count != 0)
+        { throw new InvalidOperationException("A failed selection replaced the confirmed configuration."); }
+        UpdateSnapshot(original);
         int cases = 0;
         bool[] choices = [false, true];
         foreach (bool active in choices)

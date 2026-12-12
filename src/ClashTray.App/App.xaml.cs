@@ -251,24 +251,6 @@ public partial class App : Application, IAsyncDisposable
         }
     }
 
-    internal async Task ImportLocalConfigurationAsync()
-    {
-        await _mainWindow!.ImportLocalConfigurationAsync();
-    }
-
-    internal async Task ImportSubscriptionAsync()
-    {
-        await _mainWindow!.ImportSubscriptionAsync();
-    }
-
-    internal Task SetActiveConfigurationAsync(string id) => _runtime.SetActiveConfigurationAsync(id);
-
-    internal Task DeleteConfigurationAsync(ConfigurationProfile profile) => _runtime.DeleteConfigurationAsync(profile);
-
-    internal Task RefreshSubscriptionAsync(ConfigurationProfile profile) => _runtime.RefreshSubscriptionAsync(profile);
-
-    internal RuntimeSnapshot GetSnapshot() => _runtime.Snapshot;
-
     private async Task InitializeRuntimeAsync()
     {
         try

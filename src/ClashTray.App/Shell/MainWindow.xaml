@@ -121,7 +121,13 @@
                             <Flyout>
                                 <StackPanel Width="310" Spacing="10">
                                     <TextBlock x:Uid="ConfigManagementTitle" FontSize="18" FontWeight="SemiBold"/>
-                                    <ComboBox x:Name="ConfigurationsComboBox" x:Uid="ConfigurationsComboBox" HorizontalAlignment="Stretch" SelectionChanged="ConfigurationsComboBox_SelectionChanged"/>
+                                    <ComboBox x:Name="ConfigurationsComboBox" x:Uid="ConfigurationsComboBox" HorizontalAlignment="Stretch" SelectionChanged="ConfigurationsComboBox_SelectionChanged">
+                                        <ComboBox.ItemTemplate>
+                                            <DataTemplate xmlns:local="using:ClashTray.App" x:DataType="local:ConfigurationChoice">
+                                                <TextBlock Text="{x:Bind Name}" TextTrimming="CharacterEllipsis"/>
+                                            </DataTemplate>
+                                        </ComboBox.ItemTemplate>
+                                    </ComboBox>
                                     <StackPanel x:Name="SubscriptionSchedulePanel" Spacing="2" Visibility="Collapsed">
                                         <TextBlock x:Name="SubscriptionScheduleText" FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
                                         <TextBlock x:Name="SubscriptionFailureText" FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource SystemFillColorCriticalBrush}"/>
