@@ -297,14 +297,16 @@ public sealed partial class ClashTrayRuntime
         }
 
         AppSettings previousSettings = _settings;
-        bool preferenceChanged = persistPreference && previousSettings.TunEnabled != enabled;
         bool preferenceWriteStarted = false;
         TunState? serviceResponseState = null;
         try
         {
-            await RecoverPendingSettingsAsync(cancellationToken);
-            previousSettings = _settings;
-            preferenceChanged = persistPreference && previousSettings.TunEnabled != enabled;
+            if (persistPreference)
+            {
+                await RecoverPendingSettingsAsync(cancellationToken);
+                previousSettings = _settings;
+            }
+            bool preferenceChanged = persistPreference && previousSettings.TunEnabled != enabled;
             _stateStore.Update(snapshot => snapshot with { Tun = enabled ? TunState.Enabling : TunState.Disabling });
             Publish();
             CoreRuntimeBinding binding = ActiveRuntimeBinding

@@ -138,6 +138,27 @@ public sealed class RuntimeOneTimeControllerPortTests
     }
 
     [TestMethod]
+    public async Task RestartForControllerPortChangeKeepsSavedSettingsWhenRestoringTun()
+    {
+        await using OneTimeStartContext context = await OneTimeStartContext.CreateAsync(includeCore: true);
+        await context.ImportConfigurationAsync("mixed-port: 7890\nproxies: []\n");
+        await context.Runtime.StartCoreAsync();
+        await context.Runtime.SetTunAsync(true);
+        AppSettings previous = context.Runtime.Settings;
+        int port = LoopbackPortReservations.Allocate(5).First(candidate =>
+            candidate != previous.ControllerPort && candidate != previous.HttpPort
+            && candidate != previous.SocksPort && candidate != previous.MixedPort);
+
+        await context.Runtime.UpdateSettingsAsync(new AppSettingsPatch(ControllerPort: SettingPatchValue.Set(port)));
+
+        Assert.AreEqual(2, context.Service.Commands.Count(command => command == ServiceCommand.EnableTun));
+        Assert.AreEqual(TunState.On, context.Runtime.Snapshot.Tun);
+        Assert.AreEqual(port, context.Runtime.ActiveRuntimeBinding?.ControllerPort);
+        Assert.AreEqual(previous with { ControllerPort = port }, context.Settings.Settings);
+        Assert.AreEqual(context.Settings.Settings, context.Runtime.Settings);
+    }
+
+    [TestMethod]
     public async Task OneTimeStartReportsSuccessOnlyForItsConfirmedBindingAndDoesNotSaveSettings()
     {
         await using OneTimeStartContext context = await OneTimeStartContext.CreateAsync(includeCore: true);
@@ -419,6 +440,12 @@ public sealed class RuntimeOneTimeControllerPortTests
                 LastStartPayload = startPayload;
                 StartEntered.TrySetResult(true);
                 return await StartBehavior(startPayload, cancellationToken);
+            }
+
+            if (command == ServiceCommand.EnableTun)
+            {
+                return new ServiceResponse(Guid.NewGuid(), true, TunState.On, Core: CoreState.Running,
+                    ProtocolVersion: ServiceProtocol.CurrentVersion);
             }
 
             return new ServiceResponse(
