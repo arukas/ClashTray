@@ -28,14 +28,15 @@ public static class SnapshotDataComparer
     }
 
     internal static IReadOnlyList<T> ReuseIfEqual<T>(
-        IReadOnlyList<T> previous, IReadOnlyList<T> current) =>
-        ReferenceEquals(previous, current) || previous.SequenceEqual(current) ? previous : current;
-
-    internal static IReadOnlyList<T> ReuseIfEqual<T>(
-        IReadOnlyList<T> previous,
-        IReadOnlyList<T> current,
-        Func<T, T, bool> equals) =>
-        SequenceEqual(previous, current, equals) ? previous : current;
+        IReadOnlyList<T>? previous,
+        IReadOnlyList<T>? current,
+        Func<T, T, bool>? equals = null)
+    {
+        if (previous is null) { return current ?? []; }
+        if (current is null || ReferenceEquals(previous, current)) { return previous; }
+        bool same = equals is null ? previous.SequenceEqual(current) : SequenceEqual(previous, current, equals);
+        return same ? previous : current;
+    }
 
     private static bool SequenceEqual<T>(
         IReadOnlyList<T> previous,

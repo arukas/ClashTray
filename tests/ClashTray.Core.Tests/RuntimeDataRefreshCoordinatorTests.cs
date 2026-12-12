@@ -85,6 +85,59 @@ public sealed class RuntimeDataRefreshCoordinatorTests
     }
 
     [TestMethod]
+    public async Task RemoteListsReuseOnlyEqualRowsAndReportTruncationIndependently()
+    {
+        string[] rules = Enumerable.Range(0, 5_000).Select(i => $"[\"DOMAIN\",\"{i}.test\",\"DIRECT\"]").ToArray();
+        string[] connections = Enumerable.Range(0, 2_000).Select(i =>
+            $"{{\"id\":\"{i}\",\"start\":\"2026-01-01T00:00:00Z\",\"metadata\":{{}}}}").ToArray();
+        bool truncated = false;
+        MihomoApiClient api = CreateApiClient(request => request.RequestUri!.AbsolutePath switch
+        {
+            "/rules" => Json(ListJson("rules", rules)),
+            "/connections" => Json(ListJson("connections", connections)),
+            "/proxies" => Json("""{"proxies":{"g":{"type":"Selector","now":"a","all":["a"]},"a":{"type":"Direct"}}}"""),
+            "/providers/proxies" or "/providers/rules" => Json("""{"providers":{"p":{"type":"HTTP"}}}"""),
+            _ => OptionalResponse(request.RequestUri.AbsolutePath)
+        });
+        MihomoControllerSnapshotData first = await Read(null);
+        Assert.IsNull(first.ErrorMessage);
+        Assert.AreEqual(5_000, first.Rules.Count);
+        Assert.AreEqual(2_000, first.Connections.Count);
+        Assert.AreEqual(1, first.Providers.Count);
+        Assert.AreEqual(1, first.RuleProviders.Count);
+        MihomoControllerSnapshotData same = await Read(first);
+        Assert.IsNull(same.ErrorMessage);
+        Assert.AreSame(first.Rules, same.Rules);
+        Assert.AreSame(first.Connections, same.Connections);
+        Assert.AreSame(first.ProxyGroups, same.ProxyGroups);
+        Assert.AreSame(first.ProxyNodes, same.ProxyNodes);
+        Assert.AreSame(first.Providers, same.Providers);
+        Assert.AreSame(first.RuleProviders, same.RuleProviders);
+
+        truncated = true;
+        MihomoControllerSnapshotData longer = await Read(same);
+        Assert.AreSame(first.Rules, longer.Rules);
+        Assert.AreSame(first.Connections, longer.Connections);
+        Assert.AreEqual(new ControllerListSummary(5_001, true), longer.RulesSummary);
+        Assert.AreEqual(new ControllerListSummary(2_001, true), longer.ConnectionsSummary);
+        Assert.AreEqual(2_001, longer.Status.ConnectionCount);
+
+        rules[^1] = """["DOMAIN","last.test","REJECT"]""";
+        (connections[0], connections[1]) = (connections[1], connections[0]);
+        MihomoControllerSnapshotData changed = await Read(longer);
+        Assert.AreEqual("last.test", changed.Rules[^1].Payload);
+        Assert.AreEqual("1", changed.Connections[0].Id);
+        MihomoControllerSnapshotData fresh = await Read(null);
+        Assert.AreNotSame(changed.Rules, fresh.Rules);
+        Assert.AreNotSame(changed.Connections, fresh.Connections);
+
+        Task<MihomoControllerSnapshotData> Read(MihomoControllerSnapshotData? previous) =>
+            MihomoControllerSnapshotReader.ReadAsync(api, "test", "test", previous, includeLogs: false);
+        string ListJson(string key, string[] items) => $"{{\"{key}\":[{string.Join(',', items)}{(truncated ? ",{}" : "")}]}}";
+        static HttpResponseMessage Json(string json) => new(HttpStatusCode.OK) { Content = new StringContent(json) };
+    }
+
+    [TestMethod]
     public async Task ProviderDemandDoesNotReadOrReplaceRulesInEitherControllerPipeline()
     {
         List<string> paths = [];

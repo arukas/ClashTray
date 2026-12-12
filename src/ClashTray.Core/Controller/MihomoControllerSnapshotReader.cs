@@ -102,12 +102,12 @@ public sealed class MihomoControllerSnapshotReader
         ControllerListData<RuleInfo>? rules = samples.Rules?.Value;
         return new MihomoControllerSnapshotData(
             status,
-            samples.Proxies is { Succeeded: true } groups ? groups.Value.Groups : previous?.ProxyGroups ?? [],
-            samples.Proxies is { Succeeded: true } nodes ? nodes.Value.Nodes : previous?.ProxyNodes ?? [],
-            connections?.Items ?? previous?.Connections ?? [],
-            rules?.Items ?? previous?.Rules ?? [],
-            samples.Providers?.Value ?? previous?.Providers ?? [],
-            samples.RuleProviders?.Value ?? previous?.RuleProviders ?? [],
+            SnapshotDataComparer.ReuseIfEqual(previous?.ProxyGroups, samples.Groups, SnapshotDataComparer.ProxyGroupsEqual),
+            SnapshotDataComparer.ReuseIfEqual(previous?.ProxyNodes, samples.Nodes, SnapshotDataComparer.ProxyNodesEqual),
+            SnapshotDataComparer.ReuseIfEqual(previous?.Connections, connections?.Items),
+            SnapshotDataComparer.ReuseIfEqual(previous?.Rules, rules?.Items),
+            SnapshotDataComparer.ReuseIfEqual(previous?.Providers, samples.Providers?.Value),
+            SnapshotDataComparer.ReuseIfEqual(previous?.RuleProviders, samples.RuleProviders?.Value),
             logs?.Value ?? previous?.Logs ?? [],
             errorMessage,
             errorMessage is null ? DateTimeOffset.UtcNow : previous?.LastConfirmedAt,

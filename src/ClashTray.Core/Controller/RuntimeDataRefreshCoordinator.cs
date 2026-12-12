@@ -106,8 +106,6 @@ internal sealed class RuntimeDataRefreshCoordinator
     {
         CoreStatus core = snapshot.Core;
         TrafficSnapshot? traffic = samples.Traffic?.Value;
-        (IReadOnlyList<ProxyGroup> groups, IReadOnlyList<ProxyNode> nodes) = samples.Proxies is { Succeeded: true } result
-            ? result.Value : (snapshot.ProxyGroups, snapshot.ProxyNodes);
         ControllerListData<ConnectionInfo>? connections = samples.Connections?.Value;
         ControllerListData<RuleInfo>? rules = samples.Rules?.Value;
         return snapshot with
@@ -123,14 +121,14 @@ internal sealed class RuntimeDataRefreshCoordinator
                 MemoryBytes = samples.Memory?.Value ?? core.MemoryBytes,
                 MemoryAvailable = samples.Memory?.Succeeded ?? core.MemoryAvailable
             },
-            ProxyGroups = SnapshotDataComparer.ReuseIfEqual(snapshot.ProxyGroups, groups, SnapshotDataComparer.ProxyGroupsEqual),
-            ProxyNodes = SnapshotDataComparer.ReuseIfEqual(snapshot.ProxyNodes, nodes, SnapshotDataComparer.ProxyNodesEqual),
-            Connections = SnapshotDataComparer.ReuseIfEqual(snapshot.Connections, connections?.Items ?? snapshot.Connections),
+            ProxyGroups = SnapshotDataComparer.ReuseIfEqual(snapshot.ProxyGroups, samples.Groups, SnapshotDataComparer.ProxyGroupsEqual),
+            ProxyNodes = SnapshotDataComparer.ReuseIfEqual(snapshot.ProxyNodes, samples.Nodes, SnapshotDataComparer.ProxyNodesEqual),
+            Connections = SnapshotDataComparer.ReuseIfEqual(snapshot.Connections, connections?.Items),
             ConnectionsSummary = connections is null ? snapshot.ConnectionsSummary : connections.Summary,
-            Rules = SnapshotDataComparer.ReuseIfEqual(snapshot.Rules, rules?.Items ?? snapshot.Rules),
+            Rules = SnapshotDataComparer.ReuseIfEqual(snapshot.Rules, rules?.Items),
             RulesSummary = rules is null ? snapshot.RulesSummary : rules.Summary,
-            Providers = SnapshotDataComparer.ReuseIfEqual(snapshot.Providers, samples.Providers?.Value ?? snapshot.Providers),
-            RuleProviders = SnapshotDataComparer.ReuseIfEqual(snapshot.RuleProviders, samples.RuleProviders?.Value ?? snapshot.RuleProviders)
+            Providers = SnapshotDataComparer.ReuseIfEqual(snapshot.Providers, samples.Providers?.Value),
+            RuleProviders = SnapshotDataComparer.ReuseIfEqual(snapshot.RuleProviders, samples.RuleProviders?.Value)
         };
     }
 

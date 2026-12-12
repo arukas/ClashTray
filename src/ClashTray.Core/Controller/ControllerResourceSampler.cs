@@ -23,6 +23,8 @@ internal sealed record ControllerSamples(
     ControllerResourceRead<IReadOnlyList<ProviderStatus>?>? Providers = null,
     ControllerResourceRead<IReadOnlyList<ProviderStatus>?>? RuleProviders = null)
 {
+    public IReadOnlyList<ProxyGroup>? Groups => Proxies is { Succeeded: true } sample ? sample.Value.Groups : null;
+    public IReadOnlyList<ProxyNode>? Nodes => Proxies is { Succeeded: true } sample ? sample.Value.Nodes : null;
     public int? ConnectionCount => Connections?.Value is { } data ? data.Summary?.ReportedCount ?? data.Items.Count : null;
 }
 
