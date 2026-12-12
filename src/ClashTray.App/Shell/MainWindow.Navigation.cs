@@ -8,15 +8,16 @@ public sealed partial class MainWindow
 {
     private void NavigateTo(ControllerPanelPage target)
     {
-        UIElement? page = target switch
+        if (_runtime is null) { return; }
+        switch (target)
         {
-            ControllerPanelPage.Proxy => _proxyPage,
-            ControllerPanelPage.Rules => _rulesPage,
-            ControllerPanelPage.Connections => _connectionsPage,
-            ControllerPanelPage.Logs => _logsPage,
-            ControllerPanelPage.Settings => _settingsPage,
-            _ => null
-        };
+            case ControllerPanelPage.Rules: ListPageContent.Content = _rulesPage ??= new RulesPage(_runtime); break;
+            case ControllerPanelPage.Connections: ListPageContent.Content = _connectionsPage ??= new ConnectionsPage(_runtime); break;
+            case ControllerPanelPage.Logs: ListPageContent.Content = _logsPage ??= new LogsPage(_runtime); break;
+            case ControllerPanelPage.Settings: PageContent.Content = _settingsPage ??= new SettingsPage(_runtime); break;
+            case ControllerPanelPage.Proxy: break;
+            default: throw new ArgumentOutOfRangeException(nameof(target));
+        }
         _activePage = target;
         bool isDashboard = target == ControllerPanelPage.Proxy;
         bool isListPage = target is ControllerPanelPage.Rules or ControllerPanelPage.Connections or ControllerPanelPage.Logs;
@@ -26,17 +27,6 @@ public sealed partial class MainWindow
             ? Visibility.Collapsed
             : Visibility.Visible;
         ListPageContent.Visibility = isListPage ? Visibility.Visible : Visibility.Collapsed;
-        if (page is not null && !isDashboard)
-        {
-            if (isListPage)
-            {
-                ListPageContent.Content = page;
-            }
-            else
-            {
-                PageContent.Content = page;
-            }
-        }
 
         ProxyPageButton.IsChecked = isDashboard;
         RulesPageButton.IsChecked = target == ControllerPanelPage.Rules;
@@ -44,14 +34,6 @@ public sealed partial class MainWindow
         LogsPageButton.IsChecked = target == ControllerPanelPage.Logs;
         SettingsPageButton.IsChecked = target == ControllerPanelPage.Settings;
         UpdatePanelRefreshContext();
-
-        if (CanRenderPanel && _snapshotContext is not null)
-        {
-            // Keep the currently projected endpoint when navigating. Using
-            // _runtime.Snapshot here would replace a remote projection with
-            // the local device snapshot until the next remote refresh.
-            UpdateActivePage(_snapshotContext);
-        }
     }
 
     private bool CanRenderPanel => !_allowClose && _isVisible
@@ -80,6 +62,7 @@ public sealed partial class MainWindow
         // replace them with the uninitialized runtime or request live API data.
         if (_capturingSyntheticSmoke)
         {
+            if (_snapshotContext is not null) { UpdateActivePage(_snapshotContext); }
             return;
         }
 #endif

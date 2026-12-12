@@ -40,6 +40,10 @@ public sealed partial class MainWindow
     {
         Directory.CreateDirectory(directory);
         _capturingSyntheticSmoke = true;
+        if (_proxyPage is null || _rulesPage is not null || _connectionsPage is not null || _logsPage is not null || _settingsPage is not null)
+        {
+            throw new InvalidOperationException("Only the default page should be constructed at startup.");
+        }
         if (NativeMethods.IsWindowVisible(_windowHandle))
         {
             throw new InvalidOperationException("Startup window was not hidden.");

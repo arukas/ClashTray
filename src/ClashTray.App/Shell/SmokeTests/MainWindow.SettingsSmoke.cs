@@ -83,7 +83,13 @@ public sealed partial class MainWindow
             new Uri("https://github.com/MetaCubeX/mihomo/releases/download/v1.19.34/mihomo-windows-amd64-v1.19.34.zip"),
             new string('A', 64),
             UpdateAvailable: true);
-        page.ApplyCoreUpdateResult(update);
+        NavigateTo(ControllerPanelPage.Proxy);
+        _availableCoreUpdate = update;
+        CoreUpdateBanner.IsOpen = true;
+        ((IInvokeProvider)new ButtonAutomationPeer((Button)CoreUpdateBanner.ActionButton).GetPattern(PatternInterface.Invoke)).Invoke();
+        await WaitForSmokeConditionAsync(() => !CoreUpdateBanner.IsOpen, "core update navigation");
+        if (!ReferenceEquals(PageContent.Content, page) || _activePage != ControllerPanelPage.Settings)
+        { throw new InvalidOperationException("The update banner did not navigate to the retained settings page."); }
         InfoBar updateInfo = (InfoBar)FindSettingsControl(page, "CoreUpdateCheckInfoBar");
         if (version.Text != "v1.19.34"
             || ((TextBox)FindSettingsControl(page, "CoreSha256Box")).Text != update.Sha256

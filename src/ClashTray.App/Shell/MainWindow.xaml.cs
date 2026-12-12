@@ -57,14 +57,9 @@ public sealed partial class MainWindow : Window
         _appWindow.Changed += AppWindow_Changed;
         ApplyFlyoutWindowStyle();
         _proxyPage = new ProxyPage(runtime);
-        _rulesPage = new RulesPage(runtime);
-        _connectionsPage = new ConnectionsPage(runtime);
-        _logsPage = new LogsPage(runtime);
-        _settingsPage = new SettingsPage(runtime);
         ProxyPageContent.Content = _proxyPage;
         ApplyTheme(runtime.Settings.Theme);
         NavigateTo(ControllerPanelPage.Proxy);
-        UpdateAppSnapshot(runtime.AppSnapshot);
     }
 
     public void HandleDeactivation()
