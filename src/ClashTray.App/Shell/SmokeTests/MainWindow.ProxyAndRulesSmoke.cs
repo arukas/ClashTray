@@ -38,7 +38,7 @@ public sealed partial class MainWindow
         void InvokeGroup(int index)
         {
             Border card = (Border)groups.Children[index];
-            Button button = (Button)((Grid)((StackPanel)card.Child).Children[0]).Children[0];
+            Button button = (Button)card.FindName("ExpandGroup");
             ((IInvokeProvider)new ButtonAutomationPeer(button).GetPattern(PatternInterface.Invoke)).Invoke();
         }
         InvokeGroup(0);
@@ -118,6 +118,97 @@ public sealed partial class MainWindow
             throw new InvalidOperationException("Metrics update rebuilt node controls.");
         }
 
+        ListView[] ExpandedLists() => VisualDescendants<ListView>(_proxyPage).Where(list => list.Items.Count > 0).ToArray();
+        ListViewItem[] Items() => ExpandedLists().SelectMany(list => list.Items.Cast<ListViewItem>()).ToArray();
+        ListViewItem[] original = Items();
+        UIElement secondCard = groups.Children[1];
+        StackPanel providers = (StackPanel)_proxyPage.FindName("ProvidersPanel");
+        UIElement provider = providers.Children[0];
+        ProxyNode[] nodes = crowded.ProxyNodes.ToArray();
+        nodes[^1] = nodes[^1] with { Delay = "401" };
+        PanelSnapshotContext changed = CreateLocalSmokeContext(crowded with { ProxyNodes = nodes });
+        PanelSnapshotContext normal = CreateLocalSmokeContext(crowded);
+        double[] milliseconds = new double[7];
+        long[] allocations = new long[7];
+        for (int i = -2; i < milliseconds.Length; i++)
+        {
+            long allocated = GC.GetAllocatedBytesForCurrentThread();
+            long start = System.Diagnostics.Stopwatch.GetTimestamp();
+            _proxyPage.UpdateSnapshot(i % 2 == 0 ? changed : normal);
+            TimeSpan elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(start);
+            allocated = GC.GetAllocatedBytesForCurrentThread() - allocated;
+            RootGrid.UpdateLayout();
+            if (i >= 0)
+            {
+                milliseconds[i] = elapsed.TotalMilliseconds;
+                allocations[i] = allocated;
+            }
+        }
+        Array.Sort(milliseconds);
+        Array.Sort(allocations);
+        ListViewItem[] refreshed = Items();
+        int reused = original.Zip(refreshed).Count(pair => ReferenceEquals(pair.First, pair.Second));
+        if (refreshed.Length != 205 || !VisualDescendants<TextBlock>(refreshed[199]).Any(text => text.Text == "401 ms"))
+        {
+            throw new InvalidOperationException("A delay-only refresh did not update the last visible member.");
+        }
+
+        if (reused != 205 || !ReferenceEquals(firstCard, groups.Children[0]) || !ReferenceEquals(secondCard, groups.Children[1])
+            || !ReferenceEquals(provider, providers.Children[0]))
+        {
+            throw new InvalidOperationException("A delay-only refresh replaced cards, node rows or providers.");
+        }
+        DashboardScrollViewer.ChangeView(null, 210, null, true);
+        original[0].Focus(FocusState.Programmatic);
+        await Task.Delay(100);
+        RootGrid.UpdateLayout();
+        double scrollBefore = DashboardScrollViewer.VerticalOffset;
+        _proxyPage.UpdateSnapshot(normal);
+        _proxyPage.UpdateSnapshot(changed);
+        RootGrid.UpdateLayout();
+        if (!ReferenceEquals(Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(RootGrid.XamlRoot), original[0])
+            || scrollBefore <= 0 || Math.Abs(DashboardScrollViewer.VerticalOffset - scrollBefore) > 1)
+        {
+            throw new InvalidOperationException($"Focus or scroll position changed during delay refresh ({scrollBefore} to {DashboardScrollViewer.VerticalOffset}).");
+        }
+        string accessibleName = Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(refreshed[199]);
+        if (accessibleName != LocalizationService.Format("AutomationNodeItemFormat", members[199], "401 ms", string.Empty))
+        {
+            throw new InvalidOperationException("The updated delay was missing from the accessible name.");
+        }
+        RuntimeSnapshot resized = crowded with
+        {
+            ProxyGroups = [crowded.ProxyGroups[0], crowded.ProxyGroups[1] with { Members = members.Take(4).ToArray() }, crowded.ProxyGroups[2]]
+        };
+        _proxyPage.UpdateSnapshot(CreateLocalSmokeContext(resized));
+        RootGrid.UpdateLayout();
+        ListView[] resizedLists = ExpandedLists();
+        if (resizedLists[1].Items.Count != 4 || !ReferenceEquals(resizedLists[0].Items[199], original[199]))
+        {
+            throw new InvalidOperationException("A member change affected the wrong group.");
+        }
+        _proxyPage.UpdateSnapshot(CreateLocalSmokeContext(resized with { Providers = [resized.Providers[0] with { Count = 12 }] }));
+        if (!ReferenceEquals(firstCard, groups.Children[0]) || !ReferenceEquals(secondCard, groups.Children[1])
+            || ReferenceEquals(provider, providers.Children[0]))
+        {
+            throw new InvalidOperationException("Provider metadata did not refresh independently.");
+        }
+
+        RuntimeSnapshot reordered = resized with
+        {
+            ProxyGroups = [resized.ProxyGroups[1], resized.ProxyGroups[0], resized.ProxyGroups[1] with { Members = [members[2]] }]
+        };
+        _proxyPage.UpdateSnapshot(CreateReadOnlySmokeContext(reordered, "read-only", 1));
+        RootGrid.UpdateLayout();
+        ListView readOnly = (ListView)((Border)firstCard).FindName("Members");
+        readOnly.SelectedIndex = 1;
+        readOnly.SelectedIndex = 2;
+        if (!ReferenceEquals(secondCard, groups.Children[0]) || !ReferenceEquals(firstCard, groups.Children[1])
+            || ReferenceEquals(secondCard, groups.Children[2]) || readOnly.IsEnabled || readOnly.SelectedIndex != 0)
+        {
+            throw new InvalidOperationException("Reordering groups or rejecting a read-only selection lost confirmed state.");
+        }
+
         await File.WriteAllTextAsync(Path.Combine(directory, "node-scroll-checks.json"), JsonSerializer.Serialize(new
         {
             Nodes = 200,
@@ -128,6 +219,9 @@ public sealed partial class MainWindow
             NoResults = true,
             ExpansionRestored = true,
             MetricsPreserveControls = true,
+            DelayRefreshReusedRows = reused,
+            DelayRefreshMedianMilliseconds = milliseconds[3],
+            DelayRefreshMedianManagedBytes = allocations[3],
             HighContrast = "Uses system resources; OS high-contrast mode not toggled by this test.",
             InputLimits = "Wheel, touch and physical keyboard require manual verification."
         }, DiagnosticJsonOptions));
@@ -363,7 +457,7 @@ public sealed partial class MainWindow
         StackPanel groups = (StackPanel)proxyPage.FindName("GroupsPanel");
         for (int index = 0; index < 2; index++)
         {
-            Button button = (Button)((Grid)((StackPanel)((Border)groups.Children[index]).Child).Children[0]).Children[0];
+            Button button = (Button)((Border)groups.Children[index]).FindName("ExpandGroup");
             ((IInvokeProvider)new ButtonAutomationPeer(button).GetPattern(PatternInterface.Invoke)).Invoke();
         }
         await Task.Delay(150);
@@ -411,9 +505,16 @@ public sealed partial class MainWindow
         proxyPage.UpdateSnapshot(CreateLocalSmokeContext(state));
         await Task.Delay(150);
         RootGrid.UpdateLayout();
-        foreach (ListView list in VisualDescendants<ListView>(proxyPage).Where(list => list.Items.Count > 0))
+        ListView[] updated = VisualDescendants<ListView>(proxyPage).Where(list => list.Items.Count > 0).ToArray();
+        if (!updated.SequenceEqual(lists)) { throw new InvalidOperationException("Automatic selection replaced group lists."); }
+        foreach (ListView list in updated)
         {
             AssertCurrent(list, "C");
+            if (Microsoft.UI.Xaml.Automation.AutomationProperties.GetName((ListViewItem)list.SelectedItem)
+                != LocalizationService.Format("AutomationNodeItemFormat", "C", LocalizationService.Get("DelayNotTested"), LocalizationService.Get("CurrentNodeSuffix")))
+            {
+                throw new InvalidOperationException("The current node's accessible name was not updated.");
+            }
         }
 
         DashboardScrollViewer.ChangeView(null, 190, null, true);

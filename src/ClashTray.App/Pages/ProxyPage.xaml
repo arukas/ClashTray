@@ -5,6 +5,61 @@
         <Style x:Key="ProxySecondaryText" TargetType="TextBlock">
             <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}"/>
         </Style>
+        <DataTemplate x:Key="GroupTemplate">
+            <Border Style="{StaticResource ClashTrayGroupCardStyle}">
+                <StackPanel>
+                    <Grid ColumnSpacing="4" Padding="2,2,6,2">
+                        <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                        <Button x:Name="ExpandGroup" Style="{StaticResource ClashTrayRowButtonStyle}" MinHeight="52" Padding="10,6,8,6">
+                            <Grid ColumnSpacing="10">
+                                <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                <StackPanel Spacing="3" VerticalAlignment="Center">
+                                    <TextBlock x:Name="GroupName" FontSize="14" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                                    <TextBlock x:Name="CurrentNode" FontSize="12" Style="{StaticResource ClashTrayAccentTextStyle}" TextTrimming="CharacterEllipsis"/>
+                                </StackPanel>
+                                <FontIcon Grid.Column="1" x:Name="Chevron" FontSize="10"/>
+                            </Grid>
+                        </Button>
+                        <TextBlock Grid.Column="1" x:Name="GroupDelay" FontSize="11" VerticalAlignment="Center" Style="{StaticResource ProxySecondaryText}"/>
+                        <Button Grid.Column="2" x:Name="TestGroup" Style="{StaticResource ClashTrayIconButtonStyle}">
+                            <FontIcon Glyph="&#xE9D9;" FontSize="14"/>
+                        </Button>
+                    </Grid>
+                    <StackPanel x:Name="GroupBody" Spacing="4" Margin="4,0,4,4" Visibility="Collapsed">
+                        <TextBlock x:Name="MemberCount" FontSize="11" Style="{StaticResource ProxySecondaryText}" Margin="10,3,10,2"/>
+                        <ListView x:Name="Members" SelectionMode="Single" HorizontalContentAlignment="Stretch" IsTabStop="False"
+                            ScrollViewer.VerticalScrollMode="Disabled" ScrollViewer.VerticalScrollBarVisibility="Disabled"
+                            ScrollViewer.HorizontalScrollMode="Disabled" ScrollViewer.HorizontalScrollBarVisibility="Disabled"/>
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+        </DataTemplate>
+        <DataTemplate x:Key="MemberTemplate">
+            <ListViewItem MinHeight="38" HorizontalContentAlignment="Stretch" Padding="10,6" CornerRadius="6">
+                <Grid ColumnSpacing="10">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="16"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                    <FontIcon x:Name="SelectedMark" Glyph="&#xE73E;" Style="{StaticResource ClashTraySelectionIconStyle}"/>
+                    <Grid Grid.Column="1" ColumnSpacing="6">
+                        <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                        <TextBlock x:Name="MemberName" FontSize="13" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                        <TextBlock Grid.Column="1" x:Name="Badge" FontSize="11" VerticalAlignment="Center" Style="{StaticResource ClashTrayAccentTextStyle}"/>
+                    </Grid>
+                    <TextBlock Grid.Column="2" x:Name="MemberDelay" FontSize="11" Style="{StaticResource ProxySecondaryText}" VerticalAlignment="Center"/>
+                </Grid>
+            </ListViewItem>
+        </DataTemplate>
+        <DataTemplate x:Key="ProviderTemplate">
+            <Grid ColumnSpacing="8">
+                <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                <StackPanel Spacing="2">
+                    <TextBlock x:Name="ProviderName" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                    <TextBlock x:Name="ProviderDetail" Style="{StaticResource ProxySecondaryText}" FontSize="12" TextWrapping="Wrap"/>
+                </StackPanel>
+                <Button Grid.Column="1" x:Name="RefreshProvider" Style="{StaticResource ClashTrayIconButtonStyle}">
+                    <FontIcon Glyph="&#xE72C;" FontSize="15"/>
+                </Button>
+            </Grid>
+        </DataTemplate>
     </UserControl.Resources>
     <StackPanel Spacing="8">
 

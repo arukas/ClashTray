@@ -1,20 +1,36 @@
 using ClashTray.Contracts;
 using ClashTray.Core;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 
 namespace ClashTray.App;
 
 public sealed partial class ProxyPage : UserControl
 {
+    private sealed class GroupCard(Border view, ProxyGroup group)
+    {
+        internal Border View { get; } = view;
+        internal Button Expand { get; } = (Button)view.FindName("ExpandGroup");
+        internal Button Test { get; } = (Button)view.FindName("TestGroup");
+        internal ListView List { get; } = (ListView)view.FindName("Members");
+        internal ProxyGroup Group { get; set; } = group;
+        internal IReadOnlyList<string> Members { get; set; } = [];
+        internal bool Expanded { get; set; }
+        internal bool Updating { get; set; }
+    }
+
     private readonly ClashTrayRuntime _runtime;
     private readonly HashSet<string> _expanded = new(StringComparer.Ordinal);
     private readonly HashSet<(EndpointCommandTarget Target, string Group)> _testingGroups = [];
     private readonly DispatcherTimer _searchTimer = new() { Interval = TimeSpan.FromMilliseconds(180) };
+    private Dictionary<(string Name, int Occurrence), GroupCard> _cards = [];
+    private Dictionary<string, string?> _delays = new(StringComparer.Ordinal);
     private RuntimeSnapshot? _snapshot;
     private bool _controllerWritable;
     private EndpointCapability _controllerCapabilities;
     private EndpointCommandTarget? _expectedCommandTarget;
+    private string _query = string.Empty;
 
     public ProxyPage(ClashTrayRuntime runtime)
     {
@@ -24,306 +40,214 @@ public sealed partial class ProxyPage : UserControl
         _searchTimer.Tick += (_, _) =>
         {
             _searchTimer.Stop();
-            if (_snapshot is not null)
-            {
-                RenderGroups(_snapshot);
-            }
+            if (_snapshot is not null) { RenderGroups(_snapshot); }
         };
         Unloaded += (_, _) => _searchTimer.Stop();
+        Loaded += (_, _) =>
+        {
+            if (_snapshot is not null && _query != NodeSearchBox.Text.Trim()) { RenderGroups(_snapshot); }
+        };
     }
 
     internal void UpdateSnapshot(PanelSnapshotContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
+        RuntimeSnapshot? previous = _snapshot;
         RuntimeSnapshot snapshot = context.Pages;
-        bool controllerWritable = context.ControllerWritable;
-        EndpointCapability capabilities = context.ControllerCapabilities;
-        EndpointCommandTarget expectedCommandTarget = context.CommandTarget;
-        bool interactivityChanged = _controllerWritable != controllerWritable
-            || _controllerCapabilities != capabilities
-            || _expectedCommandTarget != expectedCommandTarget;
-        _controllerWritable = controllerWritable;
-        _controllerCapabilities = capabilities;
-        if (_expectedCommandTarget != expectedCommandTarget) { DelayText.Text = string.Empty; }
-        _expectedCommandTarget = expectedCommandTarget;
-        bool proxyDataUnchanged = SnapshotDataComparer.HasSameProxyData(_snapshot, snapshot);
+        bool targetChanged = _expectedCommandTarget != context.CommandTarget;
+        bool interactivityChanged = targetChanged || _controllerWritable != context.ControllerWritable
+            || _controllerCapabilities != context.ControllerCapabilities;
+        if (targetChanged) { DelayText.Text = string.Empty; }
+        _controllerWritable = context.ControllerWritable;
+        _controllerCapabilities = context.ControllerCapabilities;
+        _expectedCommandTarget = context.CommandTarget;
         _snapshot = snapshot;
-        // Traffic updates should not recreate controls or disturb keyboard focus.
-        EmptyTitle.Text = snapshot.Core.State == CoreState.Running
-            ? LocalizationService.Get("ProxyEmptyTitleRunning")
-            : LocalizationService.Get("ProxyEmptyTitleStopped");
-        if (proxyDataUnchanged && !interactivityChanged)
+        bool stateChanged = previous?.Core.State != snapshot.Core.State;
+        if (!interactivityChanged && !stateChanged && SnapshotDataComparer.HasSameProxyData(previous, snapshot)) { return; }
+        if (stateChanged)
         {
-            return;
+            EmptyTitle.Text = snapshot.Core.State == CoreState.Running
+                ? LocalizationService.Get("ProxyEmptyTitleRunning") : LocalizationService.Get("ProxyEmptyTitleStopped");
         }
-
-        _expanded.IntersectWith(snapshot.ProxyGroups.Select(group => group.Name));
-        RenderGroups(snapshot);
-        RenderProviders(snapshot);
+        if (interactivityChanged || stateChanged || !ReferenceEquals(previous?.ProxyGroups, snapshot.ProxyGroups)
+            || !ReferenceEquals(previous?.ProxyNodes, snapshot.ProxyNodes))
+        {
+            _expanded.IntersectWith(snapshot.ProxyGroups.Select(group => group.Name));
+            RenderGroups(snapshot, interactivityChanged || stateChanged);
+        }
+        if (interactivityChanged || !ReferenceEquals(previous?.Providers, snapshot.Providers)) { RenderProviders(snapshot); }
     }
-    private void RenderGroups(RuntimeSnapshot snapshot)
+
+    private void RenderGroups(RuntimeSnapshot snapshot, bool actionsChanged = false)
     {
-        GroupsPanel.Children.Clear();
         string query = NodeSearchBox.Text.Trim();
         bool searching = query.Length > 0;
-        Dictionary<string, string?> delays = snapshot.ProxyNodes.GroupBy(node => node.Name, StringComparer.Ordinal)
-            .ToDictionary(group => group.Key, group => group.First().Delay, StringComparer.Ordinal);
-        foreach (ProxyGroup proxyGroup in snapshot.ProxyGroups)
-        {
-            delays[proxyGroup.Name] = proxyGroup.Delay;
-        }
+        bool queryChanged = _query != query;
+        _query = query;
+        Dictionary<string, string?> previousDelays = _delays;
+        _delays = new(snapshot.ProxyNodes.Count + snapshot.ProxyGroups.Count, StringComparer.Ordinal);
+        foreach (ProxyNode node in snapshot.ProxyNodes) { _delays.TryAdd(node.Name, node.Delay); }
+        foreach (ProxyGroup group in snapshot.ProxyGroups) { _delays[group.Name] = group.Delay; }
 
-        EmptyState.Visibility = snapshot.ProxyGroups.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-        NodeSearchBox.Visibility = snapshot.ProxyGroups.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
-
+        Dictionary<(string Name, int Occurrence), GroupCard> next = [];
+        Dictionary<string, int> occurrences = new(StringComparer.Ordinal);
         foreach (ProxyGroup group in snapshot.ProxyGroups)
         {
-            bool groupMatches = group.Name.Contains(query, StringComparison.OrdinalIgnoreCase);
-            string[] members = group.Members.Where(member => !searching || groupMatches ||
-                member.Contains(query, StringComparison.OrdinalIgnoreCase)).ToArray();
-            if (searching && !groupMatches && members.Length == 0)
+            int occurrence = occurrences.GetValueOrDefault(group.Name);
+            occurrences[group.Name] = occurrence + 1;
+            IReadOnlyList<string> members = group.Members;
+            if (searching && !group.Name.Contains(query, StringComparison.OrdinalIgnoreCase))
             {
-                continue;
+                members = members.Where(member => member.Contains(query, StringComparison.OrdinalIgnoreCase)).ToArray();
+                if (members.Count == 0) { continue; }
             }
 
-            Grid header = new Grid { ColumnSpacing = 10 };
-            header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            StackPanel labels = new StackPanel { Spacing = 3, VerticalAlignment = VerticalAlignment.Center };
-            labels.Children.Add(new TextBlock
+            (string, int) key = (group.Name, occurrence);
+            bool created = !_cards.Remove(key, out GroupCard? card);
+            card ??= CreateCard(group);
+            next.Add(key, card);
+            ProxyGroup prior = card.Group;
+            bool membersChanged = !ReferenceEquals(card.Members, members) && !card.Members.SequenceEqual(members);
+            card.Group = group;
+            card.Members = members;
+            if (created || queryChanged) { card.Expanded = searching || _expanded.Contains(group.Name); }
+            if (created || queryChanged || actionsChanged || membersChanged || prior.Current != group.Current || prior.Members.Count != group.Members.Count)
             {
-                Text = group.Name,
-                FontSize = 14,
-                FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-                TextTrimming = TextTrimming.CharacterEllipsis
-            });
-            labels.Children.Add(new TextBlock
-            {
-                Text = group.Current ?? LocalizationService.Get("GroupNotSelected"),
-                FontSize = 12,
-                Style = (Style)Application.Current.Resources["ClashTrayAccentTextStyle"],
-                TextTrimming = TextTrimming.CharacterEllipsis
-            });
-            header.Children.Add(labels);
-            FontIcon chevron = new FontIcon { FontSize = 10 };
-            Grid.SetColumn(chevron, 1);
-            header.Children.Add(chevron);
-
-            delays.TryGetValue(group.Current ?? "", out string? latency);
-            TextBlock delayLabel = new TextBlock
-            {
-                Text = FormatDelay(latency),
-                FontSize = 11,
-                VerticalAlignment = VerticalAlignment.Center,
-                Style = SecondaryTextStyle
-            };
-            Button test = new Button
-            {
-                Content = new FontIcon { Glyph = "\uE9D9", FontSize = 14 },
-                Style = (Style)Application.Current.Resources["ClashTrayIconButtonStyle"],
-                IsEnabled = HasCapability(EndpointCapability.TestDelay)
-                    && snapshot.Core.State == CoreState.Running
-                    && group.Members.Count > 0
-                    && _expectedCommandTarget is { } target && !_testingGroups.Contains((target, group.Name))
-            };
-            ToolTipService.SetToolTip(test, GetActionTooltip("ToolTipTestGroup", EndpointCapability.TestDelay));
-            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(test, LocalizationService.Format("AutomationTestGroupFormat", group.Name));
-            test.Click += async (_, _) => await TestGroupAsync(group.Name, test,
-                target => _runtime.TestProxyGroupDelayAsync(group.Name, target));
-
-            StackPanel body = new StackPanel { Spacing = 4, Margin = new Thickness(4, 0, 4, 4) };
-            ListView list = new ListView
-            {
-                SelectionMode = ListViewSelectionMode.Single,
-                HorizontalContentAlignment = HorizontalAlignment.Stretch,
-                IsTabStop = false,
-                IsEnabled = HasCapability(EndpointCapability.SwitchProxy)
-            };
-            // The dashboard owns scrolling. Disabling (not hiding) the inner
-            // viewport lets wheel/touch/keyboard navigation use that one scroll host.
-            ScrollViewer.SetVerticalScrollMode(list, ScrollMode.Disabled);
-            ScrollViewer.SetVerticalScrollBarVisibility(list, ScrollBarVisibility.Disabled);
-            ScrollViewer.SetHorizontalScrollMode(list, ScrollMode.Disabled);
-            ScrollViewer.SetHorizontalScrollBarVisibility(list, ScrollBarVisibility.Disabled);
-            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(list, LocalizationService.Format("AutomationNodeListFormat", group.Name));
-            body.Children.Add(new TextBlock
-            {
-                Text = searching
-                    ? LocalizationService.Format("NodeCountSearchFormat", members.Length, group.Members.Count)
-                    : LocalizationService.Format("NodeCountFormat", group.Members.Count),
-                FontSize = 11,
-                Style = SecondaryTextStyle,
-                Margin = new Thickness(10, 3, 10, 2)
-            });
-            body.Children.Add(list);
-            bool populated = false;
-            void Populate()
-            {
-                if (populated)
-                {
-                    return;
-                }
-
-                populated = true;
-                foreach (string member in members)
-                {
-                    bool selected = member == group.Current;
-                    Grid content = new Grid { ColumnSpacing = 10 };
-                    content.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(16) });
-                    content.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-                    content.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-                    content.Children.Add(new FontIcon
-                    {
-                        Glyph = "\uE73E",
-                        Opacity = selected ? 1 : 0,
-                        Style = (Style)Application.Current.Resources["ClashTraySelectionIconStyle"]
-                    });
-                    TextBlock label = new TextBlock
-                    {
-                        Text = member,
-                        FontSize = 13,
-                        TextTrimming = TextTrimming.CharacterEllipsis,
-                        VerticalAlignment = VerticalAlignment.Center,
-                        FontWeight = selected ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal
-                    };
-                    Grid nameRow = new Grid { ColumnSpacing = 6 };
-                    nameRow.ColumnDefinitions.Add(new ColumnDefinition());
-                    nameRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-                    nameRow.Children.Add(label);
-                    if (selected)
-                    {
-                        TextBlock currentLabel = new TextBlock
-                        {
-                            Text = LocalizationService.Get("CurrentLabel"),
-                            FontSize = 11,
-                            VerticalAlignment = VerticalAlignment.Center,
-                            Style = (Style)Application.Current.Resources["ClashTrayAccentTextStyle"]
-                        };
-                        Grid.SetColumn(currentLabel, 1);
-                        nameRow.Children.Add(currentLabel);
-                    }
-                    Grid.SetColumn(nameRow, 1);
-                    content.Children.Add(nameRow);
-                    delays.TryGetValue(member, out string? delay);
-                    TextBlock detail = new TextBlock
-                    {
-                        Text = FormatDelay(delay),
-                        FontSize = 11,
-                        Style = SecondaryTextStyle,
-                        VerticalAlignment = VerticalAlignment.Center
-                    };
-                    Grid.SetColumn(detail, 2);
-                    content.Children.Add(detail);
-                    ListViewItem item = new ListViewItem
-                    {
-                        Content = content,
-                        Tag = member,
-                        MinHeight = 38,
-                        HorizontalContentAlignment = HorizontalAlignment.Stretch,
-                        Padding = new Thickness(10, 6, 10, 6),
-                        CornerRadius = new CornerRadius(6)
-                    };
-                    ToolTipService.SetToolTip(item, member);
-                    Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(item,
-                        LocalizationService.Format("AutomationNodeItemFormat", member, detail.Text,
-                            selected ? LocalizationService.Get("CurrentNodeSuffix") : string.Empty));
-                    list.Items.Add(item);
-                }
-                list.SelectedItem = list.Items.OfType<ListViewItem>().FirstOrDefault(item => (string?)item.Tag == group.Current);
+                UpdateHeader(card);
             }
-            list.SelectionChanged += async (_, _) =>
+            else if (group.Current is { } current && previousDelays.GetValueOrDefault(current) != _delays.GetValueOrDefault(current))
             {
-                if (list.SelectedItem is not ListViewItem { Tag: string name } || name == group.Current)
-                {
-                    return;
-                }
-
-                if (!HasCapability(EndpointCapability.SwitchProxy))
-                {
-                    list.SelectedItem = list.Items
-                        .OfType<ListViewItem>()
-                        .FirstOrDefault(item => (string?)item.Tag == group.Current);
-                    return;
-                }
-
-                // Keep the list interactive. The Core per-group latest-wins
-                // admission coalesces rapid clicks while snapshots continue
-                // to render only confirmed selections.
-                try
-                {
-                    await _runtime.SelectProxyAsync(group.Name, name, expectedTarget: _expectedCommandTarget);
-                }
-                catch (Exception exception)
-                {
-                    DelayText.Text = ErrorSanitizer.Sanitize(exception);
-                    list.SelectedItem = list.Items
-                        .OfType<ListViewItem>()
-                        .FirstOrDefault(item => (string?)item.Tag == group.Current);
-                }
-            };
-
-            StackPanel container = new StackPanel();
-            Grid row = new Grid { ColumnSpacing = 4, Padding = new Thickness(2, 2, 6, 2) };
-            row.ColumnDefinitions.Add(new ColumnDefinition());
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            Button expand = new Button
-            {
-                Content = header,
-                Style = (Style)Application.Current.Resources["ClashTrayRowButtonStyle"],
-                MinHeight = 52,
-                Padding = new Thickness(10, 6, 8, 6)
-            };
-            ToolTipService.SetToolTip(expand, LocalizationService.Format("ToolTipGroupHeaderFormat", group.Name, group.Current ?? LocalizationService.Get("GroupNotSelected")));
-            void ShowExpanded(bool expanded)
-            {
-                if (expanded)
-                {
-                    Populate();
-                }
-
-                body.Visibility = expanded ? Visibility.Visible : Visibility.Collapsed;
-                chevron.Glyph = expanded ? "\uE70E" : "\uE70D";
-                Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(expand,
-                    LocalizationService.Format("AutomationGroupHeaderFormat",
-                        expanded ? LocalizationService.Get("CollapseVerb") : LocalizationService.Get("ExpandVerb"),
-                        group.Name,
-                        group.Current ?? string.Empty));
+                ((TextBlock)card.View.FindName("GroupDelay")).Text = FormatDelay(_delays.GetValueOrDefault(current));
             }
-            ShowExpanded(searching || _expanded.Contains(group.Name));
-            expand.Click += (_, _) =>
-            {
-                bool expanded = body.Visibility != Visibility.Visible;
-                if (expanded)
-                {
-                    _expanded.Add(group.Name);
-                }
-                else
-                {
-                    _expanded.Remove(group.Name);
-                }
-
-                ShowExpanded(expanded);
-            };
-            row.Children.Add(expand);
-            Grid.SetColumn(delayLabel, 1);
-            row.Children.Add(delayLabel);
-            Grid.SetColumn(test, 2);
-            row.Children.Add(test);
-            container.Children.Add(row);
-            container.Children.Add(body);
-            GroupsPanel.Children.Add(new Border
-            {
-                Style = (Style)Application.Current.Resources["ClashTrayGroupCardStyle"],
-                Child = container
-            });
+            if (card.Expanded) { UpdateRows(card, membersChanged ? null : previousDelays, prior.Current); }
+            else if (queryChanged) { card.List.Items.Clear(); }
         }
-        NodeCountText.Text = searching
-            ? LocalizationService.Format("GroupCountSearchFormat", GroupsPanel.Children.Count, snapshot.ProxyGroups.Count)
-            : LocalizationService.Format("GroupCountFormat", snapshot.ProxyGroups.Count);
-        NoResultsText.Visibility = searching && GroupsPanel.Children.Count == 0 && snapshot.ProxyGroups.Count > 0
-            ? Visibility.Visible : Visibility.Collapsed;
+
+        foreach (GroupCard removed in _cards.Values) { GroupsPanel.Children.Remove(removed.View); }
+        _cards = next;
+        int index = 0;
+        foreach (GroupCard card in next.Values)
+        {
+            if (index == GroupsPanel.Children.Count) { GroupsPanel.Children.Add(card.View); }
+            else if (!ReferenceEquals(GroupsPanel.Children[index], card.View))
+            {
+                GroupsPanel.Children.Remove(card.View);
+                GroupsPanel.Children.Insert(index, card.View);
+            }
+            index++;
+        }
+        int total = snapshot.ProxyGroups.Count;
+        EmptyState.Visibility = total == 0 ? Visibility.Visible : Visibility.Collapsed;
+        NodeSearchBox.Visibility = total == 0 ? Visibility.Collapsed : Visibility.Visible;
+        NodeCountText.Text = searching ? LocalizationService.Format("GroupCountSearchFormat", next.Count, total)
+            : LocalizationService.Format("GroupCountFormat", total);
+        NoResultsText.Visibility = searching && next.Count == 0 && total > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
+
+    private GroupCard CreateCard(ProxyGroup group)
+    {
+        GroupCard card = new((Border)((DataTemplate)Resources["GroupTemplate"]).LoadContent(), group);
+        string name = group.Name;
+        ((TextBlock)card.View.FindName("GroupName")).Text = name;
+        AutomationProperties.SetName(card.Test, LocalizationService.Format("AutomationTestGroupFormat", name));
+        AutomationProperties.SetName(card.List, LocalizationService.Format("AutomationNodeListFormat", name));
+        card.Test.Click += async (_, _) => await TestGroupAsync(name, card.Test, target => _runtime.TestProxyGroupDelayAsync(name, target));
+        card.Expand.Click += (_, _) =>
+        {
+            card.Expanded = !card.Expanded;
+            if (_query.Length == 0)
+            {
+                if (card.Expanded) { _expanded.Add(name); } else { _expanded.Remove(name); }
+            }
+            UpdateHeader(card);
+            if (card.Expanded) { UpdateRows(card, null, null); }
+            else { card.List.Items.Clear(); }
+        };
+        card.List.SelectionChanged += async (_, _) => await SelectMemberAsync(card);
+        return card;
+    }
+
+    private void UpdateHeader(GroupCard card)
+    {
+        ProxyGroup group = card.Group;
+        string current = group.Current ?? LocalizationService.Get("GroupNotSelected");
+        ((TextBlock)card.View.FindName("CurrentNode")).Text = current;
+        ((TextBlock)card.View.FindName("GroupDelay")).Text = FormatDelay(_delays.GetValueOrDefault(group.Current ?? string.Empty));
+        ((FontIcon)card.View.FindName("Chevron")).Glyph = card.Expanded ? "\uE70E" : "\uE70D";
+        ((StackPanel)card.View.FindName("GroupBody")).Visibility = card.Expanded ? Visibility.Visible : Visibility.Collapsed;
+        ((TextBlock)card.View.FindName("MemberCount")).Text = _query.Length > 0
+            ? LocalizationService.Format("NodeCountSearchFormat", card.Members.Count, group.Members.Count)
+            : LocalizationService.Format("NodeCountFormat", group.Members.Count);
+        AutomationProperties.SetName(card.Expand, LocalizationService.Format("AutomationGroupHeaderFormat",
+            LocalizationService.Get(card.Expanded ? "CollapseVerb" : "ExpandVerb"), group.Name, group.Current ?? string.Empty));
+        ToolTipService.SetToolTip(card.Expand, LocalizationService.Format("ToolTipGroupHeaderFormat", group.Name, current));
+        ToolTipService.SetToolTip(card.Test, GetActionTooltip("ToolTipTestGroup", EndpointCapability.TestDelay));
+        card.Test.IsEnabled = CanTest(group);
+        card.List.IsEnabled = HasCapability(EndpointCapability.SwitchProxy);
+    }
+
+    private void UpdateRows(GroupCard card, Dictionary<string, string?>? previousDelays, string? previousCurrent)
+    {
+        ListView list = card.List;
+        bool rebuild = previousDelays is null || list.Items.Count != card.Members.Count;
+        card.Updating = true;
+        try
+        {
+            if (rebuild) { list.Items.Clear(); }
+            int selectedIndex = -1;
+            for (int i = 0; i < card.Members.Count; i++)
+            {
+                string name = card.Members[i];
+                bool selected = name == card.Group.Current;
+                if (selected && selectedIndex < 0) { selectedIndex = i; }
+                string? delay = _delays.GetValueOrDefault(name);
+                if (!rebuild && (previousCurrent == name) == selected && previousDelays!.GetValueOrDefault(name) == delay) { continue; }
+                ListViewItem item = rebuild ? (ListViewItem)((DataTemplate)Resources["MemberTemplate"]).LoadContent() : (ListViewItem)list.Items[i];
+                if (rebuild)
+                {
+                    item.Tag = name;
+                    ToolTipService.SetToolTip(item, name);
+                    ((TextBlock)item.FindName("MemberName")).Text = name;
+                }
+                ((FontIcon)item.FindName("SelectedMark")).Opacity = selected ? 1 : 0;
+                ((TextBlock)item.FindName("MemberName")).FontWeight = selected ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal;
+                TextBlock badge = (TextBlock)item.FindName("Badge");
+                badge.Text = selected ? LocalizationService.Get("CurrentLabel") : string.Empty;
+                badge.Visibility = selected ? Visibility.Visible : Visibility.Collapsed;
+                string detail = FormatDelay(delay);
+                ((TextBlock)item.FindName("MemberDelay")).Text = detail;
+                AutomationProperties.SetName(item, LocalizationService.Format("AutomationNodeItemFormat", name, detail,
+                    selected ? LocalizationService.Get("CurrentNodeSuffix") : string.Empty));
+                if (rebuild) { list.Items.Add(item); }
+            }
+            if (list.SelectedIndex != selectedIndex) { list.SelectedIndex = selectedIndex; }
+        }
+        finally { card.Updating = false; }
+    }
+
+    private async Task SelectMemberAsync(GroupCard card)
+    {
+        if (card.Updating || card.List.SelectedItem is not ListViewItem { Tag: string name } || name == card.Group.Current
+            || _expectedCommandTarget is not { } target) { return; }
+        if (HasCapability(EndpointCapability.SwitchProxy))
+        {
+            try
+            {
+                await _runtime.SelectProxyAsync(card.Group.Name, name, target);
+                return;
+            }
+            catch (Exception exception)
+            {
+                if (_expectedCommandTarget != target || (card.List.SelectedItem as ListViewItem)?.Tag as string != name) { return; }
+                DelayText.Text = ErrorSanitizer.Sanitize(exception);
+            }
+        }
+        card.List.SelectedItem = card.List.Items.OfType<ListViewItem>().FirstOrDefault(item => (string?)item.Tag == card.Group.Current);
+    }
+
+    private bool CanTest(ProxyGroup group) => HasCapability(EndpointCapability.TestDelay)
+        && _snapshot?.Core.State == CoreState.Running && group.Members.Count > 0
+        && _expectedCommandTarget is { } target && !_testingGroups.Contains((target, group.Name));
 
     internal async Task TestGroupAsync(string name, Button button,
         Func<EndpointCommandTarget, Task<IReadOnlyDictionary<string, int?>>> request)
@@ -349,7 +273,13 @@ public sealed partial class ProxyPage : UserControl
         finally
         {
             _testingGroups.Remove((target, name));
-            if (_expectedCommandTarget == target && _snapshot is not null) { RenderGroups(_snapshot); }
+            if (_expectedCommandTarget == target)
+            {
+                foreach (GroupCard card in _cards.Values)
+                {
+                    if (card.Group.Name == name) { card.Test.IsEnabled = CanTest(card.Group); }
+                }
+            }
         }
     }
 
@@ -360,46 +290,25 @@ public sealed partial class ProxyPage : UserControl
         ProviderTitle.Text = LocalizationService.Format("ProviderSectionTitleFormat", snapshot.Providers.Count);
         foreach (ProviderStatus provider in snapshot.Providers)
         {
-            Grid row = new Grid { ColumnSpacing = 8 };
-            row.ColumnDefinitions.Add(new ColumnDefinition());
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            StackPanel labels = new StackPanel { Spacing = 2 };
-            labels.Children.Add(new TextBlock { Text = provider.Name, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis });
-            labels.Children.Add(new TextBlock
-            {
-                Text = provider.Error ?? LocalizationService.Format("ProviderItemFormat",
-                    provider.Count,
-                    provider.UpdatedAt?.ToString("MM-dd HH:mm", System.Globalization.CultureInfo.CurrentCulture) ?? string.Empty),
-                Style = SecondaryTextStyle,
-                FontSize = 12,
-                TextWrapping = TextWrapping.Wrap
-            });
-            row.Children.Add(labels);
-            Button refresh = new Button
-            {
-                Content = new FontIcon { Glyph = "\uE72C", FontSize = 15 },
-                Style = (Style)Application.Current.Resources["ClashTrayIconButtonStyle"],
-                IsEnabled = HasCapability(EndpointCapability.RefreshProvider)
-            };
-            ToolTipService.SetToolTip(refresh, GetActionTooltip(
-                "ToolTipRefreshProviderFormat",
-                EndpointCapability.RefreshProvider,
-                provider.Name));
-            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(refresh, LocalizationService.Format("AutomationRefreshProviderFormat", provider.Name));
+            Grid row = (Grid)((DataTemplate)Resources["ProviderTemplate"]).LoadContent();
+            ((TextBlock)row.FindName("ProviderName")).Text = provider.Name;
+            ((TextBlock)row.FindName("ProviderDetail")).Text = provider.Error ?? LocalizationService.Format("ProviderItemFormat",
+                provider.Count, provider.UpdatedAt?.ToString("MM-dd HH:mm", System.Globalization.CultureInfo.CurrentCulture) ?? string.Empty);
+            Button refresh = (Button)row.FindName("RefreshProvider");
+            refresh.IsEnabled = HasCapability(EndpointCapability.RefreshProvider);
+            ToolTipService.SetToolTip(refresh, GetActionTooltip("ToolTipRefreshProviderFormat", EndpointCapability.RefreshProvider, provider.Name));
+            AutomationProperties.SetName(refresh, LocalizationService.Format("AutomationRefreshProviderFormat", provider.Name));
             refresh.Click += async (_, _) =>
             {
-                if (!HasCapability(EndpointCapability.RefreshProvider))
-                {
-                    return;
-                }
-
+                if (!HasCapability(EndpointCapability.RefreshProvider) || _expectedCommandTarget is not { } target) { return; }
                 refresh.IsEnabled = false;
-                try { await _runtime.RefreshProviderAsync(provider.Name, false, expectedTarget: _expectedCommandTarget); }
-                catch (Exception exception) { DelayText.Text = ErrorSanitizer.Sanitize(exception); }
+                try { await _runtime.RefreshProviderAsync(provider.Name, false, expectedTarget: target); }
+                catch (Exception exception)
+                {
+                    if (target == _expectedCommandTarget) { DelayText.Text = ErrorSanitizer.Sanitize(exception); }
+                }
                 finally { refresh.IsEnabled = HasCapability(EndpointCapability.RefreshProvider); }
             };
-            Grid.SetColumn(refresh, 1);
-            row.Children.Add(refresh);
             ProvidersPanel.Children.Add(row);
         }
     }
@@ -408,29 +317,14 @@ public sealed partial class ProxyPage : UserControl
         string.IsNullOrWhiteSpace(delay) || delay == "—" ? LocalizationService.Get("DelayNotTested") :
         int.TryParse(delay, out int value) ? value > 0 ? $"{value} ms" : LocalizationService.Get("DelayTimeout") : delay;
 
-    private Style SecondaryTextStyle => (Style)Resources["ProxySecondaryText"];
-
     private bool HasCapability(EndpointCapability capability) =>
         EndpointCapabilityPolicy.Allows(_controllerWritable, _controllerCapabilities, capability);
 
-    private string GetActionTooltip(
-        string resourceKey,
-        EndpointCapability capability,
-        params object[] arguments)
+    private string GetActionTooltip(string resourceKey, EndpointCapability capability, params object[] arguments)
     {
-        if (!_controllerWritable)
-        {
-            return LocalizationService.Get("RemoteControllerReadOnly");
-        }
-
-        if ((_controllerCapabilities & capability) != capability)
-        {
-            return LocalizationService.Get("RemoteControllerCapabilityUnavailable");
-        }
-
-        return arguments.Length == 0
-            ? LocalizationService.Get(resourceKey)
-            : LocalizationService.Format(resourceKey, arguments);
+        if (!_controllerWritable) { return LocalizationService.Get("RemoteControllerReadOnly"); }
+        if ((_controllerCapabilities & capability) != capability) { return LocalizationService.Get("RemoteControllerCapabilityUnavailable"); }
+        return arguments.Length == 0 ? LocalizationService.Get(resourceKey) : LocalizationService.Format(resourceKey, arguments);
     }
 
     private void NodeSearchBox_TextChanged(object sender, TextChangedEventArgs e)

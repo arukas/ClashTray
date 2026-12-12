@@ -79,7 +79,7 @@ public sealed partial class MainWindow
 
         StackPanel remoteGroups = (StackPanel)_proxyPage!.FindName("GroupsPanel");
         if (remoteGroups.Children.Count == 0
-            || ((Grid)((StackPanel)((Border)remoteGroups.Children[0]).Child).Children[0]).Children[2] is not Button remoteTestButton
+            || ((Border)remoteGroups.Children[0]).FindName("TestGroup") is not Button remoteTestButton
             || remoteTestButton.IsEnabled)
         {
             throw new InvalidOperationException("Remote stale proxy actions were not disabled.");
@@ -139,7 +139,7 @@ public sealed partial class MainWindow
             || !GlobalModeButton.IsEnabled
             || !DirectModeButton.IsEnabled
             || connectedGroups.Children.Count == 0
-            || ((Grid)((StackPanel)((Border)connectedGroups.Children[0]).Child).Children[0]).Children[2] is not Button connectedTestButton
+            || ((Border)connectedGroups.Children[0]).FindName("TestGroup") is not Button connectedTestButton
             || !connectedTestButton.IsEnabled)
         {
             throw new InvalidOperationException("Connected remote controller actions did not recover.");
@@ -153,7 +153,7 @@ public sealed partial class MainWindow
             target == new EndpointCommandTarget(remote.Id, 1) ? old.Task : throw new InvalidOperationException("Wrong target."));
         connectedController = connectedController with { Generation = 2 };
         UpdateAppSnapshot(remoteSnapshot with { ActiveController = connectedController });
-        Button CurrentTestButton() => (Button)((Grid)((StackPanel)((Border)connectedGroups.Children[0]).Child).Children[0]).Children[2];
+        Button CurrentTestButton() => (Button)((Border)connectedGroups.Children[0]).FindName("TestGroup");
         if (!CurrentTestButton().IsEnabled || delay.Text.Length != 0)
         {
             throw new InvalidOperationException("New generation inherited a busy delay test.");
@@ -193,7 +193,7 @@ public sealed partial class MainWindow
             || GlobalModeButton.IsEnabled
             || DirectModeButton.IsEnabled
             || restrictedGroups.Children.Count == 0
-            || ((Grid)((StackPanel)((Border)restrictedGroups.Children[0]).Child).Children[0]).Children[2] is not Button restrictedTestButton
+            || ((Border)restrictedGroups.Children[0]).FindName("TestGroup") is not Button restrictedTestButton
             || restrictedTestButton.IsEnabled)
         {
             throw new InvalidOperationException("Remote capability restrictions were not reflected in the proxy controls.");

@@ -40,7 +40,7 @@ Service 对 Core 的 friend 访问目前保留：生命周期确认和实际监�
 
 新增跨模块使用需要在对应事务中说明所有权、期限与代际判定；上述清单是维护入口，不替代服务自己的路径、ACL、协议及允许命令校验。Runtime 保留操作准入、轮询与最终状态提交；`ConfigurationStartupRecovery` 管理配置恢复重放和日志保留，`ServiceCoreReconciler` 管理已派发启动的限时观察和共用绑定准入。组件不另建操作锁，生命周期副作用仍由 Runtime 的既有门禁保护。
 
-WinUI 主窗口负责控件更新、窗口定位和导航。启动时只构造代理页，规则、连接、日志和设置页首次导航时创建，后续复用。导航与窗口重新显示共用一次当前页面的快照投递。Presentation 中的 `PanelHeaderPresentation` 从当前控制器快照推导按钮状态和提示，模式切换使用该快照提供的命令目标。`PanelPageRefresh` 合并导航期间排队的刷新，`TrafficSampleBuffer` 在控制器代际变化或流量不可用时清空历史。Shell/SmokeTests 按页面组织 Debug 冒烟场景，Release 构建排除整个目录。WinUI XAML 位于 Pages/Shell 后，其 XBF 也保留相对目录。EXE 发布补拷贝生成资源时递归复制 XBF/PRI 并保留相对路径。
+WinUI 主窗口负责控件更新、窗口定位和导航。启动时只构造代理页，规则、连接、日志和设置页首次导航时创建，后续复用。导航与窗口重新显示共用一次当前页面的快照投递。Presentation 中的 `PanelHeaderPresentation` 从当前控制器快照推导按钮状态和提示，模式切换、节点选择和代理组测速使用该快照提供的命令目标。`ProxyPage` 按组名和同名出现次序复用卡片，展开或搜索时才创建节点行。延迟与选中标记在原行更新，Provider 列表单独刷新。`PanelPageRefresh` 合并导航期间排队的刷新，`TrafficSampleBuffer` 在控制器代际变化或流量不可用时清空历史。Shell/SmokeTests 按页面组织 Debug 冒烟场景，Release 构建排除整个目录。WinUI XAML 位于 Pages/Shell 后，其 XBF 也保留相对目录。EXE 发布补拷贝生成资源时递归复制 XBF/PRI 并保留相对路径。
 
 `CoreStartupPlan` 为一次启动保存配置和端口探测预算。服务收到首选端口和冲突策略，本地重试使用同一计划重建运行 YAML。`CoreLifecycleCoordinator` 追踪服务托管状态。已派发的启动结果未确认时，重复点击会继续等待核对。`RuntimeShutdownPlan` 根据核心托管方和网络状态确定退出清理项，执行流程和恢复报告使用同一份计划。
 
