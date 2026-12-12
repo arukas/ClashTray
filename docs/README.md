@@ -1,6 +1,6 @@
 # 当前文档入口
 
-当前正式版本为 0.3.13。
+当前正式版本为 0.3.14。
 
 | 用途 | 文档 |
 | --- | --- |
@@ -9,7 +9,7 @@
 | 设置草稿、字段提交和关闭优先恢复 | [设置编辑与恢复](settings-editing-and-recovery.md) |
 | YAML 结构及保守生成规则 | [YAML 结构](yaml-structure.md) |
 | 隔离夹具、真实能力门禁、测试限制 | [测试环境](test-environment.md) |
-| Full/NoCET、来源校验和 tag 发布 | [发布流程](release.md)、[0.3.13 发布说明](releases/0.3.13.md) |
+| Full/NoCET、来源校验和 tag 发布 | [发布流程](release.md)、[0.3.14 发布说明](releases/0.3.14.md) |
 | 托盘控制核心的进程查询权限修复 | [0.3.7 修复与验证](0.3.7-service-query-access-2026-10-18.md) |
 | Beta 与正式版发布验收记录 | [0.3.10-beta.1 验证记录](0.3.10-beta.1-verification-2026-12-02.md)、[0.3.11 发布验收记录](0.3.11-release-acceptance-2026-12-05.md) |
 | 本轮界面优化和验证证据 | [模块边界](module-map.md)、[视觉与交互检查点](../design-qa.md) |
