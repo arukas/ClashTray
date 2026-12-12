@@ -19,6 +19,7 @@ public sealed partial class ClashTrayRuntime
             cancellationToken, _runtimeCts.Token);
         try
         {
+            await RecoverBeforeSubscriptionAsync(lifetime.Token);
             UpdateSubscriptionState(SubscriptionState.Downloading, null);
             SubscriptionDownload download = await _configurationStore.DownloadSubscriptionAsync(uri, name, cancellationToken: lifetime.Token);
             using OperationGate.Lease lease = await _operationLock.AcquireAsync(lifetime.Token);
@@ -82,6 +83,7 @@ public sealed partial class ClashTrayRuntime
         CancellationToken token = lifetime.Token;
         try
         {
+            await RecoverBeforeSubscriptionAsync(token);
             ConfigurationProfile? current = await _configurationStore.FindAsync(profile.Id, token);
             if (current?.SubscriptionUri is null
                 || (scheduled && (current.LastRefreshed != profile.LastRefreshed || current.RefreshHours != profile.RefreshHours))
@@ -134,6 +136,55 @@ public sealed partial class ClashTrayRuntime
         finally
         {
             _subscriptionScheduler.NotifyScheduleChanged();
+        }
+    }
+
+    private ConfigurationStartupRecovery CreateConfigurationRecovery(OperationGate.Lease lease) => new(
+        _configurationStore, _configurationSwitchJournalStore, _settingsCommits,
+        new ConfigurationRecoveryCoreOperations(token => StartCoreCoreAsync(lease, token),
+            token => StopCoreCoreAsync(lease, token), token => RestartCoreCoreAsync(lease, token), IsCoreHealthy));
+
+    private async Task RecoverBeforeSubscriptionAsync(CancellationToken token)
+    {
+        if (!File.Exists(_paths.ConfigurationSwitchJournalFile)) { return; }
+        using OperationGate.Lease lease = await _operationLock.AcquireAsync(token);
+        ConfigurationSwitchJournalLoadResult pending = await _configurationSwitchJournalStore.LoadPendingAsync(token);
+        if (pending.Journal is not { } journal)
+        {
+            if (pending.Message is not null && !pending.WasQuarantined) { throw new InvalidOperationException(pending.Message); }
+            return;
+        }
+        await RecoverPendingSettingsAsync(token);
+        if (journal.OnlyCleanupRemains || journal.Source != ConfigurationSwitchSource.SubscriptionRefresh
+            || journal.ContentBackupId is null
+            || !string.Equals(journal.PreviousConfigurationId, journal.CandidateConfigurationId, StringComparison.OrdinalIgnoreCase)
+            || !string.Equals(_settings.ActiveConfigurationId, journal.PreviousConfigurationId, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException(pending.Message ?? "上次配置切换需要恢复。请重启 ClashTray 后重试。");
+        }
+
+        CoreState observed = Snapshot.Core.State;
+        if (observed == CoreState.Running && journal.PreviousCoreWasRunning)
+        {
+            await RefreshCoreHealthWithRetryAsync(token);
+            if (!IsCoreHealthy()) { throw new InvalidOperationException("暂时无法确认原核心，请检查控制器后重试。"); }
+        }
+        else if (journal.PreviousCoreWasRunning || observed is not (CoreState.Stopped or CoreState.Missing))
+        {
+            throw new InvalidOperationException("核心状态已变化。请重启 ClashTray 以恢复上次订阅更新。");
+        }
+
+        ConfigurationStartupRecovery recovery = CreateConfigurationRecovery(lease);
+        ConfigurationRecoveryState state = await recovery.PrepareAsync(token, pending);
+        if (!state.ContentRestored || !state.SelectionRestored)
+        {
+            throw new InvalidOperationException(state.Message ?? "无法恢复订阅备份，请检查配置目录权限后重试。");
+        }
+        await RefreshConfigurationSnapshotAsync(token);
+        state = await recovery.CompleteAsync(state, observed, token);
+        if (state.Journal is not null)
+        {
+            throw new InvalidOperationException(state.Message ?? "订阅恢复未完成，请检查核心状态后重试。");
         }
     }
 

@@ -55,10 +55,7 @@ public sealed partial class ClashTrayRuntime
     private async Task<ConfigurationRecoveryState> RecoverLocalStateAsync(
         OperationGate.Lease lease, bool allowAutomaticStart, bool mayHaveLegacySelection, CancellationToken cancellationToken)
     {
-        ConfigurationStartupRecovery recovery = new(
-            _configurationStore, _configurationSwitchJournalStore, _settingsCommits,
-            new ConfigurationRecoveryCoreOperations(token => StartCoreCoreAsync(lease, token),
-                token => StopCoreCoreAsync(lease, token), token => RestartCoreCoreAsync(lease, token), IsCoreHealthy));
+        ConfigurationStartupRecovery recovery = CreateConfigurationRecovery(lease);
         ConfigurationRecoveryState recoveryState = await recovery.PrepareAsync(cancellationToken);
         IReadOnlyList<ConfigurationProfile> storedConfigurations =
             await _configurationStore.ListAsync(cancellationToken);
@@ -133,7 +130,14 @@ public sealed partial class ClashTrayRuntime
                     StartOptionalRefreshInBackground(_api);
                 }
             }
-            recoveryState = await recovery.CompleteAsync(recoveryState, serviceStatus.Core, cancellationToken);
+            try
+            {
+                recoveryState = await recovery.CompleteAsync(recoveryState, serviceStatus.Core, cancellationToken);
+            }
+            catch (InvalidOperationException exception) when (recoveryState.Journal is not null)
+            {
+                recoveryState = recoveryState with { Message = $"上次配置切换恢复失败（{DescribeSwitchFailure(exception)}）。请检查核心状态后重试。" };
+            }
         }
         catch (Exception exception) when (exception is TimeoutException or IOException or UnauthorizedAccessException)
         {

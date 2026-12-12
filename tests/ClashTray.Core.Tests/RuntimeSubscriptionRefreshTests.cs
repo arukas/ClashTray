@@ -312,6 +312,46 @@ public sealed class RuntimeSubscriptionRefreshTests
     }
 
     [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task PendingSubscriptionRollbackIsReplayedBeforeDownloading(bool reimport)
+    {
+        await using TestFixtureDirectory fixture = new();
+        AppPaths paths = new(Path.Combine(fixture.Root, "local"), Path.Combine(fixture.Root, "program"));
+        using BlockingSubscriptionHandler handler = new("proxies: []\n", "rules: ['MATCH,DIRECT']\n");
+        ConfigurationStore store = new(paths, handler, new AcceptingCandidateValidator());
+        Uri uri = new("https://example.test/restore");
+        ConfigurationProfile profile = await store.ImportSubscriptionAsync(uri);
+        TestSettingsStore settings = new(new AppSettings(ActiveConfigurationId: profile.Id));
+        await using ClashTrayRuntime runtime = RuntimeTestBuilder.Create(paths, settingsStore: settings,
+            candidateValidator: new AcceptingCandidateValidator(), subscriptionHttpMessageHandler: handler);
+        await runtime.InitializeAsync();
+        Guid backupId = Guid.NewGuid();
+        await store.SavePersistentBackupAsync(backupId, profile, await store.CaptureBackupAsync(profile));
+        await File.WriteAllTextAsync(profile.Path, "rules: []\n");
+        ConfigurationSwitchJournalStore journals = new(paths);
+        await journals.SaveAsync(ConfigurationSwitchJournal.Create(ConfigurationSwitchSource.SubscriptionRefresh,
+            profile.Id, profile.Id, false, false, SystemProxyState.Off, false, TunState.Off, 0)
+            .WithContentBackup(backupId).WithStage(ConfigurationSwitchStage.RollbackFailed));
+        handler.BlockNextDownload();
+        Task refresh = reimport ? runtime.ImportSubscriptionAsync(uri) : runtime.RefreshSubscriptionAsync(profile);
+        try
+        {
+            await handler.DownloadStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.AreEqual("proxies: []\n", await File.ReadAllTextAsync(profile.Path));
+            Assert.IsFalse(File.Exists(paths.ConfigurationSwitchBackupFile(backupId)));
+            Assert.IsFalse(File.Exists(paths.ConfigurationSwitchJournalFile));
+        }
+        finally
+        {
+            handler.ReleaseDownload();
+            await refresh;
+        }
+        Assert.AreEqual(SubscriptionState.Succeeded, runtime.Snapshot.Subscription);
+        StringAssert.Contains(await File.ReadAllTextAsync(profile.Path), "MATCH,DIRECT", StringComparison.Ordinal);
+    }
+
+    [TestMethod]
     public async Task RefreshPreservesPendingConfigurationRecovery()
     {
         string root = TestFixtureDirectory.Create();
@@ -338,7 +378,9 @@ public sealed class RuntimeSubscriptionRefreshTests
             handler.BlockNextDownload();
             handler.ReleaseDownload();
 
-            await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => runtime.RefreshSubscriptionAsync(profile));
+            InvalidOperationException failure = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => runtime.RefreshSubscriptionAsync(profile));
+            StringAssert.Contains(failure.Message, "缺少旧配置备份", StringComparison.Ordinal);
+            Assert.IsFalse(handler.DownloadStarted.Task.IsCompleted);
             Assert.AreEqual(pending.OperationId, (await journals.LoadAsync()).Journal?.OperationId);
             Assert.AreEqual(profile.LastRefreshed, (await store.ListAsync()).Single().LastRefreshed);
             StringAssert.Contains(await File.ReadAllTextAsync(profile.Path), "17890", StringComparison.Ordinal);

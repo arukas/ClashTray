@@ -62,7 +62,7 @@ internal sealed class SubscriptionRefreshCoordinator
         ConfigurationSwitchJournalLoadResult pending = await _configurationSwitchJournalStore.LoadPendingAsync(cancellationToken);
         if (pending.Journal is not null || (pending.Message is not null && !pending.WasQuarantined))
         {
-            throw new InvalidOperationException("仍有未完成的配置切换恢复，本次订阅更新未写入。");
+            throw new InvalidOperationException(pending.Message ?? "配置切换仍待恢复。请检查核心和 TUN 状态后再次刷新订阅。");
         }
     }
 

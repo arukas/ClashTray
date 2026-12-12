@@ -25,9 +25,10 @@ internal sealed class ConfigurationStartupRecovery(
     ConfigurationRecoveryCoreOperations core)
 {
     [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Failed replay retains its evidence and suppresses automatic network enables while service observation continues.")]
-    public async Task<ConfigurationRecoveryState> PrepareAsync(CancellationToken cancellationToken)
+    public async Task<ConfigurationRecoveryState> PrepareAsync(CancellationToken cancellationToken,
+        ConfigurationSwitchJournalLoadResult? pending = null)
     {
-        ConfigurationSwitchJournalLoadResult loaded = await journals.LoadPendingAsync(cancellationToken).ConfigureAwait(false);
+        ConfigurationSwitchJournalLoadResult loaded = pending ?? await journals.LoadPendingAsync(cancellationToken).ConfigureAwait(false);
         ConfigurationSwitchJournal? journal = loaded.Journal;
         string? message = loaded.Message;
         bool contentRestored = true;
@@ -46,6 +47,7 @@ internal sealed class ConfigurationStartupRecovery(
                     backupId, journal.CandidateConfigurationId, cancellationToken).ConfigureAwait(false);
                 if (!contentRestored) { message = "配置切换恢复记录缺少旧配置备份，无法恢复订阅内容。"; }
             }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
             catch (Exception exception)
             {
                 contentRestored = false;
