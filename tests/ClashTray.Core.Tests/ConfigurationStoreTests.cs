@@ -462,14 +462,30 @@ public sealed class ConfigurationStoreTests
         });
     }
 
+    [TestMethod]
+    public async Task SubscriptionTlsFailureExplainsHandshakeWithoutTheAddress()
+    {
+        await using TestFixtureDirectory fixture = new();
+        AppPaths paths = new(Path.Combine(fixture.Root, "local"), Path.Combine(fixture.Root, "program"));
+        using SubscriptionHandler handler = new() { FailTls = true };
+        ConfigurationStore store = new(paths, handler);
+        HttpRequestException failure = await Assert.ThrowsExactlyAsync<HttpRequestException>(() =>
+            store.ImportSubscriptionAsync(new Uri("https://subscription.invalid/private-token")));
+        Assert.AreEqual(HttpRequestError.SecureConnectionError, failure.HttpRequestError);
+        StringAssert.Contains(failure.Message, "TLS", StringComparison.Ordinal);
+        Assert.IsFalse(failure.Message.Contains("private-token", StringComparison.Ordinal));
+    }
+
     private sealed class SubscriptionHandler : HttpMessageHandler
     {
+        public bool FailTls { get; init; }
         public List<string> UserAgents { get; } = [];
         public string ResponseBody { get; set; } = "mixed-port: 7890\n";
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (FailTls) { throw new HttpRequestException(HttpRequestError.SecureConnectionError, request.RequestUri!.AbsoluteUri); }
             string userAgent = request.Headers.UserAgent.ToString();
             UserAgents.Add(userAgent);
             return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)

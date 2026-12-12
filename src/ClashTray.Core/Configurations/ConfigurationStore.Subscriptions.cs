@@ -223,6 +223,11 @@ public sealed partial class ConfigurationStore
             await using Stream responseStream = await response.Content.ReadAsStreamAsync(linked.Token);
             return await ReadBytesWithLimitAsync(responseStream, linked.Token);
         }
+        catch (HttpRequestException exception) when (exception.HttpRequestError == HttpRequestError.SecureConnectionError)
+        {
+            throw new HttpRequestException(HttpRequestError.SecureConnectionError,
+                "订阅下载的 TLS 握手失败。请检查系统时间、证书信任和订阅服务器支持的 TLS 版本及密钥交换组。", exception);
+        }
         catch (OperationCanceledException exception) when (!cancellationToken.IsCancellationRequested && deadline.IsCancellationRequested)
         {
             throw new TimeoutException("订阅下载超过 30 秒，请检查网络后重试。", exception);
