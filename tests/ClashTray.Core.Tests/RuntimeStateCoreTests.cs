@@ -199,7 +199,7 @@ public sealed class RuntimeStateCoreTests
         {
         }
 
-        await runtime.RefreshControllerDataForTestingAsync(includeRulesAndProviders: false);
+        await runtime.RefreshPollingDataForTestingAsync();
 
         Assert.IsFalse(
             handler.RequestedPaths.Any(path => path is "/rules" or "/providers/proxies" or "/providers/rules"));

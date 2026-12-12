@@ -77,8 +77,7 @@ public sealed partial class ClashTrayRuntime
 
     private async Task RefreshFromApiAsync(
         CancellationToken cancellationToken,
-        bool includeRulesAndProviders = true,
-        ControllerDataDemand? demand = null)
+        ControllerDataDemand demand = ControllerDataDemand.All)
     {
         MihomoApiClient? api = _api;
         if (api is null)
@@ -88,18 +87,14 @@ public sealed partial class ClashTrayRuntime
 
         bool coreHealthWasUnconfirmed = !CoreHealthConfirmed;
         await RefreshCoreHealthAsync(api, cancellationToken);
-        await _dataRefresh.RefreshOptionalDataAsync(
-            api,
-            cancellationToken,
-            includeRulesAndProviders || coreHealthWasUnconfirmed,
+        await _dataRefresh.RefreshOptionalDataAsync(api, cancellationToken,
             coreHealthWasUnconfirmed ? ControllerDataDemand.All : demand);
     }
 
     private Task RefreshPollingDataAsync(CancellationToken cancellationToken) =>
         RefreshFromApiAsync(
             cancellationToken,
-            includeRulesAndProviders: false,
-            demand: _panelRefresh.GetPollingDemand(
+            _panelRefresh.GetPollingDemand(
                 EndpointKind.Local,
                 _endpointSessions.Status.Endpoint.Kind == EndpointKind.Local));
 

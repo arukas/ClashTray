@@ -205,8 +205,7 @@ public sealed partial class ClashTrayRuntime
         EndpointCommandTarget target = expectedTarget ?? CaptureCurrentEndpointCommandTarget();
         using OperationGate.Lease lease = await _operationLock.AcquireSharedAsync(cancellationToken);
         await ExecuteControllerMutationAndRefreshAsync(command, staleSessionMessage, remoteRefreshFailureMessage,
-            (api, _, token) => execute(api, token), (session, token) => execute(session.Api, token),
-            target, routeToRemote: true, includeRulesAndProviders: true, MutationRefreshScope.Full, cancellationToken);
+            execute, target, MutationRefreshScope.Full, cancellationToken);
     }
 
     public async Task<string> InstallCoreUpdateAsync(CoreUpdateManifest manifest, CancellationToken cancellationToken = default)
@@ -374,16 +373,13 @@ public sealed partial class ClashTrayRuntime
         EndpointCommand command,
         string staleSessionMessage,
         string remoteRefreshFailureMessage,
-        Func<MihomoApiClient, long, CancellationToken, Task> localOperation,
-        Func<EndpointSession, CancellationToken, Task> remoteOperation,
+        Func<MihomoApiClient, CancellationToken, Task> execute,
         EndpointCommandTarget expectedTarget,
-        bool routeToRemote,
-        bool includeRulesAndProviders,
         MutationRefreshScope refreshScope,
         CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(localOperation);
-        ArgumentNullException.ThrowIfNull(remoteOperation);
+        ArgumentNullException.ThrowIfNull(execute);
+        bool routeToRemote = refreshScope is not ModeIntent { RouteToRemote: false };
 
         if (expectedTarget.EndpointId == EndpointId.Local)
         {
@@ -414,7 +410,7 @@ public sealed partial class ClashTrayRuntime
                 throw new InvalidOperationException(staleSessionMessage);
             }
 
-            await remoteOperation(remoteSession, cancellationToken).ConfigureAwait(false);
+            await execute(remoteSession.Api, cancellationToken).ConfigureAwait(false);
             if (!_remoteRefresh.IsCurrentRemoteSession(remoteSession, remoteStatus))
             {
                 throw new InvalidOperationException(staleSessionMessage);
@@ -433,23 +429,14 @@ public sealed partial class ClashTrayRuntime
             return;
         }
 
-        if (_api is null)
-        {
-            // _api is derived from the controller session registry, so a missing
-            // client means there is no session: Capture() throws and the mutation
-            // must never complete silently as if it had succeeded.
-            _ = CaptureControllerSession();
-            return;
-        }
-
-        (MihomoApiClient api, long generation) = CaptureControllerSession();
-        if (expectedTarget.EndpointId != EndpointId.Local || expectedTarget.Generation != generation)
+        (MihomoApiClient api, long generation) = _controllerGuard.Capture();
+        if (expectedTarget.Generation != generation)
         {
             throw new InvalidOperationException(staleSessionMessage);
         }
 
         EnsureControllerCommand(api, generation, command, staleSessionMessage);
-        await localOperation(api, generation, cancellationToken).ConfigureAwait(false);
+        await execute(api, cancellationToken).ConfigureAwait(false);
         EnsureControllerSession(api, generation, staleSessionMessage);
         if (refreshScope is ModeIntent mode)
         {
@@ -463,10 +450,7 @@ public sealed partial class ClashTrayRuntime
         }
         else
         {
-            await RefreshFromApiAsync(
-                    cancellationToken,
-                    includeRulesAndProviders)
-                .ConfigureAwait(false);
+            await RefreshFromApiAsync(cancellationToken).ConfigureAwait(false);
         }
         EnsureControllerSession(api, generation, staleSessionMessage);
     }
@@ -485,9 +469,6 @@ public sealed partial class ClashTrayRuntime
                 ActiveRuntimeBinding?.ControllerPort ?? _settings.ControllerPort),
             EndpointCapabilityDefaults.Local);
     }
-
-    private (MihomoApiClient Api, long Generation) CaptureControllerSession() =>
-        _controllerGuard.Capture();
 
     private void EnsureControllerSession(
         MihomoApiClient api,

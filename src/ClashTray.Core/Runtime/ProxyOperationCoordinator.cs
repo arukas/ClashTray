@@ -21,11 +21,8 @@ internal delegate Task ControllerMutationExecutor(
     EndpointCommand command,
     string staleSessionMessage,
     string remoteRefreshFailureMessage,
-    Func<MihomoApiClient, long, CancellationToken, Task> localOperation,
-    Func<EndpointSession, CancellationToken, Task> remoteOperation,
+    Func<MihomoApiClient, CancellationToken, Task> execute,
     EndpointCommandTarget expectedTarget,
-    bool routeToRemote,
-    bool includeRulesAndProviders,
     MutationRefreshScope refreshScope,
     CancellationToken cancellationToken);
 /// <summary>
@@ -144,11 +141,8 @@ internal sealed class ProxyOperationCoordinator
                 EndpointCommand.SwitchMode,
                 "模式切换期间核心会话已切换，请重试。",
                 "远程端点模式切换结果无法确认，请重试。",
-                (api, _, token) => MihomoApiClient.DisposeResponseAsync(api.SetModeAsync(intent.Mode, token)),
-                (session, token) => MihomoApiClient.DisposeResponseAsync(session.Api.SetModeAsync(intent.Mode, token)),
+                (api, token) => MihomoApiClient.DisposeResponseAsync(api.SetModeAsync(intent.Mode, token)),
                 intent.Target,
-                routeToRemote: intent.RouteToRemote,
-                includeRulesAndProviders: true,
                 refreshScope: intent,
                 cancellationToken: cancellationToken);
         }
@@ -223,15 +217,12 @@ internal sealed class ProxyOperationCoordinator
                 EndpointCommand.SwitchProxy,
                 "节点切换期间核心会话已切换，请重新选择节点。",
                 "远程端点节点切换结果无法确认，请重试。",
-                async (api, _, token) =>
+                (api, token) =>
                 {
-                    using JsonDocument response = await api.SelectProxyAsync(intent.Group, intent.Proxy, token);
-                    localApi = api;
+                    if (intent.Target.EndpointId == EndpointId.Local) { localApi = api; }
+                    return MihomoApiClient.DisposeResponseAsync(api.SelectProxyAsync(intent.Group, intent.Proxy, token));
                 },
-                (session, token) => MihomoApiClient.DisposeResponseAsync(session.Api.SelectProxyAsync(intent.Group, intent.Proxy, token)),
                 intent.Target,
-                routeToRemote: true,
-                includeRulesAndProviders: true,
                 refreshScope: intent,
                 cancellationToken: cancellationToken);
 

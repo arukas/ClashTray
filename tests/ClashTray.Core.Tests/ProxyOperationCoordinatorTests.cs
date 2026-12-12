@@ -30,7 +30,7 @@ public sealed class ProxyOperationCoordinatorTests
         using SemaphoreSlim entered = new(0);
         using SemaphoreSlim blocker = new(0);
         int executions = 0;
-        ControllerMutationExecutor executor = async (_, _, _, _, _, _, _, _, _, cancellationToken) =>
+        ControllerMutationExecutor executor = async (_, _, _, _, _, _, cancellationToken) =>
         {
             Interlocked.Increment(ref executions);
             entered.Release();
@@ -94,7 +94,7 @@ public sealed class ProxyOperationCoordinatorTests
         using OperationGate gate = new();
         using SemaphoreSlim entered = new(0);
         using SemaphoreSlim blocker = new(0);
-        ControllerMutationExecutor executor = async (_, _, _, _, _, _, _, _, _, cancellationToken) =>
+        ControllerMutationExecutor executor = async (_, _, _, _, _, _, cancellationToken) =>
         {
             entered.Release();
             await blocker.WaitAsync(cancellationToken);
@@ -120,7 +120,7 @@ public sealed class ProxyOperationCoordinatorTests
     }
 
     private static readonly ControllerMutationExecutor NeverExecute =
-        static (_, _, _, _, _, _, _, _, _, _) => throw new NotSupportedException();
+        static (_, _, _, _, _, _, _) => throw new NotSupportedException();
 
     private ProxyOperationCoordinator CreateCoordinator(
         RuntimeStateStore store,

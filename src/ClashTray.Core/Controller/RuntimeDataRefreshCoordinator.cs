@@ -86,23 +86,19 @@ internal sealed class RuntimeDataRefreshCoordinator
     internal async Task RefreshOptionalDataAsync(
         MihomoApiClient api,
         CancellationToken cancellationToken,
-        bool includeRulesAndProviders = true,
-        ControllerDataDemand? demand = null)
+        ControllerDataDemand demand = ControllerDataDemand.All)
     {
-        ControllerDataDemand requested = demand ?? (includeRulesAndProviders
-            ? ControllerDataDemand.All
-            : ControllerDataDemand.All & ~ControllerDataDemand.RulesAndProviders);
-        if (requested == ControllerDataDemand.None)
+        if (demand == ControllerDataDemand.None)
         {
             cancellationToken.ThrowIfCancellationRequested();
             return;
         }
 
-        bool includeProxies = (requested & ControllerDataDemand.Proxies) != 0;
-        bool includeMetrics = (requested & ControllerDataDemand.Metrics) != 0;
-        bool includeConnections = (requested & ControllerDataDemand.Connections) != 0;
-        bool includeRules = (requested & ControllerDataDemand.Rules) != 0;
-        bool includeProviders = (requested & ControllerDataDemand.Providers) != 0;
+        bool includeProxies = (demand & ControllerDataDemand.Proxies) != 0;
+        bool includeMetrics = (demand & ControllerDataDemand.Metrics) != 0;
+        bool includeConnections = (demand & ControllerDataDemand.Connections) != 0;
+        bool includeRules = (demand & ControllerDataDemand.Rules) != 0;
+        bool includeProviders = (demand & ControllerDataDemand.Providers) != 0;
         CoreBindingEpochs epochs = _captureEpochs();
         await _dataRefreshLock.WaitAsync(cancellationToken);
         try

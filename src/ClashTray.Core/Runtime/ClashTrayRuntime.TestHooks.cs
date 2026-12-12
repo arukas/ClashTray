@@ -147,11 +147,6 @@ public sealed partial class ClashTrayRuntime
             cancellationToken).ConfigureAwait(false)
         != ServiceReconciliationAction.Stale;
 
-    internal Task RefreshControllerDataForTestingAsync(
-        bool includeRulesAndProviders,
-        CancellationToken cancellationToken = default) =>
-        RefreshFromApiAsync(cancellationToken, includeRulesAndProviders);
-
     internal async Task RevokeSystemProxyForTestingAsync()
     {
         using OperationGate.Lease operationLease = await _operationLock.AcquireAsync();
