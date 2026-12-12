@@ -192,7 +192,7 @@ Start the core to see proxy groups and nodes here.</value></data>
   <data name="ControllerPortOneTimeStartFailed" xml:space="preserve"><value>Core operation ended without a confirmed running binding. Check core status and diagnostics.</value></data>
   <data name="BypassListBox.Header" xml:space="preserve"><value>System proxy bypass list</value></data>
   <data name="BypassListBox.PlaceholderText" xml:space="preserve"><value>Separate with semicolons, e.g. localhost;127.*</value></data>
-  <data name="SubscriptionRefreshHeader.Text" xml:space="preserve"><value>Subscription refresh interval</value></data>
+  <data name="SubscriptionRefreshHeader.Text" xml:space="preserve"><value>Default subscription refresh interval</value></data>
   <data name="SubscriptionRefreshHoursBox.Header" xml:space="preserve"><value>Hours</value></data>
   <data name="LogLevelBox.Header" xml:space="preserve"><value>Log level</value></data>
   <data name="ThemeBox.Header" xml:space="preserve"><value>Theme</value></data>
@@ -315,6 +315,16 @@ Reason: the configuration does not contain a usable interface address.</value></
 
   <!-- Dialogs -->
   <data name="DialogAddSubscriptionTitle" xml:space="preserve"><value>Add subscription</value></data>
+  <data name="EditSubscriptionButton.Content" xml:space="preserve"><value>Edit</value></data>
+  <data name="EditSubscriptionButton.AutomationProperties.Name" xml:space="preserve"><value>Edit subscription</value></data>
+  <data name="DialogEditSubscriptionTitle" xml:space="preserve"><value>Edit subscription</value></data>
+  <data name="DialogSubscriptionName" xml:space="preserve"><value>Name</value></data>
+  <data name="DialogSubscriptionNameRequired" xml:space="preserve"><value>Enter a subscription name.</value></data>
+  <data name="DialogSubscriptionShowUrl" xml:space="preserve"><value>Show subscription URL</value></data>
+  <data name="DialogSubscriptionHours" xml:space="preserve"><value>Refresh interval (1–168 hours)</value></data>
+  <data name="DialogSubscriptionDefaultHours" xml:space="preserve"><value>Leave blank for the global setting ({0} hours)</value></data>
+  <data name="DialogSubscriptionEditHint" xml:space="preserve"><value>Saving a new URL downloads and validates the configuration.</value></data>
+  <data name="DialogSave" xml:space="preserve"><value>Save</value></data>
   <data name="DialogSubscriptionUrlLabel" xml:space="preserve"><value>Subscription URL</value></data>
   <data name="DialogSubscriptionUrlPlaceholder" xml:space="preserve"><value>https://example.com/mihomo.yaml</value></data>
   <data name="DialogSubscriptionUrlInvalid" xml:space="preserve"><value>Enter a valid HTTP or HTTPS subscription URL.</value></data>

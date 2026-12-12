@@ -44,7 +44,7 @@ public partial class App : Application, IAsyncDisposable
 #if DEBUG
         _runtime = runtimePaths is null
             ? ClashTrayRuntimeFactory.CreateProduction()
-            : ClashTrayRuntimeFactory.CreateIsolated(runtimePaths);
+            : ClashTrayRuntimeFactory.CreateIsolated(runtimePaths, SmokeSubscriptionHandler.Instance);
 #else
         _runtime = ClashTrayRuntimeFactory.CreateProduction();
 #endif

@@ -83,6 +83,28 @@ public sealed class SubscriptionSchedulerTests
     }
 
     [TestMethod]
+    public async Task CustomIntervalsOnlyRefreshDueProfilesAndOthersFollowGlobalSettings()
+    {
+        ManualTestClock clock = new();
+        DateTimeOffset last = clock.GetUtcNow().AddHours(-2);
+        ConfigurationProfile shared = new("shared", "shared", "a.yaml", new Uri("https://example.test/"), last, false);
+        ConfigurationProfile[] profiles = [shared, shared with { Id = "short", RefreshHours = 1 }, shared with { Id = "long", RefreshHours = 168 }];
+        List<string> refreshed = [];
+        TaskCompletionSource<TimeSpan> waiting = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using SubscriptionScheduler scheduler = new(_ => Task.FromResult<IReadOnlyList<ConfigurationProfile>>(profiles),
+            (profile, _) => { refreshed.Add(profile.Id); return Task.FromResult(true); },
+            () => new(SubscriptionRefreshHours: 24), null, exception => waiting.TrySetException(exception),
+            (delay, token) => { waiting.TrySetResult(delay); return Task.Delay(Timeout.InfiniteTimeSpan, token); }, clock);
+        scheduler.Start();
+        Assert.AreEqual(TimeSpan.FromHours(1), await waiting.Task.WaitAsync(TimeSpan.FromSeconds(3)));
+        Assert.AreEqual("short", refreshed.Single());
+        IReadOnlyList<SubscriptionScheduleInfo> schedules = scheduler.Describe(profiles, new(SubscriptionRefreshHours: 12));
+        Assert.AreEqual(last.AddHours(12), schedules[0].NextRefreshAt);
+        Assert.AreEqual(clock.GetUtcNow().AddHours(1), schedules[1].NextRefreshAt);
+        Assert.AreEqual(last.AddHours(168), schedules[2].NextRefreshAt);
+    }
+
+    [TestMethod]
     public async Task ShorteningIntervalRecomputesAndRefreshesDueSubscription()
     {
         ManualTestClock clock = new();

@@ -192,7 +192,7 @@
   <data name="ControllerPortOneTimeStartFailed" xml:space="preserve"><value>未能确认核心运行；请检查核心状态和诊断日志。</value></data>
   <data name="BypassListBox.Header" xml:space="preserve"><value>系统代理绕过列表</value></data>
   <data name="BypassListBox.PlaceholderText" xml:space="preserve"><value>使用分号分隔，例如 localhost;127.*</value></data>
-  <data name="SubscriptionRefreshHeader.Text" xml:space="preserve"><value>订阅刷新间隔</value></data>
+  <data name="SubscriptionRefreshHeader.Text" xml:space="preserve"><value>默认订阅刷新间隔</value></data>
   <data name="SubscriptionRefreshHoursBox.Header" xml:space="preserve"><value>小时</value></data>
   <data name="LogLevelBox.Header" xml:space="preserve"><value>日志级别</value></data>
   <data name="ThemeBox.Header" xml:space="preserve"><value>主题</value></data>
@@ -315,6 +315,16 @@
 
   <!-- Dialogs -->
   <data name="DialogAddSubscriptionTitle" xml:space="preserve"><value>添加订阅</value></data>
+  <data name="EditSubscriptionButton.Content" xml:space="preserve"><value>编辑</value></data>
+  <data name="EditSubscriptionButton.AutomationProperties.Name" xml:space="preserve"><value>编辑订阅</value></data>
+  <data name="DialogEditSubscriptionTitle" xml:space="preserve"><value>编辑订阅</value></data>
+  <data name="DialogSubscriptionName" xml:space="preserve"><value>名称</value></data>
+  <data name="DialogSubscriptionNameRequired" xml:space="preserve"><value>请输入订阅名称。</value></data>
+  <data name="DialogSubscriptionShowUrl" xml:space="preserve"><value>显示订阅地址</value></data>
+  <data name="DialogSubscriptionHours" xml:space="preserve"><value>刷新间隔（1–168 小时）</value></data>
+  <data name="DialogSubscriptionDefaultHours" xml:space="preserve"><value>留空跟随全局设置（{0} 小时）</value></data>
+  <data name="DialogSubscriptionEditHint" xml:space="preserve"><value>更改地址后，保存时会下载并校验新配置。</value></data>
+  <data name="DialogSave" xml:space="preserve"><value>保存</value></data>
   <data name="DialogSubscriptionUrlLabel" xml:space="preserve"><value>订阅地址</value></data>
   <data name="DialogSubscriptionUrlPlaceholder" xml:space="preserve"><value>https://example.com/mihomo.yaml</value></data>
   <data name="DialogSubscriptionUrlInvalid" xml:space="preserve"><value>请输入有效的 HTTP 或 HTTPS 订阅地址。</value></data>

@@ -116,18 +116,22 @@
             <ScrollViewer x:Name="DashboardScrollViewer" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
                 <StackPanel Spacing="10" Padding="0,0,10,10">
                     <InfoBar x:Name="ErrorBanner" IsOpen="False" Severity="Error" IsClosable="True"/>
-                    <Border Style="{StaticResource ClashTrayGroupCardStyle}" Padding="4"><StackPanel Spacing="2"><Button Style="{StaticResource ClashTrayRowButtonStyle}" HorizontalContentAlignment="Stretch" x:Uid="ConfigButton">
+                    <Border Style="{StaticResource ClashTrayGroupCardStyle}" Padding="4"><StackPanel Spacing="2"><Button Style="{StaticResource ClashTrayRowButtonStyle}" HorizontalContentAlignment="Stretch" x:Name="ConfigButton" x:Uid="ConfigButton">
                         <Button.Flyout>
                             <Flyout>
                                 <StackPanel Width="310" Spacing="10">
                                     <TextBlock x:Uid="ConfigManagementTitle" FontSize="18" FontWeight="SemiBold"/>
-                                    <ComboBox x:Name="ConfigurationsComboBox" x:Uid="ConfigurationsComboBox" HorizontalAlignment="Stretch" SelectionChanged="ConfigurationsComboBox_SelectionChanged">
-                                        <ComboBox.ItemTemplate>
-                                            <DataTemplate xmlns:local="using:ClashTray.App" x:DataType="local:ConfigurationChoice">
-                                                <TextBlock Text="{x:Bind Name}" TextTrimming="CharacterEllipsis"/>
-                                            </DataTemplate>
-                                        </ComboBox.ItemTemplate>
-                                    </ComboBox>
+                                    <Grid ColumnSpacing="6">
+                                        <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                        <ComboBox x:Name="ConfigurationsComboBox" x:Uid="ConfigurationsComboBox" HorizontalAlignment="Stretch" SelectionChanged="ConfigurationsComboBox_SelectionChanged">
+                                            <ComboBox.ItemTemplate>
+                                                <DataTemplate xmlns:local="using:ClashTray.App" x:DataType="local:ConfigurationChoice">
+                                                    <TextBlock Text="{x:Bind Name}" TextTrimming="CharacterEllipsis"/>
+                                                </DataTemplate>
+                                            </ComboBox.ItemTemplate>
+                                        </ComboBox>
+                                        <Button Grid.Column="1" x:Name="EditSubscriptionButton" x:Uid="EditSubscriptionButton" IsEnabled="False" Click="EditSubscriptionButton_Click"/>
+                                    </Grid>
                                     <StackPanel x:Name="SubscriptionSchedulePanel" Spacing="2" Visibility="Collapsed">
                                         <TextBlock x:Name="SubscriptionScheduleText" FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
                                         <TextBlock x:Name="SubscriptionFailureText" FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource SystemFillColorCriticalBrush}"/>

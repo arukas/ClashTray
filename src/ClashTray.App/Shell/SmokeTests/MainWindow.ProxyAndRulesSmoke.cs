@@ -1,4 +1,5 @@
 using ClashTray.Core;
+using System.Net;
 using System.Text.Json;
 using ClashTray.Contracts;
 using Microsoft.UI.Xaml;
@@ -9,6 +10,20 @@ using Microsoft.UI.Xaml.Automation.Provider;
 using ClashTray.Presentation;
 
 namespace ClashTray.App;
+
+internal sealed class SmokeSubscriptionHandler : HttpMessageHandler
+{
+    public static SmokeSubscriptionHandler Instance { get; } = new();
+
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent(request.RequestUri?.AbsolutePath == "/updated" ? "proxies: []\nrules: []\n" : "proxies: []\n")
+        });
+    }
+}
 
 public sealed partial class MainWindow
 {
@@ -386,6 +401,57 @@ public sealed partial class MainWindow
         }, DiagnosticJsonOptions));
     }
 
+    private async Task VerifySubscriptionEditAsync(string directory)
+    {
+        static void Click(Button button) =>
+            ((IInvokeProvider)new ButtonAutomationPeer(button).GetPattern(PatternInterface.Invoke)).Invoke();
+
+        RuntimeSnapshot original = _snapshotContext!.Pages;
+        NavigateTo(ControllerPanelPage.Proxy);
+        Uri initial = new("https://example.invalid/initial");
+        Uri updated = new("https://example.invalid/updated");
+        ConfigurationProfile profile = await _runtime!.ImportSubscriptionAsync(initial, "示例订阅");
+        UpdateSnapshot(_runtime.Snapshot);
+        Click(ConfigButton);
+        await WaitForSmokeConditionAsync(() => EditSubscriptionButton.IsLoaded && EditSubscriptionButton.IsEnabled, "configuration editor button");
+        await SaveDiagnosticFrameAsync(directory, "subscription-picker", (FrameworkElement)((Flyout)ConfigButton.Flyout).Content);
+        Click(EditSubscriptionButton);
+        const string title = "DialogEditSubscriptionTitle";
+        await WaitForSmokeConditionAsync(() => FindOpenDialog(title) is not null, "subscription editor");
+        ContentDialog dialog = FindOpenDialog(title)!;
+        StackPanel fields = (StackPanel)dialog.Content;
+        TextBox name = fields.Children.OfType<TextBox>().First();
+        TextBox hours = fields.Children.OfType<TextBox>().Last();
+        PasswordBox address = fields.Children.OfType<PasswordBox>().Single();
+        InfoBar error = fields.Children.OfType<InfoBar>().Single();
+        Button save = VisualDescendants<Button>(dialog).Single(button => Equals(button.Content, LocalizationService.Get("DialogSave")));
+        if (name.Text != profile.Name || hours.Text.Length != 0 || address.Password != initial.AbsoluteUri
+            || address.PasswordRevealMode != PasswordRevealMode.Hidden)
+        { throw new InvalidOperationException("The editor did not show the selected subscription with its address hidden."); }
+        await SaveDiagnosticFrameAsync(directory, "subscription-editor", dialog);
+        name.Text = "更新后的订阅";
+        address.Password = "invalid";
+        Click(save);
+        await WaitForSmokeConditionAsync(() => error.IsOpen && error.Message == LocalizationService.Get("DialogSubscriptionUrlInvalid"), "invalid edited URL");
+        address.Password = updated.AbsoluteUri;
+        hours.Text = "0";
+        Click(save);
+        await WaitForSmokeConditionAsync(() => error.IsOpen && error.Message == LocalizationService.Get("ErrorInvalidRefreshHours"), "invalid refresh interval");
+        hours.Text = "6";
+        Click(save);
+        await WaitForSmokeConditionAsync(() => FindOpenDialog(title) is null, "saving subscription");
+        ConfigurationProfile saved = _runtime.Snapshot.Configurations.Single();
+        UpdateSnapshot(_runtime.Snapshot);
+        if (saved.Id != profile.Id || saved.Name != "更新后的订阅" || saved.SubscriptionUri != updated || saved.RefreshHours != 6
+            || !saved.IsActive || ConfigurationsComboBox.SelectedItem is not ConfigurationChoice { Name: "更新后的订阅" }
+            || _runtime.Snapshot.SubscriptionSchedules!.Single().NextRefreshAt != saved.LastRefreshed?.AddHours(6))
+        { throw new InvalidOperationException("Edited subscription, selection or next refresh time did not match."); }
+        await _runtime.DeleteConfigurationAsync(saved);
+        UpdateSnapshot(_runtime.Snapshot);
+        if (EditSubscriptionButton.IsEnabled) { throw new InvalidOperationException("Missing subscription remained editable."); }
+        UpdateSnapshot(original);
+    }
+
     private ContentDialog? FindOpenDialog(string titleKey) =>
         VisualTreeHelper.GetOpenPopupsForXamlRoot(RootGrid.XamlRoot)
             .Select(popup => popup.Child as ContentDialog ?? VisualDescendants<ContentDialog>(popup.Child).FirstOrDefault())
@@ -400,6 +466,7 @@ public sealed partial class MainWindow
         UpdateSnapshot(fixture);
         object items = ConfigurationsComboBox.ItemsSource;
         UpdateSnapshot(fixture with { Core = fixture.Core with { ConnectionCount = 777 } });
+        if (EditSubscriptionButton.IsEnabled) { throw new InvalidOperationException("A local configuration enabled subscription editing."); }
         if (!ReferenceEquals(items, ConfigurationsComboBox.ItemsSource) || SelectedConfigurationId != "id511" || _pendingSelections != 0)
         { throw new InvalidOperationException("A metrics update changed the configuration picker."); }
         ConfigurationProfile[] renamed = [.. profiles];

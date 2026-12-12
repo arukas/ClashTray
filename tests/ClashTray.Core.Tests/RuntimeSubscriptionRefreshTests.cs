@@ -62,6 +62,120 @@ public sealed class RuntimeSubscriptionRefreshTests
     }
 
     [TestMethod]
+    public async Task OfflineMetadataEditKeepsTheLastRefreshAndCanReturnToGlobalInterval()
+    {
+        await using TestFixtureDirectory fixture = new();
+        AppPaths paths = new(Path.Combine(fixture.Root, "local"), Path.Combine(fixture.Root, "program"));
+        using LoopbackSubscriptionServer server = new("proxies: []\n"u8.ToArray());
+        Uri uri = new($"http://127.0.0.1:{server.Port}/profile");
+        await using ClashTrayRuntime runtime = RuntimeTestBuilder.Create(paths, candidateValidator: new AcceptingCandidateValidator());
+        await runtime.InitializeAsync();
+        ConfigurationProfile initial = await runtime.ImportSubscriptionAsync(uri, "before");
+        server.Unavailable = true;
+
+        await runtime.UpdateSubscriptionAsync(initial, "  renamed  ", uri, 6);
+
+        ConfigurationStore store = new(paths);
+        ConfigurationProfile saved = (await store.ListAsync()).Single();
+        Assert.AreEqual(initial with { Name = "renamed", RefreshHours = 6 }, saved);
+        Assert.AreEqual("renamed", runtime.Snapshot.Core.ConfigurationName);
+        Assert.AreEqual(initial.LastRefreshed!.Value.AddHours(6), runtime.Snapshot.SubscriptionSchedules!.Single().NextRefreshAt);
+        await runtime.UpdateSettingsAsync(new(SubscriptionRefreshHours: SettingPatchValue.Set(12)));
+        Assert.AreEqual(initial.LastRefreshed.Value.AddHours(6), runtime.Snapshot.SubscriptionSchedules!.Single().NextRefreshAt);
+        await runtime.UpdateSubscriptionAsync(saved, saved.Name, uri, null);
+        Assert.IsNull((await store.ListAsync()).Single().RefreshHours);
+        Assert.AreEqual(initial.LastRefreshed.Value.AddHours(12), runtime.Snapshot.SubscriptionSchedules!.Single().NextRefreshAt);
+    }
+
+    [TestMethod]
+    public async Task ShorteningOneSubscriptionIntervalWakesTheSchedulerAndSurvivesRestart()
+    {
+        await using TestFixtureDirectory fixture = new();
+        AppPaths paths = new(Path.Combine(fixture.Root, "local"), Path.Combine(fixture.Root, "program"));
+        using LoopbackSubscriptionServer server = new("proxies: []\n"u8.ToArray());
+        Uri uri = new($"http://127.0.0.1:{server.Port}/scheduled");
+        ConfigurationStore store = new(paths);
+        SubscriptionDownload download = await store.DownloadSubscriptionAsync(uri, "scheduled");
+        DateTimeOffset last = DateTimeOffset.UtcNow.AddHours(-2);
+        ConfigurationProfile profile = (await store.CommitSubscriptionDownloadAsync(download with { DownloadedAt = last }, null)).Profile;
+        await using (ClashTrayRuntime runtime = RuntimeTestBuilder.Create(paths, candidateValidator: new AcceptingCandidateValidator()))
+        {
+            await runtime.InitializeAsync();
+            TaskCompletionSource refreshed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            runtime.SnapshotChanged += (_, snapshot) =>
+            {
+                if (snapshot.Subscription == SubscriptionState.Succeeded && snapshot.Configurations.Single().LastRefreshed > last)
+                { refreshed.TrySetResult(); }
+            };
+            await runtime.UpdateSubscriptionAsync(profile, profile.Name, uri, 1);
+            await refreshed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        await using ClashTrayRuntime restarted = RuntimeTestBuilder.Create(paths, candidateValidator: new AcceptingCandidateValidator());
+        await restarted.InitializeAsync();
+        ConfigurationProfile saved = restarted.Snapshot.Configurations.Single();
+        Assert.AreEqual(1, saved.RefreshHours);
+        Assert.IsTrue(saved.LastRefreshed > last);
+        Assert.AreEqual(saved.LastRefreshed!.Value.AddHours(1), restarted.Snapshot.SubscriptionSchedules!.Single().NextRefreshAt);
+    }
+
+    [TestMethod]
+    public async Task ChangingSubscriptionUrlKeepsIdentityAndRefreshesFromTheNewAddress()
+    {
+        await using TestFixtureDirectory fixture = new();
+        AppPaths paths = new(Path.Combine(fixture.Root, "local"), Path.Combine(fixture.Root, "program"));
+        using LoopbackSubscriptionServer original = new("# original\nproxies: []\n"u8.ToArray());
+        using LoopbackSubscriptionServer replacement = new("# replacement\nproxies: []\n"u8.ToArray());
+        Uri before = new($"http://127.0.0.1:{original.Port}/original");
+        Uri after = new($"http://127.0.0.1:{replacement.Port}/new?token=edited-fixture");
+        await using ClashTrayRuntime runtime = RuntimeTestBuilder.Create(paths, candidateValidator: new AcceptingCandidateValidator());
+        await runtime.InitializeAsync();
+        ConfigurationProfile initial = await runtime.ImportSubscriptionAsync(before, "before");
+        original.Unavailable = true;
+        await runtime.UpdateSubscriptionAsync(initial, "after", after, 3);
+        await runtime.ReloadConfigurationAsync(initial);
+
+        ConfigurationStore store = new(paths);
+        ConfigurationProfile saved = (await store.ListAsync()).Single();
+        Assert.AreEqual(initial.Id, saved.Id);
+        Assert.AreEqual(initial.Path, saved.Path);
+        Assert.AreEqual(initial.Id, runtime.Settings.ActiveConfigurationId);
+        Assert.AreEqual("after", saved.Name);
+        Assert.AreEqual(after, saved.SubscriptionUri);
+        Assert.AreEqual(3, saved.RefreshHours);
+        StringAssert.Contains(await File.ReadAllTextAsync(saved.Path), "replacement", StringComparison.Ordinal);
+        string metadata = await File.ReadAllTextAsync(Path.Combine(paths.ConfigurationsRoot, saved.Id + ".json"));
+        Assert.IsFalse(metadata.Contains("edited-fixture", StringComparison.Ordinal));
+        Assert.AreEqual(initial.Id, (await runtime.ImportSubscriptionAsync(after)).Id);
+        original.Unavailable = false;
+        ConfigurationProfile another = await runtime.ImportSubscriptionAsync(before);
+        Assert.AreNotEqual(initial.Id, another.Id);
+        Assert.HasCount(2, await store.ListAsync());
+        Assert.AreEqual(3, (await store.FindAsync(initial.Id))!.RefreshHours);
+        await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => runtime.UpdateSubscriptionAsync(another, "duplicate", after, 1));
+        Assert.AreEqual(before, (await store.FindAsync(another.Id))!.SubscriptionUri);
+    }
+
+    [TestMethod]
+    public async Task RejectedSubscriptionEditsPreserveOriginalMetadataAndContent()
+    {
+        await using TestFixtureDirectory fixture = new();
+        AppPaths paths = new(Path.Combine(fixture.Root, "local"), Path.Combine(fixture.Root, "program"));
+        using LoopbackSubscriptionServer server = new("proxies: []\n"u8.ToArray());
+        using LoopbackSubscriptionServer invalid = new("<html>login</html>"u8.ToArray());
+        Uri uri = new($"http://127.0.0.1:{server.Port}/original");
+        await using ClashTrayRuntime runtime = RuntimeTestBuilder.Create(paths, candidateValidator: new AcceptingCandidateValidator());
+        await runtime.InitializeAsync();
+        ConfigurationProfile original = await runtime.ImportSubscriptionAsync(uri, "initial");
+        byte[] bytes = await File.ReadAllBytesAsync(original.Path);
+        await Assert.ThrowsExactlyAsync<InvalidDataException>(() => runtime.UpdateSubscriptionAsync(original, "bad", new Uri($"http://127.0.0.1:{invalid.Port}/bad"), 12));
+        await Assert.ThrowsExactlyAsync<InvalidDataException>(() => runtime.UpdateSubscriptionAsync(original, "bad", new Uri("file:///invalid"), 12));
+        await Assert.ThrowsExactlyAsync<ArgumentOutOfRangeException>(() => runtime.UpdateSubscriptionAsync(original, "bad", uri, 169));
+        Assert.AreEqual(original, (await new ConfigurationStore(paths).ListAsync()).Single());
+        CollectionAssert.AreEqual(bytes, await File.ReadAllBytesAsync(original.Path));
+        Assert.AreEqual(original.Id, runtime.Settings.ActiveConfigurationId);
+    }
+
+    [TestMethod]
     public async Task SlowDownloadDoesNotBlockDisablingSystemProxy()
     {
         string root = TestFixtureDirectory.Create();

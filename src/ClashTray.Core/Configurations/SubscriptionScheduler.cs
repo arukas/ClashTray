@@ -5,8 +5,8 @@ namespace ClashTray.Core;
 
 /// <summary>
 /// Schedules subscription refreshes per profile. A profile is due when the
-/// persisted <see cref="ConfigurationProfile.LastRefreshed"/> plus the current
-/// user interval has elapsed; profiles without a timestamp (legacy data) are
+/// persisted <see cref="ConfigurationProfile.LastRefreshed"/> plus its own
+/// interval or the global default has elapsed. Profiles without a timestamp are
 /// immediately due. Failed refreshes retry with bounded exponential backoff.
 /// </summary>
 public sealed class SubscriptionScheduler : IAsyncDisposable
@@ -256,7 +256,6 @@ public sealed class SubscriptionScheduler : IAsyncDisposable
         ClockSample observation)
     {
         DateTimeOffset now = observation.Utc;
-        TimeSpan interval = GetRefreshInterval(settings);
         List<SubscriptionScheduleInfo> result = [];
         lock (_stateGate)
         {
@@ -267,6 +266,7 @@ public sealed class SubscriptionScheduler : IAsyncDisposable
                     continue;
                 }
 
+                TimeSpan interval = GetRefreshInterval(settings, profile);
                 DateTimeOffset? lastSuccess = LastSuccessfulRefresh(profile);
                 SubscriptionFailure? failure = FailureFor(profile);
                 DateTimeOffset nextRefresh;
@@ -371,8 +371,8 @@ public sealed class SubscriptionScheduler : IAsyncDisposable
         await delayTask.ConfigureAwait(false);
     }
 
-    private static TimeSpan GetRefreshInterval(AppSettings settings) =>
-        TimeSpan.FromHours(Math.Clamp(settings.SubscriptionRefreshHours, 1, 168));
+    private static TimeSpan GetRefreshInterval(AppSettings settings, ConfigurationProfile? profile = null) =>
+        TimeSpan.FromHours(Math.Clamp(profile?.RefreshHours ?? settings.SubscriptionRefreshHours, 1, 168));
 
     private static DateTimeOffset DueAfter(DateTimeOffset timestamp, TimeSpan interval) =>
         new(Math.Min(timestamp.UtcTicks + interval.Ticks, DateTimeOffset.MaxValue.Ticks), TimeSpan.Zero);

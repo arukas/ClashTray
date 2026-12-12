@@ -41,11 +41,23 @@ public sealed partial class ConfigurationStore
         SubscriptionDownload download = await DownloadSubscriptionAsync(
             subscriptionUri,
             displayName,
-            cancellationToken);
-        return await CommitSubscriptionDownloadAsync(
-            download,
-            currentProfile: null,
-            cancellationToken);
+            cancellationToken: cancellationToken);
+        return await CommitSubscriptionDownloadAsync(download, currentProfile: null, cancellationToken);
+    }
+
+    internal static ConfigurationProfile WithSubscriptionChanges(
+        ConfigurationProfile profile, string name, Uri uri, int? refreshHours)
+    {
+        ArgumentNullException.ThrowIfNull(profile);
+        ArgumentNullException.ThrowIfNull(uri);
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        ValidateSubscriptionUri(uri);
+        if (refreshHours is < 1 or > 168)
+        {
+            throw new ArgumentOutOfRangeException(nameof(refreshHours), "订阅刷新间隔必须为 1 到 168 小时。");
+        }
+        if (profile.SubscriptionUri is null) { throw new InvalidOperationException("只能编辑订阅配置。"); }
+        return profile with { Name = SanitizeName(name), SubscriptionUri = uri, RefreshHours = refreshHours };
     }
 
     /// <summary>
@@ -56,10 +68,22 @@ public sealed partial class ConfigurationStore
     internal async Task<SubscriptionDownload> DownloadSubscriptionAsync(
         Uri subscriptionUri,
         string? displayName,
+        ConfigurationProfile? target = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(subscriptionUri);
         ValidateSubscriptionUri(subscriptionUri);
+
+        if (target?.SubscriptionUri?.AbsoluteUri != subscriptionUri.AbsoluteUri)
+        {
+            ConfigurationProfile? existing = (await ListAsync(cancellationToken)).FirstOrDefault(
+                profile => profile.SubscriptionUri?.AbsoluteUri == subscriptionUri.AbsoluteUri);
+            if (target is not null && existing is not null)
+            {
+                throw new InvalidOperationException("其他订阅已使用这个地址。");
+            }
+            target ??= existing;
+        }
 
         byte[] bytes;
         if (_subscriptionHandler is null)
@@ -74,9 +98,15 @@ public sealed partial class ConfigurationStore
 
         ValidateYaml(bytes, cancellationToken);
         byte[] contentHash = SHA256.HashData(bytes);
-        string id = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(subscriptionUri.ToString()))).ToLowerInvariant()[..16];
-        string safeName = SanitizeName(displayName ?? subscriptionUri.Host);
-        string destination = Path.Combine(_paths.ConfigurationsRoot, $"{id}.yaml");
+        string id = target?.Id ?? Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(subscriptionUri.ToString())))[..16];
+        // An edited subscription keeps its ID even when the old URL is imported again.
+        while (target is null && File.Exists(MetadataPath(id)))
+        {
+            id = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(8));
+        }
+        string safeName = SanitizeName(displayName ?? target?.Name ?? subscriptionUri.Host);
+        string destination = target is null ? Path.Combine(_paths.ConfigurationsRoot, $"{id}.yaml")
+            : ValidateConfigurationPath(id, target.Path);
         byte[]? previousHash = await ComputeFileHashAsync(destination, cancellationToken);
         bool contentChanged = previousHash is null
             || !CryptographicOperations.FixedTimeEquals(previousHash, contentHash);
@@ -97,10 +127,8 @@ public sealed partial class ConfigurationStore
     }
 
     /// <summary>
-    /// Commits a previously downloaded payload. A null current profile creates a
-    /// new imported profile; otherwise the current persisted record supplies the
-    /// identity and display name so a queued download cannot resurrect a deleted
-    /// profile or overwrite a newer selection.
+    /// Commits a validated download. Imports resolve an existing subscription by
+    /// address. Refreshes and edits retain the original profile identity.
     /// </summary>
     internal async Task<ConfigurationImportResult> CommitSubscriptionDownloadAsync(
         SubscriptionDownload download,
@@ -108,10 +136,13 @@ public sealed partial class ConfigurationStore
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(download);
+        if (currentProfile is null && await FindAsync(download.ProfileId, cancellationToken) is { } existing)
+        {
+            currentProfile = existing with { Name = download.Name };
+        }
         if (currentProfile is not null
             && (!string.Equals(currentProfile.Id, download.ProfileId, StringComparison.OrdinalIgnoreCase)
-                || currentProfile.SubscriptionUri is null
-                || !currentProfile.SubscriptionUri.Equals(download.SubscriptionUri)))
+                || currentProfile.SubscriptionUri?.AbsoluteUri != download.SubscriptionUri.AbsoluteUri))
         {
             throw new InvalidDataException("订阅下载内容与当前配置不匹配。");
         }

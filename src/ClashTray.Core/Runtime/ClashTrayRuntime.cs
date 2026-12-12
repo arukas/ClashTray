@@ -174,7 +174,7 @@ public sealed partial class ClashTrayRuntime : IAsyncDisposable
         _coreLifecycle = new CoreLifecycleCoordinator(_localDevice, environment.Ownership);
         _subscriptionScheduler = new SubscriptionScheduler(
             cancellation => _configurationStore.ListAsync(cancellation),
-            (profile, cancellation) => RefreshSubscriptionCoreAsync(profile, scheduled: true, cancellation),
+            (profile, cancellation) => RefreshSubscriptionCoreAsync(profile, scheduled: true, edit: null, cancellation),
             () => _settings,
             OnScheduledSubscriptionRefreshFailed,
             OnScheduledSubscriptionCycleFailed,

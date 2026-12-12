@@ -126,6 +126,7 @@ public sealed partial class MainWindow
         string? id = SelectedConfigurationId;
         SubscriptionScheduleInfo? schedule = snapshot.SubscriptionSchedules?
             .FirstOrDefault(item => string.Equals(item.ProfileId, id, StringComparison.OrdinalIgnoreCase));
+        EditSubscriptionButton.IsEnabled = _pendingSelections == 0 && schedule is not null;
         if (schedule is null)
         {
             SubscriptionSchedulePanel.Visibility = Visibility.Collapsed;

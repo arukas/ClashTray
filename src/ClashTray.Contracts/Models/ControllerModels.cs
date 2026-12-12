@@ -21,7 +21,8 @@ public sealed record ConfigurationProfile(
     string Path,
     Uri? SubscriptionUri,
     DateTimeOffset? LastRefreshed,
-    bool IsActive);
+    bool IsActive,
+    int? RefreshHours = null);
 
 /// <summary>
 /// Derived refresh schedule for one subscription. This is runtime state, not

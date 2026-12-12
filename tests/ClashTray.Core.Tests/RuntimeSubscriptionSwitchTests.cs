@@ -11,10 +11,11 @@ public sealed class RuntimeSubscriptionSwitchTests
     private static readonly string[] SelectionThenClose = ["select", "close"];
 
     [TestMethod]
-    [DataRow(false)]
-    [DataRow(true)]
+    [DataRow("refresh")]
+    [DataRow("reimport")]
+    [DataRow("edit")]
     [SuppressMessage("Reliability", "CA2000:Dispose objects before losing scope", Justification = "Runtime owns and disposes the injected file-lease source; it deterministically verifies cleanup ordering.")]
-    public async Task SubscriptionSuccessIsPublishedOnlyAfterSwitchCompletes(bool reimport)
+    public async Task SubscriptionSuccessIsPublishedOnlyAfterSwitchCompletes(string operation)
     {
         string root = TestFixtureDirectory.Create();
         Console.WriteLine($"Fixture lifetime root: {root}");
@@ -50,11 +51,14 @@ public sealed class RuntimeSubscriptionSwitchTests
             await runtime.InitializeAsync();
             Assert.AreEqual(imported.Id, runtime.Settings.ActiveConfigurationId);
             Assert.IsTrue(runtime.Snapshot.Configurations.Single(configuration => configuration.Id == imported.Id).IsActive);
-            await Assert.ThrowsExactlyAsync<InvalidDataException>(() => reimport
-                ? runtime.ImportSubscriptionAsync(subscriptionUri, "replacement")
-                : runtime.RefreshSubscriptionAsync(imported with { IsActive = true }));
+            await Assert.ThrowsExactlyAsync<InvalidDataException>(() => operation switch
+            {
+                "reimport" => runtime.ImportSubscriptionAsync(subscriptionUri, "replacement"),
+                "edit" => runtime.UpdateSubscriptionAsync(imported, "replacement", new Uri(subscriptionUri, "other.yaml"), 6),
+                _ => runtime.RefreshSubscriptionAsync(imported with { IsActive = true })
+            });
             CollectionAssert.AreEqual(previousContent, await File.ReadAllBytesAsync(imported.Path));
-            Assert.AreEqual(imported.Name, (await setupStore.ListAsync()).Single().Name);
+            Assert.AreEqual(imported, (await setupStore.ListAsync()).Single());
 
             lock (gate)
             {

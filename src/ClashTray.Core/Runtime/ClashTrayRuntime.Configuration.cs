@@ -20,7 +20,7 @@ public sealed partial class ClashTrayRuntime
         try
         {
             UpdateSubscriptionState(SubscriptionState.Downloading, null);
-            SubscriptionDownload download = await _configurationStore.DownloadSubscriptionAsync(uri, name, lifetime.Token);
+            SubscriptionDownload download = await _configurationStore.DownloadSubscriptionAsync(uri, name, cancellationToken: lifetime.Token);
             using OperationGate.Lease lease = await _operationLock.AcquireAsync(lifetime.Token);
             await RecoverPendingSettingsAsync(lifetime.Token);
             if (string.Equals(download.ProfileId, _settings.ActiveConfigurationId, StringComparison.OrdinalIgnoreCase)
@@ -57,11 +57,22 @@ public sealed partial class ClashTrayRuntime
     }
 
     public Task RefreshSubscriptionAsync(ConfigurationProfile profile, CancellationToken cancellationToken = default) =>
-        RefreshSubscriptionCoreAsync(profile, scheduled: false, cancellationToken);
+        RefreshSubscriptionCoreAsync(profile, scheduled: false, edit: null, cancellationToken);
+
+    public async Task UpdateSubscriptionAsync(ConfigurationProfile profile, string name, Uri uri, int? refreshHours,
+        CancellationToken cancellationToken = default)
+    {
+        ConfigurationProfile edit = ConfigurationStore.WithSubscriptionChanges(profile, name, uri, refreshHours);
+        if (!await RefreshSubscriptionCoreAsync(profile, scheduled: false, edit, cancellationToken))
+        {
+            throw new InvalidOperationException("订阅已删除或被修改，请重新选择后再编辑。");
+        }
+    }
 
     private async Task<bool> RefreshSubscriptionCoreAsync(
         ConfigurationProfile profile,
         bool scheduled,
+        ConfigurationProfile? edit,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(profile);
@@ -73,25 +84,41 @@ public sealed partial class ClashTrayRuntime
         {
             ConfigurationProfile? current = await _configurationStore.FindAsync(profile.Id, token);
             if (current?.SubscriptionUri is null
-                || (scheduled && current.LastRefreshed != profile.LastRefreshed))
+                || (scheduled && (current.LastRefreshed != profile.LastRefreshed || current.RefreshHours != profile.RefreshHours))
+                || (edit is not null && (current.SubscriptionUri.AbsoluteUri != profile.SubscriptionUri?.AbsoluteUri
+                    || current.Name != profile.Name || current.RefreshHours != profile.RefreshHours)))
             {
                 return false;
             }
 
-            UpdateSubscriptionState(SubscriptionState.Downloading, null);
-            SubscriptionDownload download = await _configurationStore.DownloadSubscriptionAsync(
-                current.SubscriptionUri, current.Name, token);
+            SubscriptionDownload? download = null;
+            if (edit is null || edit.SubscriptionUri?.AbsoluteUri != current.SubscriptionUri.AbsoluteUri)
+            {
+                UpdateSubscriptionState(SubscriptionState.Downloading, null);
+                download = await _configurationStore.DownloadSubscriptionAsync(
+                    edit?.SubscriptionUri ?? current.SubscriptionUri, edit?.Name ?? current.Name, current, token);
+            }
+
             using OperationGate.Lease operationLease = await _operationLock.AcquireAsync(token);
             ConfigurationProfile? latest = await _configurationStore.FindAsync(profile.Id, token);
-            if (latest?.SubscriptionUri is null
-                || !latest.SubscriptionUri.Equals(current.SubscriptionUri)
-                || latest.LastRefreshed != current.LastRefreshed)
+            if (latest != current || latest.SubscriptionUri?.AbsoluteUri != current.SubscriptionUri.AbsoluteUri)
             {
-                LogDiscardedSubscriptionDownload();
+                if (download is not null) { LogDiscardedSubscriptionDownload(); }
                 return false;
             }
 
-            await _subscriptionRefresh.CommitCoreLockedAsync(latest, download, operationLease, token);
+            if (edit is not null)
+            {
+                latest = latest with { Name = edit.Name, SubscriptionUri = edit.SubscriptionUri, RefreshHours = edit.RefreshHours };
+            }
+            if (download is null)
+            {
+                await _subscriptionRefresh.UpdateMetadataAsync(latest, token);
+            }
+            else
+            {
+                await _subscriptionRefresh.CommitCoreLockedAsync(latest, download, operationLease, token);
+            }
             return true;
         }
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested)

@@ -148,6 +148,7 @@ public sealed partial class MainWindow
         await VerifyRulesInteractionsAsync(directory, sample);
         await VerifySubscriptionValidationAsync(directory);
         await VerifyConfigurationDeletionDialogAsync(directory);
+        await VerifySubscriptionEditAsync(directory);
         await VerifyTrayRecreationAsync(directory);
         await VerifyWindowsIconsAsync(directory, sample);
         await VerifyTrayProxyIntentAsync(directory);

@@ -1,4 +1,6 @@
+using System.Globalization;
 using ClashTray.Contracts;
+using ClashTray.Core;
 using Windows.Storage.Pickers;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -130,6 +132,102 @@ public sealed partial class MainWindow
     private async void ImportLocalButton_Click(object sender, RoutedEventArgs e) => await ImportLocalConfigurationAsync();
 
     private async void ImportSubscriptionButton_Click(object sender, RoutedEventArgs e) => await ImportSubscriptionAsync();
+
+    private async void EditSubscriptionButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_runtime is not { } runtime || _pendingSelections != 0
+            || GetSelectedConfiguration() is not { SubscriptionUri: { } uri } profile) { return; }
+        ConfigButton.Flyout.Hide();
+        try
+        {
+            TextBox name = new() { Header = LocalizationService.Get("DialogSubscriptionName"), Text = profile.Name, MaxLength = 64 };
+            PasswordBox address = new()
+            {
+                Header = LocalizationService.Get("DialogSubscriptionUrlLabel"),
+                Password = uri.AbsoluteUri,
+                PasswordRevealMode = PasswordRevealMode.Hidden
+            };
+            CheckBox reveal = new() { Content = LocalizationService.Get("DialogSubscriptionShowUrl") };
+            reveal.Click += (_, _) => address.PasswordRevealMode = reveal.IsChecked == true
+                ? PasswordRevealMode.Visible : PasswordRevealMode.Hidden;
+            TextBox hours = new()
+            {
+                Header = LocalizationService.Get("DialogSubscriptionHours"),
+                Text = profile.RefreshHours?.ToString(CultureInfo.InvariantCulture) ?? string.Empty,
+                PlaceholderText = LocalizationService.Format("DialogSubscriptionDefaultHours", runtime.Settings.SubscriptionRefreshHours)
+            };
+            InfoBar error = new() { Severity = InfoBarSeverity.Error, IsClosable = false };
+            ProgressBar progress = new() { Visibility = Visibility.Collapsed, IsIndeterminate = true };
+            StackPanel fields = new()
+            {
+                Spacing = 8,
+                Children =
+                {
+                    name, address, reveal, hours,
+                    new TextBlock { Text = LocalizationService.Get("DialogSubscriptionEditHint"), TextWrapping = TextWrapping.Wrap, FontSize = 12 },
+                    error, progress
+                }
+            };
+            ContentDialog dialog = new()
+            {
+                Title = LocalizationService.Get("DialogEditSubscriptionTitle"),
+                Content = fields,
+                PrimaryButtonText = LocalizationService.Get("DialogSave"),
+                CloseButtonText = LocalizationService.Get("DialogCancel"),
+                XamlRoot = RootGrid.XamlRoot
+            };
+            void ReportError(string message)
+            {
+                error.Message = message;
+                error.IsOpen = true;
+            }
+
+            dialog.PrimaryButtonClick += async (_, args) =>
+            {
+                args.Cancel = true;
+                if (string.IsNullOrWhiteSpace(name.Text))
+                {
+                    ReportError(LocalizationService.Get("DialogSubscriptionNameRequired"));
+                    return;
+                }
+                if (!SubscriptionImportInput.TryParseUri(address.Password, out Uri? parsed) || parsed is null)
+                {
+                    ReportError(LocalizationService.Get("DialogSubscriptionUrlInvalid"));
+                    return;
+                }
+                if (!SubscriptionImportInput.TryParseRefreshHours(hours.Text, out int? interval))
+                {
+                    ReportError(LocalizationService.Get("ErrorInvalidRefreshHours"));
+                    return;
+                }
+
+                error.IsOpen = false;
+                ContentDialogButtonClickDeferral deferral = args.GetDeferral();
+                try
+                {
+                    progress.Visibility = Visibility.Visible;
+                    name.IsEnabled = address.IsEnabled = reveal.IsEnabled = hours.IsEnabled = false;
+                    await runtime.UpdateSubscriptionAsync(profile, name.Text.Trim(), parsed, interval);
+                    args.Cancel = false;
+                }
+                catch (Exception exception)
+                {
+                    ReportError(ErrorSanitizer.Sanitize(exception));
+                }
+                finally
+                {
+                    progress.Visibility = Visibility.Collapsed;
+                    name.IsEnabled = address.IsEnabled = reveal.IsEnabled = hours.IsEnabled = true;
+                    deferral.Complete();
+                }
+            };
+            await dialog.ShowAsync();
+        }
+        catch (Exception exception)
+        {
+            ShowError(exception.Message);
+        }
+    }
 
     private async void RefreshConfigurationButton_Click(object sender, RoutedEventArgs e)
     {

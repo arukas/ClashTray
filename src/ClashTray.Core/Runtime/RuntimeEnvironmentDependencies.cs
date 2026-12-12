@@ -21,9 +21,9 @@ public static class ClashTrayRuntimeFactory
     public static ClashTrayRuntime CreateProduction(AppPaths? paths = null, INetworkContextSource? networkContextSource = null) =>
         new(RuntimeEnvironmentDependencies.Production(paths ?? new AppPaths()), networkContextSource: networkContextSource);
 
-    public static ClashTrayRuntime CreateIsolated(AppPaths paths)
+    public static ClashTrayRuntime CreateIsolated(AppPaths paths, HttpMessageHandler? subscriptionHttpMessageHandler = null)
     {
         ArgumentNullException.ThrowIfNull(paths);
-        return new(RuntimeEnvironmentDependencies.Isolated(paths));
+        return new(RuntimeEnvironmentDependencies.Isolated(paths), subscriptionHttpMessageHandler: subscriptionHttpMessageHandler);
     }
 }

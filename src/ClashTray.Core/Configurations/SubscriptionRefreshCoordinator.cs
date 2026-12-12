@@ -57,6 +57,22 @@ internal sealed class SubscriptionRefreshCoordinator
         _publish = publish;
     }
 
+    private async Task EnsureReadyAsync(CancellationToken cancellationToken)
+    {
+        ConfigurationSwitchJournalLoadResult pending = await _configurationSwitchJournalStore.LoadPendingAsync(cancellationToken);
+        if (pending.Journal is not null || (pending.Message is not null && !pending.WasQuarantined))
+        {
+            throw new InvalidOperationException("仍有未完成的配置切换恢复，本次订阅更新未写入。");
+        }
+    }
+
+    public async Task UpdateMetadataAsync(ConfigurationProfile profile, CancellationToken cancellationToken)
+    {
+        await EnsureReadyAsync(cancellationToken);
+        await _configurationStore.SaveMetadataAsync(profile, cancellationToken);
+        await _refreshConfigurationSnapshot(CancellationToken.None);
+    }
+
     [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Subscription refresh runs unattended; every failure is converted into a typed per-profile result and state update.")]
     public async Task<ConfigurationProfile> CommitCoreLockedAsync(
         ConfigurationProfile profile,
@@ -74,12 +90,7 @@ internal sealed class SubscriptionRefreshCoordinator
             profile.Id,
             _settingsAccessor().ActiveConfigurationId,
             StringComparison.OrdinalIgnoreCase);
-        ConfigurationSwitchJournalLoadResult pending =
-            await _configurationSwitchJournalStore.LoadPendingAsync(cancellationToken);
-        if (pending.Journal is not null || (pending.Message is not null && !pending.WasQuarantined))
-        {
-            throw new InvalidOperationException("仍有未完成的配置切换恢复，本次订阅更新未写入。");
-        }
+        await EnsureReadyAsync(cancellationToken);
 
         ConfigurationProfileBackup? contentBackup = null;
         Guid operationId = Guid.NewGuid();

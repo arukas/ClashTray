@@ -6,6 +6,20 @@ namespace ClashTray.Core.Tests;
 public sealed class SubscriptionImportInputTests
 {
     [TestMethod]
+    [DataRow("  ", true, null)]
+    [DataRow("1", true, 1)]
+    [DataRow(" 168 ", true, 168)]
+    [DataRow("0", false, null)]
+    [DataRow("169", false, null)]
+    [DataRow("1.5", false, null)]
+    [DataRow("24h", false, null)]
+    public void CustomRefreshHoursAcceptOnlyWholeHoursOrAnEmptyDefault(string text, bool accepted, int? expected)
+    {
+        Assert.AreEqual(accepted, SubscriptionImportInput.TryParseRefreshHours(text, out int? hours));
+        Assert.AreEqual(expected, hours);
+    }
+
+    [TestMethod]
     [DataRow("HtTp", true)]
     [DataRow("HTTPS", true)]
     [DataRow("ftp", false)]

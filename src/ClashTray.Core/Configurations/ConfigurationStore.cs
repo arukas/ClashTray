@@ -314,7 +314,7 @@ public sealed partial class ConfigurationStore
         finally { MetadataChanges.Release(); }
     }
 
-    private async Task SaveMetadataAsync(ConfigurationProfile profile, CancellationToken cancellationToken)
+    internal async Task SaveMetadataAsync(ConfigurationProfile profile, CancellationToken cancellationToken)
     {
         await MetadataChanges.WaitAsync(cancellationToken);
         try { await WriteMetadataAsync(profile, cancellationToken); }
@@ -332,7 +332,8 @@ public sealed partial class ConfigurationStore
             profile.Path,
             protectedSubscriptionUri,
             profile.LastRefreshed,
-            profile.IsActive);
+            profile.IsActive,
+            profile.RefreshHours);
         await AtomicFile.WriteJsonAsync(MetadataPath(profile.Id), persisted, _jsonOptions, cancellationToken);
     }
 
@@ -387,7 +388,8 @@ public sealed partial class ConfigurationStore
             stored.Path,
             subscriptionUri,
             stored.LastRefreshed,
-            stored.IsActive);
+            stored.IsActive,
+            subscriptionUri is not null && stored.RefreshHours is >= 1 and <= 168 ? stored.RefreshHours : null);
     }
 
     private async Task ValidateCandidateBytesAsync(
@@ -553,6 +555,8 @@ public sealed partial class ConfigurationStore
         public DateTimeOffset? LastRefreshed { get; set; }
 
         public bool IsActive { get; set; }
+
+        public int? RefreshHours { get; set; }
     }
 
     private sealed record PersistedConfigurationProfile(
@@ -561,5 +565,6 @@ public sealed partial class ConfigurationStore
         string Path,
         string? SubscriptionUriProtected,
         DateTimeOffset? LastRefreshed,
-        bool IsActive);
+        bool IsActive,
+        int? RefreshHours);
 }
