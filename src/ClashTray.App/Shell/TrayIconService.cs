@@ -17,6 +17,7 @@ internal sealed class TrayIconService : IDisposable
     private IntPtr _previousWindowProc;
     private NativeMethods.NotifyIconData _data;
     private bool _installed;
+    private bool _updatePending;
     private bool _disposed;
     private bool _ownsIcon;
     private bool _version4;
@@ -74,6 +75,7 @@ internal sealed class TrayIconService : IDisposable
         _installed = _notifyIcon(NativeMethods.NIM_ADD, ref _data);
         if (_installed)
         {
+            _updatePending = false;
             _data.TimeoutOrVersion = NativeMethods.NOTIFYICON_VERSION_4;
             _version4 = _notifyIcon(NativeMethods.NIM_SETVERSION, ref _data);
         }
@@ -91,27 +93,17 @@ internal sealed class TrayIconService : IDisposable
             throw new ArgumentOutOfRangeException(nameof(assetTheme));
         }
 
-        if (_assetTheme == assetTheme)
-        {
-            return;
-        }
-
-        _assetTheme = assetTheme;
-        if (!_installed)
-        {
-            return;
-        }
-
-        ReleaseIcon();
-        _data.IconHandle = LoadTrayIcon();
-        _notifyIcon(NativeMethods.NIM_MODIFY, ref _data);
+        UpdateIcon(State, assetTheme);
     }
 
-    public void SetState(TrayState state)
+    public void SetState(TrayState state) => UpdateIcon(state, _assetTheme);
+
+    private void UpdateIcon(TrayState state, string theme)
     {
-        bool changed = State != state;
+        bool changed = State != state || _assetTheme != theme;
         State = state;
-        if (!_installed)
+        _assetTheme = theme;
+        if (!_installed || (!changed && !_updatePending))
         {
             return;
         }
@@ -120,10 +112,10 @@ internal sealed class TrayIconService : IDisposable
         {
             ReleaseIcon();
             _data.IconHandle = LoadTrayIcon();
+            _data.Tip = Tooltip(state);
         }
 
-        _data.Tip = Tooltip(state);
-        _notifyIcon(NativeMethods.NIM_MODIFY, ref _data);
+        _updatePending = !_notifyIcon(NativeMethods.NIM_MODIFY, ref _data);
     }
 
     private static string Tooltip(TrayState state) => state switch

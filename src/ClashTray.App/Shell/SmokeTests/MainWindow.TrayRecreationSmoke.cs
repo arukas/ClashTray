@@ -112,9 +112,16 @@ public sealed partial class MainWindow
     private async Task VerifyTrayRecreationAsync(string directory)
     {
         int registrations = 0;
+        int modifications = 0;
+        bool failUpdate = false;
         string? tooltip = null;
         bool Notify(uint message, ref NativeMethods.NotifyIconData data)
         {
+            if (message == NativeMethods.NIM_MODIFY)
+            {
+                modifications++;
+                if (failUpdate) { return false; }
+            }
             if (message == NativeMethods.NIM_ADD) { registrations++; }
             if (message is NativeMethods.NIM_MODIFY or NativeMethods.NIM_ADD) { tooltip = data.Tip; }
             return true;
@@ -128,6 +135,25 @@ public sealed partial class MainWindow
         {
             using TrayIconService tray = new(this, _ => { }, () => { }, Notify);
             tray.Install();
+            for (int i = 0; i < 100; i++) { tray.SetState(TrayState.Stopped); }
+            void CheckUpdates(int expected)
+            {
+                if (modifications != expected) { throw new InvalidOperationException($"Expected {expected} tray updates, observed {modifications}."); }
+            }
+            CheckUpdates(0);
+            failUpdate = true;
+            tray.SetState(TrayState.Running);
+            failUpdate = false;
+            tray.SetState(TrayState.Running);
+            tray.SetState(TrayState.Running);
+            CheckUpdates(2);
+            if (tooltip != LocalizationService.Get("TrayTooltipRunning"))
+            { throw new InvalidOperationException("The failed tray update was not retried."); }
+            tray.SetTheme("Light");
+            tray.SetTheme("Light");
+            CheckUpdates(3);
+            tray.ShowInfo("Test", "Notification");
+            CheckUpdates(4);
             nint subclass = NativeMethods.GetWindowLongPtr(_windowHandle, WindowProcedure);
             if (subclass == previous || message == 0) { throw new InvalidOperationException("Tray window procedure was not installed."); }
             foreach (TrayState state in Enum.GetValues<TrayState>())
