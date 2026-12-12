@@ -245,7 +245,7 @@ public sealed partial class ClashTrayRuntime
             case ConfigurationSwitchOutcome.RolledBack when result.Failure is OperationCanceledException cancellation:
                 throw cancellation;
             case ConfigurationSwitchOutcome.RolledBack:
-                throw new InvalidOperationException("配置切换失败，已恢复旧配置。", result.Failure);
+                throw new InvalidOperationException($"配置切换失败，已恢复旧配置。{DescribeSwitchFailure(result.Failure)}", result.Failure);
             case ConfigurationSwitchOutcome.RollbackFailed:
                 List<Exception> failures = new List<Exception>();
                 if (result.Failure is not null)
@@ -259,12 +259,22 @@ public sealed partial class ClashTrayRuntime
                 }
 
                 throw new InvalidOperationException(
-                    "配置切换失败，且旧配置恢复失败。",
+                    $"配置切换失败（{DescribeSwitchFailure(result.Failure)}），旧配置恢复失败（{DescribeSwitchFailure(result.RollbackFailure)}）。请检查核心和 TUN 状态后重试。",
                     new AggregateException(failures));
             default:
                 throw new InvalidOperationException($"配置切换失败：{result.ErrorCode}。");
         }
     }
+
+    private static string DescribeSwitchFailure(Exception? exception) => exception switch
+    {
+        TimeoutException => "核心响应超时",
+        HttpRequestException => "无法连接 Mihomo 控制器",
+        UnauthorizedAccessException => "无法访问配置文件，请检查目录权限",
+        IOException => "无法读写配置文件，请检查磁盘空间和文件占用",
+        InvalidOperationException or InvalidDataException => ErrorSanitizer.Sanitize(exception),
+        _ => "请查看应用日志"
+    };
 
     private async Task RefreshConfigurationSnapshotAsync(
         CancellationToken cancellationToken,
@@ -391,12 +401,38 @@ public sealed partial class ClashTrayRuntime
         UpdateSubscriptionState(SubscriptionState.Failed, $"定时订阅任务失败：{ErrorSanitizer.Sanitize(exception)}");
     }
 
-    private ConfigurationSwitchOperations CreateConfigurationSwitchOperations(OperationGate.Lease lease) => new(
-        lease, _configurationStore, () => _settings, CaptureConfigurationSwitchStateAsync,
-        new ConfigurationSwitchEffects(StopCoreCoreAsync,
-            (operationLease, token) => StartCoreCoreAsync(operationLease, token), RestartCoreCoreAsync,
-            PromoteConfigurationInMemoryAsync, CommitConfigurationSelectionAsync,
-            RestoreConfigurationSelectionAsync, IsCoreHealthy, Publish));
+    private ConfigurationSwitchOperations CreateConfigurationSwitchOperations(OperationGate.Lease lease)
+    {
+        CoreRuntimeBinding? original = ActiveRuntimeBinding;
+        return new(lease, _configurationStore, () => _settings, CaptureConfigurationSwitchStateAsync,
+            new ConfigurationSwitchEffects(StopCoreCoreAsync,
+                (operationLease, token) => StartCoreCoreAsync(operationLease, token), RestartCoreCoreAsync,
+                PromoteConfigurationInMemoryAsync, CommitConfigurationSelectionAsync,
+                RestoreConfigurationSelectionAsync, IsCoreHealthy, Publish,
+                (operationLease, token) => RecoverFailedStopAsync(original, operationLease, token)));
+    }
+
+    private async Task RecoverFailedStopAsync(CoreRuntimeBinding? original, OperationGate.Lease lease, CancellationToken token)
+    {
+        if (Snapshot.Core.State == CoreState.Stopped)
+        {
+            await StartCoreCoreAsync(lease, token);
+            return;
+        }
+        if (original is null || !ReferenceEquals(original, ActiveRuntimeBinding) || Snapshot.Core.State != CoreState.Running)
+        {
+            throw new InvalidOperationException("原核心的运行状态无法确认。");
+        }
+        await RefreshCoreHealthWithRetryAsync(token);
+        if (!IsCoreHealthy() || !ReferenceEquals(original, ActiveRuntimeBinding))
+        {
+            throw new InvalidOperationException("原核心未通过健康检查。");
+        }
+        StartPolling();
+        await ApplyProgramTunPreferenceAsync(lease, token);
+        await ReconcileSystemProxyAsync(coreRunning: true, token);
+        StartOptionalRefreshInBackground(_api);
+    }
 
     private Task<ConfigurationSwitchRuntimeState> CaptureConfigurationSwitchStateAsync(CancellationToken cancellationToken)
     {

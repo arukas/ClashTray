@@ -10,7 +10,8 @@ internal sealed record ConfigurationSwitchEffects(
     Func<ConfigurationProfile, CancellationToken, Task> Commit,
     Func<ConfigurationSwitchRuntimeState, CancellationToken, Task> Restore,
     Func<bool> IsCoreHealthy,
-    Action Publish);
+    Action Publish,
+    Func<OperationGate.Lease, CancellationToken, Task>? RecoverFailedStop = null);
 
 // An operation-scoped adapter: its lease is immutable and belongs to exactly
 // one coordinator invocation. It cannot borrow another invocation's lease.
@@ -19,6 +20,8 @@ internal sealed class ConfigurationSwitchOperations(
     Func<CancellationToken, Task<ConfigurationSwitchRuntimeState>> captureState,
     ConfigurationSwitchEffects effects) : IConfigurationSwitchOperations
 {
+    private bool _stopUnconfirmed;
+
     public string? CurrentConfigurationId => settings().ActiveConfigurationId;
     public Task<ConfigurationProfile?> ResolveCandidateAsync(string id, CancellationToken cancellationToken) =>
         store.FindAsync(id, cancellationToken);
@@ -31,7 +34,9 @@ internal sealed class ConfigurationSwitchOperations(
         bool restartCore = context.Request.RestartCore && context.PreviousState.CoreWasRunning;
         if (restartCore)
         {
+            _stopUnconfirmed = true;
             await effects.StopCore(lease, cancellationToken).ConfigureAwait(false);
+            _stopUnconfirmed = false;
             await context.SetStageAsync(ConfigurationSwitchStage.NetworkStateSafeguarded, CancellationToken.None).ConfigureAwait(false);
         }
         await effects.Promote(context.Candidate, cancellationToken).ConfigureAwait(false);
@@ -61,7 +66,9 @@ internal sealed class ConfigurationSwitchOperations(
         await effects.Restore(context.PreviousState, cancellationToken).ConfigureAwait(false);
         if (context.PreviousState.CoreWasRunning)
         {
-            await effects.RestartCore(lease, cancellationToken).ConfigureAwait(false);
+            Func<OperationGate.Lease, CancellationToken, Task>? recover = _stopUnconfirmed ? effects.RecoverFailedStop : effects.RestartCore;
+            if (recover is null) { throw new InvalidOperationException("无法确认原核心的停止结果。"); }
+            await recover(lease, cancellationToken).ConfigureAwait(false);
             if (!effects.IsCoreHealthy()) { throw new InvalidOperationException("旧配置核心恢复后的健康检查失败。"); }
         }
         effects.Publish();

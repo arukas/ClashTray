@@ -305,6 +305,35 @@ public sealed class RuntimeRecoveryTests
     }
 
     [TestMethod]
+    public async Task RefusedStopReconfirmsOriginalCoreWithoutAnotherStop()
+    {
+        await using TestFixtureDirectory fixture = new();
+        string root = fixture.Root;
+        AppPaths paths = new(Path.Combine(root, "local"), Path.Combine(root, "program"));
+        ConfigurationProfile first = await ImportConfigurationAsync(paths, root, "first");
+        ConfigurationProfile second = await ImportConfigurationAsync(paths, root, "second");
+        TestSettingsStore settings = new(RuntimeTestHelpers.CreatePortSafeSettings(first.Id));
+        RecordingServicePipeClient service = new(CoreState.Running, settings.Settings) { RefuseStop = true };
+        using RecoveryControllerHandler handler = new();
+        using HttpClient httpClient = new(handler);
+        MihomoApiClient api = new(httpClient, new Uri($"http://127.0.0.1:{settings.Settings.ControllerPort}/"), string.Empty);
+        await using ClashTrayRuntime runtime = RuntimeTestBuilder.Create(paths, null, service, settings,
+            new FakeSystemProxyController(SystemProxyState.Off), new AcceptingCandidateValidator(),
+            ownership: new FixtureCoreOwnershipObservationSource(), controllerApiFactory: () => api);
+        await runtime.InitializeAsync();
+        CoreRuntimeBinding? original = runtime.ActiveRuntimeBinding;
+        InvalidOperationException failure = await Assert.ThrowsExactlyAsync<InvalidOperationException>(
+            () => runtime.SetActiveConfigurationAsync(second.Id));
+        Assert.AreEqual(1, service.Commands.Count(command => command == ServiceCommand.StopCore));
+        Assert.IsFalse(service.Commands.Contains(ServiceCommand.StartCore));
+        Assert.AreSame(original, runtime.ActiveRuntimeBinding);
+        Assert.IsTrue(runtime.IsCoreHealthConfirmedForTesting);
+        Assert.AreEqual(first.Id, runtime.Settings.ActiveConfigurationId);
+        Assert.IsFalse(File.Exists(paths.ConfigurationSwitchJournalFile));
+        StringAssert.Contains(failure.Message, "TUN 路由仍在使用", StringComparison.Ordinal);
+    }
+
+    [TestMethod]
     public async Task FailedSwitchRollbackRestoresPreviousConfigurationSelection()
     {
         await using TestFixtureDirectory fixture = new();
@@ -334,7 +363,8 @@ public sealed class RuntimeRecoveryTests
         InvalidOperationException exception = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() =>
             runtime.SetActiveConfigurationAsync(second.Id));
 
-        Assert.AreEqual("配置切换失败，且旧配置恢复失败。", exception.Message);
+        StringAssert.Contains(exception.Message, "旧配置恢复失败", StringComparison.Ordinal);
+        StringAssert.Contains(exception.Message, "重试", StringComparison.Ordinal);
         Assert.AreEqual(first.Id, runtime.Settings.ActiveConfigurationId);
         Assert.AreEqual(
             first.Id,
@@ -447,6 +477,7 @@ public sealed class RuntimeRecoveryTests
             _settings = settings;
         }
 
+        public bool RefuseStop { get; init; }
         public ConcurrentQueue<ServiceCommand> Commands { get; } = new();
 
         public Task<ServiceResponse> SendAsync(
@@ -462,6 +493,11 @@ public sealed class RuntimeRecoveryTests
             }
             else if (command == ServiceCommand.StopCore)
             {
+                if (RefuseStop)
+                {
+                    return Task.FromResult(new ServiceResponse(Guid.NewGuid(), false, TunState.Unknown,
+                        Error: "TUN 路由仍在使用", Core: CoreState.Running));
+                }
                 Volatile.Write(ref _running, 0);
             }
 
