@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.NetworkInformation;
 using System.Text;
 using System.Text.Json;
 using ClashTray.Contracts;
@@ -10,6 +11,23 @@ namespace ClashTray.IntegrationTests;
 [TestClass]
 public sealed class TunLifecycleTests
 {
+    [TestMethod]
+    [DataRow(OperationalStatus.Down, false, true)]
+    [DataRow(OperationalStatus.NotPresent, false, true)]
+    [DataRow(OperationalStatus.LowerLayerDown, false, true)]
+    [DataRow(OperationalStatus.Up, false, false)]
+    [DataRow(OperationalStatus.Unknown, false, false)]
+    [DataRow(OperationalStatus.Down, true, false)]
+    [DataRow(OperationalStatus.Down, null, false)]
+    public void OnlyDisconnectedAdaptersWithoutRoutesCanIgnoreCachedAddressAndDns(
+        OperationalStatus status, bool? route, bool disabled)
+    {
+        TunNetworkHealth health = new(true, true, true, true, null, null,
+            HasActiveRoute: route == true, HasActiveDns: true, RouteStateKnown: route.HasValue, Status: status);
+        Assert.AreEqual(disabled, health.MeetsDisabled);
+        if (disabled) { Assert.IsFalse(health.MeetsEnabled); }
+    }
+
     [TestMethod]
     public async Task ShutdownGuardDoesNotWriteWhenTunIsAlreadyOff()
     {
@@ -44,6 +62,7 @@ public sealed class TunLifecycleTests
 
         Assert.IsFalse(result.Succeeded);
         Assert.AreEqual(TunState.Unknown, result.State);
+        StringAssert.Contains(result.Error!, "核心仍报告 TUN 已开启", StringComparison.Ordinal);
         Assert.AreEqual(1, handler.PatchCount);
         StringAssert.Contains(handler.LastPatchBody, "\"enable\":false", StringComparison.Ordinal);
     }

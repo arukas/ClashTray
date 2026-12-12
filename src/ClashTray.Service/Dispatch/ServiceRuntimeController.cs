@@ -544,6 +544,7 @@ internal sealed class ServiceRuntimeController : IAsyncDisposable
             if (!tunShutdown.Succeeded)
             {
                 SetTunState(tunShutdown.State);
+                _logger.LogWarning("StopCore {RequestId} blocked by TUN shutdown guard: {Reason}", request.RequestId, tunShutdown.Error);
                 return Failure(
                     request,
                     tunShutdown.Error ?? "停止核心前无法确认 TUN 已关闭，核心保持运行。",

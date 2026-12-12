@@ -38,6 +38,7 @@ internal static class TunShutdownGuard
         using CancellationTokenSource timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TransitionTimeout);
 
+        string reason = "读取核心配置超时";
         try
         {
             using JsonDocument initialConfiguration = await api.GetConfigurationAsync(force: false, timeout.Token);
@@ -49,12 +50,23 @@ internal static class TunShutdownGuard
 
             if (currentValue)
             {
-                await api.SetTunAsync(false, timeout.Token);
+                reason = "等待核心关闭 TUN";
+                using JsonDocument response = await api.SetTunAsync(false, timeout.Token);
             }
 
-            return await ConfirmDisabledAsync(api, healthProbe, timeout.Token).ConfigureAwait(false)
-                ? new TunShutdownResult(true, TunState.Off, null)
-                : Failed("停止核心前无法确认 TUN 已关闭，核心保持运行。");
+            int stableSamples = 0;
+            reason = "等待首次状态确认";
+            while (true)
+            {
+                using JsonDocument document = await api.GetConfigurationAsync(force: false, timeout.Token);
+                bool? enabled = MihomoDataParser.ParseTunEnabled(document);
+                TunNetworkHealth health = await healthProbe.ProbeAsync(
+                    MihomoDataParser.ParseTunConfiguration(document), TunNetworkExpectation.Disabled, timeout.Token).ConfigureAwait(false);
+                stableSamples = enabled is false && health.MeetsDisabled ? stableSamples + 1 : 0;
+                if (stableSamples >= StableSamples) { return new(true, TunState.Off, null); }
+                reason = DescribePendingState(enabled, health);
+                await Task.Delay(PollInterval, timeout.Token).ConfigureAwait(false);
+            }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -62,62 +74,26 @@ internal static class TunShutdownGuard
         }
         catch (OperationCanceledException)
         {
-            return Failed("停止核心前确认 TUN 超时，核心保持运行。");
+            return Failed($"关闭 TUN 超时（{reason}），核心保持运行。请检查 TUN 状态后重试。");
         }
-        catch (HttpRequestException)
+        catch (Exception exception) when (exception is HttpRequestException or InvalidDataException or JsonException or IOException or InvalidOperationException)
         {
-            return Failed("停止核心前无法确认 TUN 已关闭，核心保持运行。");
-        }
-        catch (InvalidDataException)
-        {
-            return Failed("停止核心前无法确认 TUN 已关闭，核心保持运行。");
-        }
-        catch (JsonException)
-        {
-            return Failed("停止核心前无法确认 TUN 已关闭，核心保持运行。");
-        }
-        catch (IOException)
-        {
-            return Failed("停止核心前无法确认 TUN 已关闭，核心保持运行。");
-        }
-        catch (InvalidOperationException)
-        {
-            return Failed("停止核心前无法确认 TUN 已关闭，核心保持运行。");
+            return Failed($"确认 TUN 关闭失败（{exception.GetType().Name}），核心保持运行。请检查控制器连接后重试。");
         }
     }
 
-    private static TunShutdownResult Failed(string error) =>
-        new TunShutdownResult(false, TunState.Unknown, error);
+    private static TunShutdownResult Failed(string error) => new(false, TunState.Unknown, error);
 
-    private static async Task<bool> ConfirmDisabledAsync(
-        MihomoApiClient api,
-        ITunNetworkHealthProbe healthProbe,
-        CancellationToken cancellationToken)
+    private static string DescribePendingState(bool? enabled, TunNetworkHealth health) => (enabled, health) switch
     {
-        int stableSamples = 0;
-        while (true)
-        {
-            using JsonDocument document = await api.GetConfigurationAsync(force: false, cancellationToken);
-            bool? value = MihomoDataParser.ParseTunEnabled(document);
-            MihomoTunConfiguration configuration = MihomoDataParser.ParseTunConfiguration(document);
-            TunNetworkHealth health = await healthProbe.ProbeAsync(
-                configuration,
-                TunNetworkExpectation.Disabled,
-                cancellationToken).ConfigureAwait(false);
-            if (value is false && health.MeetsDisabled)
-            {
-                stableSamples++;
-                if (stableSamples >= StableSamples)
-                {
-                    return true;
-                }
-            }
-            else
-            {
-                stableSamples = 0;
-            }
-
-            await Task.Delay(PollInterval, cancellationToken).ConfigureAwait(false);
-        }
-    }
+        (true, _) => "核心仍报告 TUN 已开启",
+        (null, _) => "核心未返回 TUN 状态",
+        (_, { RouteStateKnown: false }) => "无法确认 Windows 路由状态",
+        (_, { ProbeSucceeded: false }) => "Windows 网卡状态读取失败",
+        (_, { HasActiveRoute: true }) => "TUN 路由仍在使用",
+        (_, { MeetsDisabled: true }) => "等待第二次稳定确认",
+        (_, { HasValidAddress: true, HasActiveDns: true }) => "TUN 地址和 DNS 尚未释放",
+        (_, { HasActiveDns: true }) => "TUN DNS 尚未释放",
+        _ => "TUN 地址尚未释放"
+    };
 }

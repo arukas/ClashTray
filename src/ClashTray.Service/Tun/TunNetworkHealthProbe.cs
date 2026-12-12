@@ -22,15 +22,17 @@ internal sealed record TunNetworkHealth(
     bool HasActiveRoute = false,
     bool HasActiveDns = false,
     bool ProbeSucceeded = true,
-    bool RouteStateKnown = true)
+    bool RouteStateKnown = true,
+    OperationalStatus Status = OperationalStatus.Unknown)
 {
+    private bool Disconnected => Status is OperationalStatus.Down or OperationalStatus.NotPresent or OperationalStatus.LowerLayerDown;
+
     public bool MeetsEnabled =>
-        ProbeSucceeded && InterfaceFound && HasValidAddress && HasRequiredRoute && HasRequiredDns;
+        ProbeSucceeded && !Disconnected && InterfaceFound && HasValidAddress && HasRequiredRoute && HasRequiredDns;
 
     public bool MeetsDisabled =>
-        ProbeSucceeded
-        && RouteStateKnown
-        && !HasValidAddress && !HasActiveRoute && !HasActiveDns;
+        ProbeSucceeded && RouteStateKnown && !HasActiveRoute
+        && (Disconnected || (!HasValidAddress && !HasActiveDns));
 }
 
 internal interface ITunNetworkHealthProbe
@@ -294,7 +296,8 @@ internal sealed class WindowsTunNetworkHealthProbe : ITunNetworkHealthProbe
             HasActiveRoute: hasActiveRoute,
             HasActiveDns: hasActiveDns,
             ProbeSucceeded: !configuration.AutoRoute || routeStateKnown,
-            RouteStateKnown: routeStateKnown);
+            RouteStateKnown: routeStateKnown,
+            Status: networkInterface.OperationalStatus);
     }
 
     internal static bool? MatchActiveRoute(IReadOnlyList<uint> indices, IReadOnlySet<uint> activeRoutes, bool tableRead) =>
