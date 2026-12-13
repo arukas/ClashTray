@@ -323,6 +323,56 @@ public sealed class RuntimeEndpointTests
     }
 
     [TestMethod]
+    public async Task RemotePageChangesPublishOnlyRequestedListsAndRequireFreshMetricsToRecover()
+    {
+        await using TestFixtureDirectory fixture = new();
+        System.Collections.Concurrent.ConcurrentQueue<string> requests = new();
+        StaticConnector connector = new()
+        {
+            BeforeResponse = (request, _) =>
+            {
+                requests.Enqueue(request.RequestUri!.AbsolutePath);
+                return Task.CompletedTask;
+            }
+        };
+        await using ClashTrayRuntime runtime = RuntimeTestBuilder.Create(
+            new AppPaths(Path.Combine(fixture.Root, "local"), Path.Combine(fixture.Root, "program")),
+            endpointSessionConnector: connector, remoteRefreshDelayAsync: (_, token) => Task.Delay(Timeout.Infinite, token),
+            remoteLogStreamRunner: (_, _, _) => Task.CompletedTask);
+        await SelectOfficeAsync(runtime);
+        long upload = 100;
+        foreach (ControllerPanelPage page in Enum.GetValues<ControllerPanelPage>())
+        {
+            runtime.SetPanelRefreshContext(true, page);
+            connector.SetTraffic(++upload, upload + 1);
+            requests.Clear();
+            await runtime.RefreshPanelDataAsync();
+            Assert.AreEqual(upload, runtime.AppSnapshot.ActiveController.Status?.UploadBytes);
+            Assert.IsTrue(requests.Contains("/connections"));
+            Assert.AreEqual(page == ControllerPanelPage.Proxy, requests.Contains("/proxies"));
+            Assert.AreEqual(page == ControllerPanelPage.Rules, requests.Contains("/rules"));
+            bool providers = page is ControllerPanelPage.Proxy or ControllerPanelPage.Rules or ControllerPanelPage.Settings;
+            Assert.AreEqual(providers, requests.Contains("/providers/proxies"));
+            Assert.AreEqual(providers, requests.Contains("/providers/rules"));
+
+            DateTimeOffset? confirmed = runtime.AppSnapshot.ActiveController.LastConfirmedAt;
+            connector.FailTraffic = true;
+            await runtime.RefreshPanelDataAsync();
+            Assert.AreEqual(EndpointSessionState.Reconnecting, runtime.AppSnapshot.ActiveController.State);
+            Assert.AreEqual(confirmed, runtime.AppSnapshot.ActiveController.LastConfirmedAt);
+            Assert.AreEqual(upload, runtime.AppSnapshot.ActiveController.Status?.UploadBytes);
+            await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => runtime.SetModeAsync(ProxyMode.Direct));
+            Assert.AreEqual(0, connector.ModePatchCount);
+            connector.FailTraffic = false;
+            connector.SetTraffic(++upload, upload + 1);
+            await runtime.RefreshPanelDataAsync();
+            Assert.AreEqual(EndpointSessionState.Connected, runtime.AppSnapshot.ActiveController.State);
+            Assert.AreEqual(upload, runtime.AppSnapshot.ActiveController.Status?.UploadBytes);
+            Assert.AreEqual(ErrorCode.None, runtime.AppSnapshot.ActiveController.ErrorCode);
+        }
+    }
+
+    [TestMethod]
     public async Task RuntimeRefreshesActiveRemoteSnapshotOnDemand()
     {
         await using TestFixtureDirectory fixtureDirectory = new();
