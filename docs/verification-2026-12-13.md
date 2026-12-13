@@ -85,3 +85,4 @@
 - 连接页抽离行标识与展示模型｜Debug x64 全方案构建通过，隔离 WinUI 回放退出 0，顶层 23 个 JSON 均可解析，无 failure.log。
 - 日志页抽离行标识与展示模型｜Debug x64 全方案构建通过，隔离 WinUI 回放退出 0，顶层 23 个 JSON 均可解析，无 failure.log。
 - 设置页分离端点操作行与提供商展示行｜Debug x64 全方案构建通过，隔离 WinUI 回放退出 0，顶层 23 个 JSON 均可解析，无 failure.log。
+- 应用生命周期分离桌面命令与快照派发（首次构建 IDE0005，清除两处多余引用后复测）｜Debug x64 全方案构建通过，隔离 WinUI 回放退出 0，顶层 23 个 JSON 均可解析，无 failure.log。

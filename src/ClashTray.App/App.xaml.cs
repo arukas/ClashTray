@@ -1,5 +1,4 @@
 using System.Diagnostics.CodeAnalysis;
-using ClashTray.Contracts;
 using ClashTray.Core;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
@@ -18,9 +17,6 @@ public partial class App : Application, IAsyncDisposable
 #if DEBUG
     private readonly string? _smokeDirectory;
 #endif
-    private readonly object _snapshotDispatchGate = new();
-    private AppSnapshot? _pendingAppSnapshot;
-    private bool _snapshotDispatchScheduled;
     private bool _disposed;
     private RuntimeShutdownResult? _shutdownResult;
 
@@ -246,18 +242,6 @@ public partial class App : Application, IAsyncDisposable
         GC.SuppressFinalize(this);
     }
 
-    internal async Task SetModeAsync(ProxyMode mode, EndpointCommandTarget? expectedTarget = null)
-    {
-        try
-        {
-            await _runtime.SetModeAsync(mode, expectedTarget);
-        }
-        catch (Exception exception)
-        {
-            ShowCommandError(exception);
-        }
-    }
-
     private async Task InitializeRuntimeAsync()
     {
         try
@@ -268,180 +252,5 @@ public partial class App : Application, IAsyncDisposable
         {
             ShowCommandError(exception);
         }
-    }
-
-    private void OnTrayInteraction(TrayInteraction interaction)
-    {
-        if (interaction == TrayInteraction.LeftClick)
-        {
-            _mainWindow?.TogglePanel();
-        }
-        else
-        {
-            TrayCommand command = _trayIcon?.ShowContextMenu(TrayMenu.Create(_runtime.Snapshot)) ?? TrayCommand.Separator;
-            if (command != TrayCommand.Separator)
-            {
-                _dispatcherQueue?.TryEnqueue(() => _ = ExecuteTrayCommandAsync(command));
-            }
-        }
-    }
-
-    internal async Task ExecuteTrayCommandAsync(TrayCommand command)
-    {
-        RuntimeSnapshot current = _runtime.Snapshot;
-        if (!TrayMenu.CanExecute(command, current))
-        {
-            if (command is TrayCommand.EnableTun or TrayCommand.DisableTun
-                && current.Tun is TunState.Unavailable or TunState.Unknown or TunState.Failed)
-            {
-                _mainWindow?.ShowError(LocalizationService.Get("TunStateUnknown"));
-            }
-            return;
-        }
-
-        try
-        {
-            switch (command)
-            {
-                case TrayCommand.OpenPanel:
-                    _mainWindow?.ShowPanel();
-                    break;
-                case TrayCommand.StartCore:
-                    await _runtime.StartCoreAsync();
-                    break;
-                case TrayCommand.RestartCore:
-                    await _runtime.RestartCoreAsync();
-                    break;
-                case TrayCommand.StopCore:
-                    await _runtime.StopCoreAsync();
-                    break;
-                case TrayCommand.EnableSystemProxy:
-                case TrayCommand.DisableSystemProxy:
-                case TrayCommand.RestoreSystemProxy:
-                    await _runtime.SetSystemProxyAsync(command == TrayCommand.EnableSystemProxy);
-                    break;
-                case TrayCommand.EnableTun:
-                case TrayCommand.DisableTun:
-                    await _runtime.SetTunAsync(command == TrayCommand.EnableTun);
-                    break;
-                case TrayCommand.Rule:
-                    await _runtime.SetLocalModeAsync(ProxyMode.Rule);
-                    break;
-                case TrayCommand.Global:
-                    await _runtime.SetLocalModeAsync(ProxyMode.Global);
-                    break;
-                case TrayCommand.Direct:
-                    await _runtime.SetLocalModeAsync(ProxyMode.Direct);
-                    break;
-                case TrayCommand.Quit:
-                    await RequestQuitEnsuringExitAsync();
-                    break;
-            }
-        }
-        catch (Exception exception)
-        {
-            ShowCommandError(exception);
-        }
-    }
-
-    private void OnActivationRequested()
-    {
-        _dispatcherQueue?.TryEnqueue(() => _mainWindow?.ShowPanel());
-    }
-
-    internal void OnAppSnapshotChanged(object? sender, AppSnapshot snapshot)
-    {
-        DispatcherQueue? dispatcher = _dispatcherQueue;
-        if (dispatcher is null)
-        {
-            return;
-        }
-
-        bool schedule;
-        lock (_snapshotDispatchGate)
-        {
-            if (_disposed)
-            {
-                return;
-            }
-
-            _pendingAppSnapshot = snapshot;
-            schedule = !_snapshotDispatchScheduled;
-            if (schedule)
-            {
-                _snapshotDispatchScheduled = true;
-            }
-        }
-
-        if (schedule && !dispatcher.TryEnqueue(DrainLatestAppSnapshot))
-        {
-            lock (_snapshotDispatchGate)
-            {
-                _snapshotDispatchScheduled = false;
-            }
-        }
-    }
-
-    private void DrainLatestAppSnapshot()
-    {
-        AppSnapshot? snapshot;
-        lock (_snapshotDispatchGate)
-        {
-            snapshot = _pendingAppSnapshot;
-            _pendingAppSnapshot = null;
-        }
-
-        try
-        {
-            if (snapshot is not null && !_disposed)
-            {
-                UpdateTrayState(snapshot.LocalDevice);
-                _mainWindow?.UpdateAppSnapshot(snapshot);
-            }
-        }
-        finally
-        {
-            DispatcherQueue? dispatcher = _dispatcherQueue;
-            bool schedule;
-            lock (_snapshotDispatchGate)
-            {
-                schedule = !_disposed && _pendingAppSnapshot is not null;
-                if (!schedule)
-                {
-                    _snapshotDispatchScheduled = false;
-                }
-            }
-
-            if (schedule && (dispatcher is null || !dispatcher.TryEnqueue(DrainLatestAppSnapshot)))
-            {
-                lock (_snapshotDispatchGate)
-                {
-                    _snapshotDispatchScheduled = false;
-                }
-            }
-        }
-    }
-
-    private void UpdateTrayState(LocalDeviceSnapshot device) =>
-        _trayIcon?.SetState(TrayStateProjection.FromDevice(device));
-
-    private void ShowCommandError(Exception exception)
-    {
-        ArgumentNullException.ThrowIfNull(exception);
-        Errors.Capture(exception, DesktopOperation.Command);
-        string message = exception switch
-        {
-            OperationBusyException => LocalizationService.Get("OperationBusy"),
-            ServiceCommandException { ErrorCode: ServiceErrorCode.OperationBusy }
-                => LocalizationService.Get("OperationBusy"),
-            ServiceCommandException { ErrorCode: ServiceErrorCode.TunConfigurationMissingAddress }
-                => LocalizationService.Get("TunConfigurationMissingAddress"),
-            ServiceCommandException { ErrorCode: ServiceErrorCode.TunMissingInterfaceAddress }
-                => LocalizationService.Get("TunRecoveryMissingAddress"),
-            ServiceCommandException { ErrorCode: ServiceErrorCode.TunStateUnknown }
-                => LocalizationService.Get("TunRecoveryUnknown"),
-            _ => exception.Message
-        };
-        _mainWindow?.ShowError(message);
     }
 }
