@@ -151,7 +151,20 @@ public sealed class RuntimeSystemProxyEnableRaceTests
     [DataRow("manual")]
     [DataRow("settings")]
     [DataRow("replay")]
-    public async Task SystemProxyEnableCommitRechecksCoreLiveness(string entry)
+    public async Task SystemProxyEnableCommitRechecksCoreLiveness(string entry) =>
+        await VerifyEnableAsync(entry, "during");
+
+    [TestMethod]
+    [DataRow("manual", "healthy")]
+    [DataRow("settings", "healthy")]
+    [DataRow("replay", "healthy")]
+    [DataRow("manual", "after")]
+    [DataRow("settings", "after")]
+    [DataRow("replay", "after")]
+    public async Task ProxyCommitTracksLossAfterObservationAcrossEntries(string entry, string timing) =>
+        await VerifyEnableAsync(entry, timing);
+
+    private static async Task VerifyEnableAsync(string entry, string timing)
     {
         await using TestFixtureDirectory fixtureDirectory = new();
         string root = fixtureDirectory.Root;
@@ -175,10 +188,14 @@ public sealed class RuntimeSystemProxyEnableRaceTests
             Assert.AreEqual(0, proxy.EnableCount);
         }
         runtime.AttachControllerForTesting(api, usingServiceCore: false);
-        // The core dies while the OS proxy write is in flight; crash cleanup
-        // that observed the proxy still Off became a no-op, so the enable
-        // commit is the last word unless it re-checks liveness.
-        proxy.OnEnable = () => runtime.SetCoreStateForTesting(CoreState.Failed);
+        if (timing == "during")
+        {
+            proxy.OnEnable = () => runtime.SetCoreStateForTesting(CoreState.Failed);
+        }
+        else if (timing == "after")
+        {
+            runtime.SystemProxyEnableLivenessObservedForTesting = runtime.SignalCoreLossForTesting;
+        }
 
         await (entry switch
         {
@@ -189,7 +206,21 @@ public sealed class RuntimeSystemProxyEnableRaceTests
             _ => throw new ArgumentOutOfRangeException(nameof(entry))
         });
 
+        if (timing == "after")
+        {
+            await runtime.AwaitSystemProxyRecoveryForTestingAsync();
+            Assert.IsNull(runtime.ActiveRuntimeBinding);
+        }
         Assert.AreEqual(1, proxy.EnableCount);
+        if (timing == "healthy")
+        {
+            Assert.AreEqual(0, proxy.DisableCount);
+            Assert.AreEqual(SystemProxyState.On, proxy.State);
+            Assert.AreEqual(SystemProxyState.On, runtime.Snapshot.SystemProxy);
+            Assert.AreEqual(CoreState.Running, runtime.Snapshot.Core.State);
+            Assert.IsTrue(runtime.Settings.SystemProxyEnabled);
+            return;
+        }
         Assert.AreEqual(1, proxy.DisableCount, "The just-enabled proxy must be revoked when the core is no longer running.");
         Assert.AreEqual(SystemProxyState.Off, proxy.State);
         Assert.AreEqual(SystemProxyState.Off, runtime.Snapshot.SystemProxy);
