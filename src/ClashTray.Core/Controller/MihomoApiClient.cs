@@ -158,47 +158,28 @@ public sealed class MihomoApiClient
             cancellationToken).ConfigureAwait(false);
     }
 
-    public async Task<JsonDocument> PutAsync(string path, object payload, CancellationToken cancellationToken = default)
+    public Task<JsonDocument> PutAsync(string path, object payload, CancellationToken cancellationToken = default) =>
+        WriteJsonAsync(HttpMethod.Put, path, payload, cancellationToken);
+
+    public Task<JsonDocument> PostAsync(string path, object? payload = null, CancellationToken cancellationToken = default) =>
+        WriteJsonAsync(HttpMethod.Post, path, payload, cancellationToken);
+
+    public Task<JsonDocument> PatchAsync(string path, object payload, CancellationToken cancellationToken = default) =>
+        WriteJsonAsync(HttpMethod.Patch, path, payload, cancellationToken);
+
+    private async Task<JsonDocument> WriteJsonAsync(
+        HttpMethod method,
+        string path,
+        object? payload,
+        CancellationToken cancellationToken)
     {
-        HttpRequestMessage request = CreateRequest(HttpMethod.Put, path);
-        using (request)
+        using HttpRequestMessage request = CreateRequest(method, path);
+        if (method != HttpMethod.Post || payload is not null)
         {
             request.Content = JsonContent.Create(payload, options: JsonOptions);
-            return await SendJsonAsync(
-                request,
-                _writeTimeout,
-                cancellationToken).ConfigureAwait(false);
         }
-    }
 
-    public async Task<JsonDocument> PostAsync(string path, object? payload = null, CancellationToken cancellationToken = default)
-    {
-        HttpRequestMessage request = CreateRequest(HttpMethod.Post, path);
-        using (request)
-        {
-            if (payload is not null)
-            {
-                request.Content = JsonContent.Create(payload, options: JsonOptions);
-            }
-
-            return await SendJsonAsync(
-                request,
-                _writeTimeout,
-                cancellationToken).ConfigureAwait(false);
-        }
-    }
-
-    public async Task<JsonDocument> PatchAsync(string path, object payload, CancellationToken cancellationToken = default)
-    {
-        HttpRequestMessage request = CreateRequest(HttpMethod.Patch, path);
-        using (request)
-        {
-            request.Content = JsonContent.Create(payload, options: JsonOptions);
-            return await SendJsonAsync(
-                request,
-                _writeTimeout,
-                cancellationToken).ConfigureAwait(false);
-        }
+        return await SendJsonAsync(request, _writeTimeout, cancellationToken).ConfigureAwait(false);
     }
 
     public async Task DeleteAsync(string path, CancellationToken cancellationToken = default)

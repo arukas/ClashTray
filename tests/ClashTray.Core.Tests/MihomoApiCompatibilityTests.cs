@@ -200,6 +200,23 @@ public sealed class MihomoApiCompatibilityTests
     }
 
     [TestMethod]
+    public async Task NullPayloadOmitsOnlyPostBody()
+    {
+        using RecordingHandler handler = new();
+        using HttpClient client = new(handler, disposeHandler: false);
+        MihomoApiClient api = new(client, new Uri("http://127.0.0.1:9090/"), string.Empty);
+
+        using JsonDocument post = await api.PostAsync("/test");
+        Assert.IsNull(handler.Body);
+        using JsonDocument put = await api.PutAsync("/test", null!);
+        Assert.AreEqual("null", handler.Body);
+        using JsonDocument patch = await api.PatchAsync("/test", null!);
+        Assert.AreEqual("null", handler.Body);
+        using JsonDocument populated = await api.PostAsync("/test", new { Value = 1 });
+        Assert.AreEqual("{\"value\":1}", handler.Body);
+    }
+
+    [TestMethod]
     public async Task TunPatchAcceptsNoContentResponse()
     {
         using RecordingHandler handler = new RecordingHandler();
@@ -567,15 +584,18 @@ public sealed class MihomoApiCompatibilityTests
 
         public string? Authorization { get; private set; }
 
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        public string? Body { get; private set; }
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             Method = request.Method;
             PathAndQuery = request.RequestUri?.PathAndQuery;
             Authorization = request.Headers.Authorization?.ToString();
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NoContent)
+            Body = request.Content is null ? null : await request.Content.ReadAsStringAsync(cancellationToken);
+            return new HttpResponseMessage(HttpStatusCode.NoContent)
             {
                 Content = new StringContent(string.Empty)
-            });
+            };
         }
     }
 
