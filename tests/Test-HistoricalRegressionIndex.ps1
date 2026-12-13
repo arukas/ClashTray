@@ -18,13 +18,41 @@ $mutations = @(
     @{ Name='duplicate commit'; Row=$row + [Environment]::NewLine + $row; Error='Duplicate commit row' }
     @{ Name='fix in supplementary table'; Row=$row.Replace($id, $fix.Commit); Error='Wrong table for historical commit' }
 )
-$temporary = [IO.Path]::GetTempFileName()
+$newChecks = @(. $checker -ResultsDirectory $ResultsDirectory -Incremental)
+$plain = 'a' * 40
+$scoped = 'b' * 40
+$recognized = @(Get-IncrementalFixes @(
+    "$plain`tfix: legacy", "$scoped`tfix(proxy): scoped", "$plain`tfix(): empty",
+    "$plain`trefix: unrelated", "$plain`tfeat: fix(scope): embedded", "$plain`tfix(proxy) missing colon"
+))
+if (($recognized -join ',') -cne "$plain,$scoped") { throw 'Incorrect incremental fix title filter.' }
+[pscustomobject]@{ Case='plain and scoped fix titles'; Diagnostic='2 accepted, 4 rejected' }
+
+$newRow = $source | Where-Object { $_.StartsWith('| `93a712c`') }
+$releaseRow = $source | Where-Object { $_.StartsWith('| `d78b960`') }
+if (!$newRow -or !$releaseRow -or $newChecks.Count -lt 7 -or
+    @($newChecks | Where-Object Status -eq 'PendingTrx').Count -lt 6 -or
+    @($newChecks | Where-Object Status -eq 'ConfigChecked').Commit -ne 'd78b960' -or
+    @($newChecks | Where-Object { $_.Methods.Count }).Count) { throw 'Unexpected incremental evidence.' }
+$mutations += @(
+    @{ Name='missing supplementary row'; Target=$row; Row=''; Error='Expected 16 supplementary commits' }
+    @{ Name='missing incremental fix'; Target=$newRow; Row=''; Incremental=$true; Error='Missing incremental fix rows: 93a712c' }
+    @{ Name='duplicate incremental fix'; Target=$newRow; Row="$newRow`n$newRow"; Incremental=$true; Error='Duplicate commit row' }
+    @{ Name='unrelated regression'; Target=$newRow; Row=$newRow.Replace(($newChecks | Where-Object Commit -eq '93a712c').Check, $method); Incremental=$true; Error='Missing added method' }
+    @{ Name='missing release check'; Target=$releaseRow; Row=''; Incremental=$true; Error='Missing incremental fix rows: d78b960' }
+    @{ Name='old TRX as incremental'; Target=$newRow; Row=$newRow; Incremental=$true; Trx=$ResultsDirectory; Error='Missing passed method' }
+)
+$temporary = Join-Path $PSScriptRoot ([IO.Path]::GetRandomFileName())
 try {
     foreach ($mutation in $mutations) {
-        $changed = foreach ($line in $source) { if ($line -ceq $row) { $mutation.Row } else { $line } }
+        $target = if ($mutation.Target) { $mutation.Target } else { $row }
+        $changed = foreach ($line in $source) { if ($line -ceq $target) { $mutation.Row } else { $line } }
         [IO.File]::WriteAllLines($temporary, [string[]]$changed)
         $observed = $null
-        try { $null = & $checker -ResultsDirectory $ResultsDirectory -Index $temporary }
+        $options = @{}
+        if ($mutation.Incremental) { $options.Incremental = $true }
+        if ($mutation.Trx) { $options.IncrementalResultsDirectory = $mutation.Trx }
+        try { $null = & $checker -ResultsDirectory $ResultsDirectory -Index $temporary @options }
         catch { $observed = $_.Exception.Message }
         if (!$observed -or !$observed.StartsWith($mutation.Error, [StringComparison]::Ordinal)) {
             throw "Unexpected validation outcome for $($mutation.Name): $observed"

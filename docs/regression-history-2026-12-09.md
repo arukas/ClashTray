@@ -143,3 +143,19 @@
 | `0a6757c`、`34c2503` | 单元和集成测试的叶证书有效期位于签发者的有效期内 | `TestLeafCanBeIssuedThroughoutAnyPositiveIssuerWindow`、`LoopbackLeafValidityFollowsItsIssuerAcrossClockChanges`。六个固定输入中五个曾失败，另通过实际 HTTPS 和 WSS 握手验证日常夹具 |
 | `f3d397a` | 调度测试等到后台状态变化再断言 | `FailedRefreshRetriesWithBoundedBackoff` 在收到错误后继续等待退避开始，`RetryTimerFiresWithoutAnotherCatalogNotification` 用实际定时器推进重试 |
 | `b8633d7` | 服务只使用受管目录的核心程序 | `ServiceRejectsCoreOutsideManagedProgramDataLocation` |
+
+## 基线后修复
+
+旧表按 `400147bd56b3b3fc8457a678d9e3004d6c42ee19` 的提交者时间截断 `--all --no-merges`，并校验排序后完整提交 ID 的 SHA-256。仅取基线祖先会遗漏 229 条。下表单独核对 `400147b..HEAD` 中以 `fix:` 或 `fix(scope):` 开头的非合并提交。
+
+在原命令加 `-Incremental` 仅输出增量。默认只核对新增测试源码（`PendingTrx`）和当前发布工作流配置（`ConfigChecked`）。另加 `-IncrementalResultsDirectory <新版测试目录>` 才核对新版 `core.trx` 和 `integration.trx`（`Passed`）。配置检查不代表已执行发布。
+
+| 提交 | 回归方法或配置检查 |
+|---|---|
+| `93a712c` | `DelayCoalescesOnlyWithinTheSameEndpointAndGeneration` |
+| `28bfc2c` | `RestartForControllerPortChangeKeepsSavedSettingsWhenRestoringTun` |
+| `9f76d4d` | `OnlyDisconnectedAdaptersWithoutRoutesCanIgnoreCachedAddressAndDns` |
+| `5b92efc` | `RefusedStopReconfirmsOriginalCoreWithoutAnotherStop` |
+| `459b0f8` | `PendingSubscriptionRollbackIsReplayedBeforeDownloading` |
+| `5cfd27c` | `SubscriptionTlsFailureExplainsHandshakeWithoutTheAddress` |
+| `d78b960` | `ReleaseSentryDsn` |
