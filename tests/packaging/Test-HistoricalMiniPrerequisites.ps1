@@ -37,8 +37,20 @@ $versions = [ordered]@{
 $rows = foreach ($name in $versions.Keys) {
     $revision = $versions[$name]
     $dir = (New-Item -ItemType Directory -Path (Join-Path $root $name)).FullName
-    $source = (& git -C $repo show ("${revision}:packaging/ClashTray.iss")) -join [Environment]::NewLine
-    if ($LASTEXITCODE -ne 0) { throw "Git history is missing $revision" }
+    # Read the UTF-8 blob without decoding it through the active Windows console code page.
+    $info = [Diagnostics.ProcessStartInfo]::new('git')
+    $info.WorkingDirectory = $repo
+    $info.UseShellExecute = $false
+    $info.RedirectStandardOutput = $true
+    $info.StandardOutputEncoding = [Text.UTF8Encoding]::new($false, $true)
+    $info.ArgumentList.Add('show')
+    $info.ArgumentList.Add("${revision}:packaging/ClashTray.iss")
+    $reader = [Diagnostics.Process]::Start($info)
+    try {
+        $source = $reader.StandardOutput.ReadToEnd()
+        $reader.WaitForExit()
+        if ($reader.ExitCode -ne 0) { throw "Git history is missing $revision" }
+    } finally { $reader.Dispose() }
     $predicate = [regex]::Match($source, '(?ms)^function (?:GetX64DotNetHostPath|HasDotNet10DesktopRuntime)\(\).*?^function CheckMiniPrerequisites\(\): Boolean;.*?^end;')
     if (!$predicate.Success) { throw "Missing historical prerequisite functions in $revision" }
     $body = $predicate.Value.Replace('FileExists(', 'FixtureFileExists(').Replace('ExecAndCaptureOutput(', 'FixtureCapture(')
