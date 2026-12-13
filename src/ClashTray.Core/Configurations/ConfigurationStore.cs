@@ -123,16 +123,8 @@ public sealed partial class ConfigurationStore
             throw new InvalidOperationException("订阅配置应使用刷新操作。");
         }
 
-        string path = ValidateConfigurationPath(profile.Id, profile.Path);
-        if (!File.Exists(path))
-        {
-            throw new FileNotFoundException("配置文件不存在。", path);
-        }
-
-        await using FileStream source = File.OpenRead(path);
-        byte[] bytes = await ReadBytesWithLimitAsync(source, cancellationToken);
-        ValidateYaml(bytes, cancellationToken);
-        await ValidateCandidateBytesAsync(bytes, Path.GetExtension(path), cancellationToken);
+        await using FileStream source = OpenConfiguration(profile);
+        await ValidateSourceAsync(source, cancellationToken);
         ConfigurationProfile refreshed = profile with { LastRefreshed = DateTimeOffset.UtcNow };
         await SaveMetadataAsync(refreshed, cancellationToken);
         return refreshed;
@@ -143,16 +135,26 @@ public sealed partial class ConfigurationStore
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(profile);
+        await using FileStream source = OpenConfiguration(profile);
+        await ValidateSourceAsync(source, cancellationToken);
+    }
+
+    private FileStream OpenConfiguration(ConfigurationProfile profile)
+    {
         string path = ValidateConfigurationPath(profile.Id, profile.Path);
         if (!File.Exists(path))
         {
             throw new FileNotFoundException("配置文件不存在。", path);
         }
 
-        await using FileStream source = File.OpenRead(path);
+        return File.OpenRead(path);
+    }
+
+    private async Task ValidateSourceAsync(FileStream source, CancellationToken cancellationToken)
+    {
         byte[] bytes = await ReadBytesWithLimitAsync(source, cancellationToken);
         ValidateYaml(bytes, cancellationToken);
-        await ValidateCandidateBytesAsync(bytes, Path.GetExtension(path), cancellationToken);
+        await ValidateCandidateBytesAsync(bytes, Path.GetExtension(source.Name), cancellationToken);
     }
 
     public async Task DeleteAsync(ConfigurationProfile profile, CancellationToken cancellationToken = default)
