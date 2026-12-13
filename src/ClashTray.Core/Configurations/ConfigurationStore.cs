@@ -1,5 +1,4 @@
 using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using ClashTray.Contracts;
@@ -14,21 +13,12 @@ public sealed partial class ConfigurationStore
     private const int BackupSchemaVersion = 1;
     private const string DeleteMarkerSuffix = ".delete-pending";
     private static readonly string[] SupportedExtensions = [".yaml", ".yml"];
-    // One recognizable root distinguishes a profile from unrelated YAML or a subscription error.
-    // Other keys pass through untouched for Mihomo to interpret.
-    private static readonly HashSet<string> ProfileRootKeys = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "rules", "sub-rules", "rule-providers", "proxies", "proxy-groups", "proxy-providers",
-        "port", "socks-port", "mixed-port", "redir-port", "tproxy-port", "listeners", "tunnels",
-        "mode", "log-level", "ipv6", "allow-lan", "bind-address", "authentication", "external-controller",
-        "dns", "hosts", "tun", "sniffer", "profile", "ntp", "tcp-concurrent", "geox-url"
-    };
     // All store instances share the commit boundary for YAML, metadata, and legacy migration.
     private static readonly SemaphoreSlim MetadataChanges = new(1, 1);
     private static readonly HttpClient SharedSubscriptionClient = CreateSubscriptionClient();
     private readonly AppPaths _paths;
     private readonly HttpMessageHandler? _subscriptionHandler;
-    private readonly IConfigurationCandidateValidator? _candidateValidator;
+    private readonly ConfigurationCandidateValidation _validation;
     private readonly TimeSpan _subscriptionTimeout;
     private readonly TimeProvider _timeProvider;
     private readonly JsonSerializerOptions _jsonOptions = new(JsonSerializerDefaults.Web)
@@ -56,7 +46,7 @@ public sealed partial class ConfigurationStore
         _paths = paths;
         // An injected handler is owned by the caller; the complete download has one deadline.
         _subscriptionHandler = subscriptionHandler;
-        _candidateValidator = candidateValidator;
+        _validation = new ConfigurationCandidateValidation(paths, candidateValidator);
         _subscriptionTimeout = subscriptionTimeout;
         _timeProvider = timeProvider;
         _paths.EnsureDirectories();
@@ -226,59 +216,8 @@ public sealed partial class ConfigurationStore
         else { await AtomicFile.MoveIfPresentAsync(marker, metadataPath, cancellationToken); }
     }
 
-    public static void ValidateYaml(ReadOnlySpan<byte> content, CancellationToken cancellationToken = default)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        if (content.Length == 0)
-        {
-            throw new InvalidDataException("Configuration is empty.");
-        }
-
-        if (content.Length > RuntimeConfigBuilder.MaximumInputBytes)
-        {
-            throw new InvalidDataException("Configuration exceeds the 16 MiB limit.");
-        }
-
-        if (content.StartsWith(Encoding.UTF8.Preamble))
-        {
-            content = content[Encoding.UTF8.Preamble.Length..];
-        }
-
-        string text;
-        try
-        {
-            text = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true)
-                .GetString(content);
-        }
-        catch (DecoderFallbackException exception)
-        {
-            throw new InvalidDataException("Configuration must be valid UTF-8.", exception);
-        }
-
-        if (text.Contains('\0', StringComparison.Ordinal))
-        {
-            throw new InvalidDataException("Configuration contains an invalid null character.");
-        }
-
-        using StringReader reader = new(text);
-        List<string> lines = [];
-        while (reader.ReadLine() is string line)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            if (line.Length > RuntimeConfigBuilder.MaximumLineCharacters || lines.Count >= RuntimeConfigBuilder.MaximumInputLines)
-            {
-                throw new InvalidDataException("Configuration exceeds the runtime YAML line limits.");
-            }
-            lines.Add(line);
-        }
-
-        YamlStructureDocument document = YamlStructureDocument.Read(lines, cancellationToken);
-        document.RequireMappingScope();
-        if (!document.Roots.Any(node => ProfileRootKeys.Contains(node.Key)))
-        {
-            throw new InvalidDataException("The file does not look like a Mihomo configuration.");
-        }
-    }
+    public static void ValidateYaml(ReadOnlySpan<byte> content, CancellationToken cancellationToken = default) =>
+        ConfigurationCandidateValidation.ValidateYaml(content, cancellationToken);
 
     private ConfigurationProfile? TryParseMetadata(byte[] content, string fileId, out bool requiresMigration)
     {
@@ -392,36 +331,11 @@ public sealed partial class ConfigurationStore
             subscriptionUri is not null && stored.RefreshHours is >= 1 and <= 168 ? stored.RefreshHours : null);
     }
 
-    private async Task ValidateCandidateBytesAsync(
+    private Task ValidateCandidateBytesAsync(
         byte[] bytes,
         string extension,
-        CancellationToken cancellationToken)
-    {
-        if (_candidateValidator is null)
-        {
-            return;
-        }
-
-        string candidatePath = Path.Combine(
-            _paths.ConfigurationsRoot,
-            $".candidate-{Guid.NewGuid():N}{extension.ToLowerInvariant()}");
-        try
-        {
-            await AtomicFile.WriteBytesAsync(candidatePath, bytes, cancellationToken);
-            await _candidateValidator.ValidateAsync(candidatePath, cancellationToken);
-        }
-        catch (Exception validationFailure)
-        {
-            try { await AtomicFile.DeleteAsync(candidatePath, CancellationToken.None); }
-            catch (Exception cleanupFailure) when (cleanupFailure is IOException or UnauthorizedAccessException)
-            {
-                throw new IOException("候选配置验证失败，Windows 也未能清理该临时文件。",
-                    new AggregateException(validationFailure, cleanupFailure));
-            }
-            throw;
-        }
-        await AtomicFile.DeleteAsync(candidatePath, CancellationToken.None);
-    }
+        CancellationToken cancellationToken) =>
+        _validation.ValidateCandidateBytesAsync(bytes, extension.ToLowerInvariant(), cancellationToken);
 
     private async Task<ConfigurationProfile> CommitProfileAsync(
         byte[] bytes, ConfigurationProfile profile, CancellationToken cancellationToken)
