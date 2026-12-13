@@ -343,8 +343,8 @@ public sealed partial class ClashTrayRuntime : IAsyncDisposable
 
     private AppSnapshot ComposeAppSnapshot(RuntimeSnapshot snapshot)
     {
-        (IReadOnlyList<EndpointDescriptor> endpoints, EndpointSessionStatusEventArgs status, EndpointSession? session) = _endpointCatalog.CaptureSelection();
-        AppSnapshot local = RuntimeSnapshotAdapter.ProjectCatalog(snapshot, _settings, endpoints, ControllerGeneration);
+        (SnapshotEndpointCatalog catalog, EndpointSessionStatusEventArgs status, EndpointSession? session) = _endpointCatalog.CaptureSelection();
+        AppSnapshot local = RuntimeSnapshotAdapter.ProjectCatalog(snapshot, _settings, catalog, ControllerGeneration);
         return AppSnapshotComposer.WithActiveController(local, _remoteRefresh.BuildActiveControllerSnapshot(status, session));
     }
 

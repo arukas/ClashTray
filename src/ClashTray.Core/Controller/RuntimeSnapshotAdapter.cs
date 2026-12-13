@@ -51,20 +51,15 @@ public static class RuntimeSnapshotAdapter
         ArgumentNullException.ThrowIfNull(snapshot);
         ArgumentNullException.ThrowIfNull(settings);
 
-        EndpointDescriptor localEndpoint = new(
-            EndpointId.Local,
-            EndpointKind.Local,
-            EndpointId.Local.Value,
-            new Uri($"http://127.0.0.1:{localControllerPort ?? settings.ControllerPort}/"),
-            EndpointTransportSecurity.Loopback);
-
-        return ProjectCatalog(snapshot, settings, BuildEndpointList(localEndpoint, endpoints).AsReadOnly(), controllerGeneration, lastConfirmedAt);
+        SnapshotEndpointCatalog catalog = SnapshotEndpointCatalog.Create(localControllerPort ?? settings.ControllerPort, endpoints ?? []);
+        return ProjectCatalog(snapshot, settings, catalog, controllerGeneration, lastConfirmedAt);
     }
 
-    // Both callers supply a validated catalog with the current loopback endpoint in slot zero.
     internal static AppSnapshot ProjectCatalog(RuntimeSnapshot snapshot, AppSettings settings,
-        IReadOnlyList<EndpointDescriptor> endpoints, long controllerGeneration, DateTimeOffset? lastConfirmedAt = null)
+        SnapshotEndpointCatalog catalog, long controllerGeneration, DateTimeOffset? lastConfirmedAt = null)
     {
+        ArgumentNullException.ThrowIfNull(catalog);
+
         EndpointSessionState sessionState = snapshot.Core.State switch
         {
             CoreState.Validating or CoreState.Starting or CoreState.Restarting => EndpointSessionState.Connecting,
@@ -90,7 +85,7 @@ public static class RuntimeSnapshotAdapter
             snapshot.SubscriptionSchedules);
 
         ControllerSessionSnapshot controller = new(
-            endpoints[0],
+            catalog.Local,
             sessionState,
             controllerGeneration,
             lastConfirmedAt,
@@ -110,7 +105,7 @@ public static class RuntimeSnapshotAdapter
         return new AppSnapshot(
             localDevice,
             controller,
-            endpoints,
+            catalog,
             settings.Language,
             settings.Theme,
             snapshot.ErrorMessage);
@@ -131,61 +126,5 @@ public static class RuntimeSnapshotAdapter
         };
 
         return MihomoControllerSnapshotData.InitialStatus(state, error: controller.ErrorMessage);
-    }
-
-    private static List<EndpointDescriptor> BuildEndpointList(
-        EndpointDescriptor localEndpoint,
-        IReadOnlyList<EndpointDescriptor>? endpoints)
-    {
-        List<EndpointDescriptor> result = [localEndpoint];
-        HashSet<EndpointId> ids = [EndpointId.Local];
-        if (endpoints is null)
-        {
-            return result;
-        }
-
-        foreach (EndpointDescriptor endpoint in endpoints)
-        {
-            ArgumentNullException.ThrowIfNull(endpoint);
-            if (endpoint.Id == EndpointId.Local)
-            {
-                continue;
-            }
-
-            if (endpoint.Kind != EndpointKind.Remote)
-            {
-                throw new ArgumentException(
-                    "Snapshot endpoint summaries may contain remote endpoints only.",
-                    nameof(endpoints));
-            }
-
-            Uri normalizedBaseUri = EndpointUriNormalizer.NormalizeBaseUri(
-                endpoint.BaseUri,
-                endpoint.Security == EndpointTransportSecurity.HttpExplicitlyConfirmed);
-            bool isHttps = normalizedBaseUri.Scheme.Equals(
-                Uri.UriSchemeHttps,
-                StringComparison.OrdinalIgnoreCase);
-            EndpointTransportSecurity expectedSecurity = isHttps
-                ? EndpointTransportSecurity.HttpsSystemTrust
-                : EndpointTransportSecurity.HttpExplicitlyConfirmed;
-            if (endpoint.Security != EndpointTransportSecurity.HttpsCustomCertificate
-                && endpoint.Security != expectedSecurity)
-            {
-                throw new ArgumentException(
-                    "Snapshot endpoint security does not match its URI.",
-                    nameof(endpoints));
-            }
-
-            if (!ids.Add(endpoint.Id))
-            {
-                throw new ArgumentException(
-                    "Snapshot endpoint IDs must be unique.",
-                    nameof(endpoints));
-            }
-
-            result.Add(endpoint with { BaseUri = normalizedBaseUri });
-        }
-
-        return result;
     }
 }

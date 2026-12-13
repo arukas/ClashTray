@@ -1,4 +1,3 @@
-using System.Collections.ObjectModel;
 using ClashTray.Contracts;
 
 namespace ClashTray.Core;
@@ -22,7 +21,7 @@ internal sealed class EndpointCatalogCoordinator
     private readonly Action _publish;
     private readonly object _catalogGate = new();
     private EndpointStoreLoadResult _saved = new([], EndpointStoreLoadStatus.FirstRun, false, null);
-    private ReadOnlyCollection<EndpointDescriptor>? _endpoints;
+    private SnapshotEndpointCatalog? _endpoints;
     private readonly EndpointCredentialCleanup _cleanup;
 
     public EndpointCatalogCoordinator(
@@ -71,7 +70,7 @@ internal sealed class EndpointCatalogCoordinator
     internal EndpointStoreLoadStatus StoreStatus { get { lock (_catalogGate) { return _saved.Status; } } }
     internal string? StoreMessage { get { lock (_catalogGate) { return _saved.Message; } } }
 
-    internal (IReadOnlyList<EndpointDescriptor> Endpoints, EndpointSessionStatusEventArgs Status, EndpointSession? Session) CaptureSelection()
+    internal (SnapshotEndpointCatalog Endpoints, EndpointSessionStatusEventArgs Status, EndpointSession? Session) CaptureSelection()
     {
         lock (_catalogGate)
         {
@@ -80,13 +79,12 @@ internal sealed class EndpointCatalogCoordinator
         }
     }
 
-    private ReadOnlyCollection<EndpointDescriptor> GetEndpointsUnderLock()
+    private SnapshotEndpointCatalog GetEndpointsUnderLock()
     {
         int port = _localControllerPortAccessor();
-        if (_endpoints is null || _endpoints[0].BaseUri.Port != port)
+        if (_endpoints is null || _endpoints.Local.BaseUri.Port != port)
         {
-            EndpointDescriptor[] descriptors = [ControllerEndpointFactory.CreateLocal(port), .. _saved.Endpoints.Select(row => row.Descriptor)];
-            _endpoints = Array.AsReadOnly(descriptors);
+            _endpoints = SnapshotEndpointCatalog.Create(port, _saved.Endpoints.Select(row => row.Descriptor));
         }
         return _endpoints;
     }

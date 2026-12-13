@@ -252,16 +252,31 @@ public sealed class OperationAdmissionTests
     public async Task CleanupOwnershipWaitsForAdmittedOperationAndRejectsNewWork()
     {
         using OperationGate gate = new();
-        await gate.WaitAsync();
+        using OperationGate.Lease active = await gate.AcquireAsync();
         gate.BeginQuiescing();
 
-        Task cleanupOwnership = gate.WaitForCleanupOwnershipAsync();
-        Assert.IsFalse(cleanupOwnership.IsCompleted);
+        Task<OperationGate.Lease> pending = gate.AcquireCleanupOwnershipAsync();
+        Assert.IsFalse(pending.IsCompleted);
+        active.Dispose();
+        using OperationGate.Lease cleanup = await pending.WaitAsync(TimeSpan.FromSeconds(2));
+        await Assert.ThrowsExactlyAsync<RuntimeQuiescingException>(() => gate.AcquireAsync());
+        Assert.IsNull(gate.TryAcquire());
+    }
 
-        gate.Exit();
-        await cleanupOwnership.WaitAsync(TimeSpan.FromSeconds(2));
-        await Assert.ThrowsExactlyAsync<RuntimeQuiescingException>(() => gate.WaitAsync());
-        gate.Exit();
+    [TestMethod]
+    public async Task DisposingAnOldLeaseTwiceNeverReleasesItsSuccessor()
+    {
+        using OperationGate gate = new();
+        await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => gate.AcquireCleanupOwnershipAsync());
+        using OperationGate.Lease first = await gate.AcquireAsync();
+        first.Dispose();
+        using OperationGate.Lease? second = gate.TryAcquire();
+        Assert.IsNotNull(second);
+        first.Dispose();
+        Assert.IsNull(gate.TryAcquire());
+        second.Dispose();
+        using OperationGate.Lease? third = gate.TryAcquire();
+        Assert.IsNotNull(third);
     }
 
     [TestMethod]

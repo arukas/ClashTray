@@ -37,7 +37,7 @@ internal sealed class OperationGate : IDisposable
         }
     }
 
-    public async Task WaitAsync(CancellationToken cancellationToken = default)
+    public async Task<Lease> AcquireAsync(CancellationToken cancellationToken = default)
     {
         ThrowIfDisposed();
         ThrowIfQuiescing();
@@ -73,9 +73,10 @@ internal sealed class OperationGate : IDisposable
         }
 
         Interlocked.Increment(ref _activeCount);
+        return new Lease(this, isShared: false);
     }
 
-    public bool TryEnter()
+    public Lease? TryAcquire()
     {
         ThrowIfDisposed();
         lock (_stateGate)
@@ -85,28 +86,28 @@ internal sealed class OperationGate : IDisposable
                 || _writerActive
                 || _activeReaders != 0)
             {
-                return false;
+                return null;
             }
 
             if (!_semaphore.Wait(0))
             {
-                return false;
+                return null;
             }
 
             if (IsQuiescing)
             {
                 _semaphore.Release();
-                return false;
+                return null;
             }
 
             _writerActive = true;
         }
 
         Interlocked.Increment(ref _activeCount);
-        return true;
+        return new Lease(this, isShared: false);
     }
 
-    public void Exit()
+    private void Exit()
     {
         ThrowIfDisposed();
         lock (_stateGate)
@@ -177,31 +178,17 @@ internal sealed class OperationGate : IDisposable
         return idleTask.WaitAsync(timeout, cancellationToken);
     }
 
-    /// <summary>
-    /// Acquires the mutation lane for shutdown cleanup after quiescing has
-    /// started. Unlike <see cref="WaitAsync"/>, this admission is reserved for
-    /// the cleanup owner and therefore deliberately ignores the quiescing flag.
-    /// The caller must release the ownership with <see cref="Exit"/>.
-    /// </summary>
-    public async Task WaitForCleanupOwnershipAsync(
+    public async Task<Lease> AcquireCleanupOwnershipAsync(
         TimeSpan timeout,
         CancellationToken cancellationToken = default)
     {
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(timeout, TimeSpan.Zero);
-        ThrowIfDisposed();
-        if (!IsQuiescing)
-        {
-            throw new InvalidOperationException("Cleanup ownership is available only after quiescing begins.");
-        }
-
         using CancellationTokenSource timeoutSource = new(timeout);
         using CancellationTokenSource linkedCancellation = CancellationTokenSource.CreateLinkedTokenSource(
-            cancellationToken,
-            timeoutSource.Token);
+            cancellationToken, timeoutSource.Token);
         try
         {
-            await _semaphore.WaitAsync(linkedCancellation.Token).ConfigureAwait(false);
-            await CompleteCleanupAdmissionAsync(linkedCancellation.Token).ConfigureAwait(false);
+            return await AcquireCleanupOwnershipAsync(linkedCancellation.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (
             timeoutSource.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
@@ -210,7 +197,7 @@ internal sealed class OperationGate : IDisposable
         }
     }
 
-    public async Task WaitForCleanupOwnershipAsync(CancellationToken cancellationToken = default)
+    public async Task<Lease> AcquireCleanupOwnershipAsync(CancellationToken cancellationToken = default)
     {
         ThrowIfDisposed();
         if (!IsQuiescing)
@@ -220,36 +207,6 @@ internal sealed class OperationGate : IDisposable
 
         await _semaphore.WaitAsync(cancellationToken).ConfigureAwait(false);
         await CompleteCleanupAdmissionAsync(cancellationToken).ConfigureAwait(false);
-    }
-
-    /// <summary>
-    /// Acquires the mutation lane exclusively and returns a lease that releases
-    /// it on disposal. Ownership is lexical: holders pass the lease down the
-    /// call chain instead of tracking a boolean flag.
-    /// </summary>
-    public async Task<Lease> AcquireAsync(CancellationToken cancellationToken = default)
-    {
-        await WaitAsync(cancellationToken).ConfigureAwait(false);
-        return new Lease(this, isShared: false);
-    }
-
-    /// <summary>
-    /// Non-blocking variant of <see cref="AcquireAsync"/>; returns <see langword="null"/>
-    /// when the lane is busy or quiescing instead of waiting.
-    /// </summary>
-    public Lease? TryAcquire() => TryEnter() ? new Lease(this, isShared: false) : null;
-
-    public async Task<Lease> AcquireCleanupOwnershipAsync(
-        TimeSpan timeout,
-        CancellationToken cancellationToken = default)
-    {
-        await WaitForCleanupOwnershipAsync(timeout, cancellationToken).ConfigureAwait(false);
-        return new Lease(this, isShared: false);
-    }
-
-    public async Task<Lease> AcquireCleanupOwnershipAsync(CancellationToken cancellationToken = default)
-    {
-        await WaitForCleanupOwnershipAsync(cancellationToken).ConfigureAwait(false);
         return new Lease(this, isShared: false);
     }
 

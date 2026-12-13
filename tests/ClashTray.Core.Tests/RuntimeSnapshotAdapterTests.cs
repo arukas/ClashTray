@@ -179,6 +179,47 @@ public sealed class RuntimeSnapshotAdapterTests
                 EndpointTransportSecurity.Loopback)]));
     }
 
+    [TestMethod]
+    public void CatalogRejectsInvalidPortsAndRemoteSummaries()
+    {
+        EndpointDescriptor remote = EndpointUriNormalizer.CreateRemoteDescriptor(
+            new EndpointId("office"), "Office", new Uri("https://office.example.test"));
+
+        Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => SnapshotEndpointCatalog.Create(0, []));
+        Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => SnapshotEndpointCatalog.Create(65536, []));
+        Assert.ThrowsExactly<ArgumentNullException>(() => SnapshotEndpointCatalog.Create(9090, [null!]));
+        Assert.ThrowsExactly<ArgumentException>(() => SnapshotEndpointCatalog.Create(9090,
+            [remote with { Security = EndpointTransportSecurity.HttpExplicitlyConfirmed }]));
+        Assert.ThrowsExactly<InvalidOperationException>(() => SnapshotEndpointCatalog.Create(9090,
+            [remote with { BaseUri = new Uri("http://office.example.test/") }]));
+        Assert.ThrowsExactly<UriFormatException>(() => SnapshotEndpointCatalog.Create(9090,
+            [remote with { BaseUri = new Uri("https://office.example.test/path") }]));
+    }
+
+    [TestMethod]
+    public void ProjectionReusesReadOnlyCatalogIsolatedFromInputChanges()
+    {
+        EndpointDescriptor remote = EndpointUriNormalizer.CreateRemoteDescriptor(
+            new EndpointId("office"), "Office", new Uri("https://office.example.test")) with
+        {
+            Security = EndpointTransportSecurity.HttpsCustomCertificate,
+            IsEnabled = false
+        };
+        EndpointDescriptor[] input = [remote];
+        SnapshotEndpointCatalog catalog = SnapshotEndpointCatalog.Create(9191, input);
+        input[0] = catalog.Local;
+
+        RuntimeSnapshot snapshot = CreateSnapshot(MihomoControllerSnapshotData.InitialStatus(CoreState.Stopped), []);
+        AppSnapshot projected = RuntimeSnapshotAdapter.ProjectCatalog(snapshot, new AppSettings(), catalog, 1);
+
+        Assert.AreSame(catalog.Local, projected.ActiveController.Endpoint);
+        Assert.AreEqual(9191, catalog.Local.BaseUri.Port);
+        Assert.AreSame(catalog, projected.Endpoints);
+        Assert.AreSame(remote, projected.Endpoints[1]);
+        IList<EndpointDescriptor> alias = (IList<EndpointDescriptor>)projected.Endpoints;
+        Assert.ThrowsExactly<NotSupportedException>(() => alias[0] = remote);
+    }
+
     private static RuntimeSnapshot CreateSnapshot(
         CoreStatus core,
         IReadOnlyList<ConfigurationProfile> configurations,

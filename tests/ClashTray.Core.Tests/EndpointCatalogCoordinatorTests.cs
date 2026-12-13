@@ -108,7 +108,7 @@ public sealed class EndpointCatalogCoordinatorTests
         IReadOnlyList<EndpointDescriptor> first = catalog.Endpoints;
         Assert.AreSame(first, catalog.CaptureSelection().Endpoints);
         port = 19090;
-        IReadOnlyList<EndpointDescriptor> rebound = catalog.CaptureSelection().Endpoints;
+        SnapshotEndpointCatalog rebound = catalog.CaptureSelection().Endpoints;
         Assert.AreEqual(9090, first[0].BaseUri.Port);
         Assert.AreEqual(port, rebound[0].BaseUri.Port);
         Assert.AreEqual(first[1], rebound[1]);
