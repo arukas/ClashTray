@@ -182,6 +182,68 @@ public sealed class RuntimeConcurrencyTests
     }
 
     [TestMethod]
+    public async Task PageDemandChangesCannotCommitOrWaitOnBlockedRuntimeWrites()
+    {
+        foreach (string operation in new[] { "reload", "delete", "install" })
+        {
+            await using TestFixtureDirectory fixture = new();
+            AppPaths paths = new(Path.Combine(fixture.Root, "local"), Path.Combine(fixture.Root, "program"));
+            BlockingInstallService service = new();
+            BlockingSettingsStore settings = new(new());
+            BlockingCandidateValidator validator = new();
+            await using ClashTrayRuntime runtime = RuntimeTestBuilder.Create(paths, null, service, settings,
+                new FakeSystemProxyController(SystemProxyState.Off), validator);
+            await runtime.ImportLocalConfigurationAsync(await RuntimeTestHelpers.WriteConfigAsync(fixture.Root, "sample.yaml"));
+            ConfigurationProfile profile = runtime.Snapshot.Configurations.Single(item => item.IsActive);
+            TimeSpan limit = TimeSpan.FromSeconds(4);
+            Task write;
+            Task entered;
+            switch (operation)
+            {
+                case "reload":
+                    validator.BlockNextValidation();
+                    entered = validator.ValidationEntered.Task;
+                    write = runtime.ReloadConfigurationAsync(profile);
+                    break;
+                case "delete":
+                    settings.BlockNextSave();
+                    entered = settings.SaveEntered.Task;
+                    write = runtime.DeleteConfigurationAsync(profile);
+                    break;
+                default:
+                    entered = service.InstallEntered.Task;
+                    write = runtime.InstallCoreUpdateAsync(new CoreUpdateManifest("v1.19.30",
+                        new Uri("https://github.com/MetaCubeX/mihomo/releases/download/v1.19.30/mihomo-windows-amd64-v1.19.30.zip"),
+                        new string('0', 64)));
+                    break;
+            }
+            try
+            {
+                await entered.WaitAsync(limit);
+                foreach (ControllerPanelPage page in Enum.GetValues<ControllerPanelPage>())
+                {
+                    foreach (bool visible in new[] { false, true })
+                    {
+                        runtime.SetPanelRefreshContext(visible, page);
+                        await Task.WhenAll(runtime.RefreshPanelDataAsync(), runtime.RefreshDataAsync()).WaitAsync(limit);
+                        Assert.IsFalse(write.IsCompleted, $"{operation} {page} {visible}");
+                        Assert.AreEqual(profile.Id, runtime.Snapshot.Configurations.Single(item => item.IsActive).Id);
+                    }
+                }
+            }
+            finally
+            {
+                validator.ReleaseValidation();
+                settings.ReleaseSave();
+                service.ReleaseInstall();
+                await write.WaitAsync(limit);
+            }
+            Assert.AreEqual(operation == "delete" ? 0 : 1, runtime.Snapshot.Configurations.Count);
+            Assert.AreEqual(operation == "install" ? 1 : 0, service.InstallRequestCount);
+        }
+    }
+
+    [TestMethod]
     public async Task CoreUpdateRejectsUnapprovedReleaseBeforeCallingService()
     {
         await using TestFixtureDirectory fixtureDirectory = new();
