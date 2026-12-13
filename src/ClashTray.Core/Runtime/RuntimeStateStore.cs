@@ -36,14 +36,7 @@ internal sealed class RuntimeStateStore
         ArgumentNullException.ThrowIfNull(reducer);
         lock (_gate)
         {
-            RuntimeSnapshot next = Normalize(reducer(_snapshot));
-            if (ReferenceEquals(next, _snapshot))
-            {
-                return _revision;
-            }
-
-            _snapshot = next;
-            return ++_revision;
+            return CommitLocked(reducer(_snapshot));
         }
     }
 
@@ -61,15 +54,7 @@ internal sealed class RuntimeStateStore
                 return false;
             }
 
-            RuntimeSnapshot next = Normalize(reducer(_snapshot));
-            if (ReferenceEquals(next, _snapshot))
-            {
-                committedRevision = _revision;
-                return true;
-            }
-
-            _snapshot = next;
-            committedRevision = ++_revision;
+            committedRevision = CommitLocked(reducer(_snapshot));
             return true;
         }
     }
@@ -89,17 +74,21 @@ internal sealed class RuntimeStateStore
                 return false;
             }
 
-            RuntimeSnapshot next = Normalize(reducer(_snapshot));
-            if (ReferenceEquals(next, _snapshot))
-            {
-                committedRevision = _revision;
-                return true;
-            }
-
-            _snapshot = next;
-            committedRevision = ++_revision;
+            committedRevision = CommitLocked(reducer(_snapshot));
             return true;
         }
+    }
+
+    private long CommitLocked(RuntimeSnapshot candidate)
+    {
+        RuntimeSnapshot next = Normalize(candidate);
+        if (!ReferenceEquals(next, _snapshot))
+        {
+            _snapshot = next;
+            _revision++;
+        }
+
+        return _revision;
     }
 
     private static RuntimeSnapshot Normalize(RuntimeSnapshot snapshot)
