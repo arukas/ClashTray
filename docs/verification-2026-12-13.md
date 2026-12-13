@@ -90,3 +90,4 @@
 - 按代理节点、规则列表与配置对话框拆分回放｜Debug x64 全方案构建通过，隔离 WinUI 回放退出 0，顶层 23 个 JSON 均可解析，无 failure.log。
 - 连接与日志独立执行回放，共用时间基准并保留原汇总报告｜Debug x64 全方案构建通过，隔离 WinUI 回放退出 0，顶层 23 个 JSON 均可解析，无 failure.log。
 - 连接和日志纯行模型归入 Presentation，保留原绑定命名空间｜Debug x64 全方案构建通过，隔离 WinUI 回放退出 0，顶层 23 个 JSON 均可解析，无 failure.log。
+- RuntimeEndpointTests｜原文件保留选择与代际隔离，拆出目录一致性、远程快照及会话替身。Release x64 62/62 与基线逐例一致，发现比对初因换行、编码和表情转义失败，校准临时比对后 Core 1460 项全部一致。
