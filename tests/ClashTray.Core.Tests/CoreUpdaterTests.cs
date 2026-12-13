@@ -210,9 +210,17 @@ public sealed class CoreUpdaterTests
             using HttpClient httpClient = new HttpClient(handler, disposeHandler: false);
             using CoreUpdater updater = new CoreUpdater(paths, httpClient, null, new FixtureUpdatePermissions());
 
-            await Assert.ThrowsExactlyAsync<InvalidDataException>(() => updater.DownloadAndInstallAsync(
-                CreateManifest([])));
-            Assert.IsFalse(File.Exists(paths.ManagedCoreExecutable));
+            const long limit = 128L * 1024 * 1024;
+            foreach (long length in new[] { limit - 1, limit, limit + 1, (long)int.MaxValue + 1, long.MaxValue })
+            {
+                handler.DeclaredLength = length;
+                handler.BodyRead = false;
+                await Assert.ThrowsExactlyAsync<InvalidDataException>(() => updater.DownloadAndInstallAsync(CreateManifest([])));
+                // The tiny malformed body must reach checksum verification only for admissible lengths.
+                Assert.AreEqual(length <= limit, handler.BodyRead, $"Content-Length={length}");
+                Assert.IsFalse(File.Exists(paths.ManagedCoreExecutable));
+                Assert.IsFalse(File.Exists(paths.ManagedCoreMetadata));
+            }
         });
     }
 
@@ -672,10 +680,22 @@ public sealed class CoreUpdaterTests
 
     private sealed class OversizedArchiveHandler : HttpMessageHandler
     {
+        public long DeclaredLength { get; set; }
+        public bool BodyRead { get; set; }
+
+        private sealed class ProbeStream(OversizedArchiveHandler owner) : MemoryStream([0])
+        {
+            public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+            {
+                owner.BodyRead = true;
+                return base.ReadAsync(buffer, cancellationToken);
+            }
+        }
+
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
-            ByteArrayContent content = new ByteArrayContent([0]);
-            content.Headers.ContentLength = 128L * 1024 * 1024 + 1;
+            StreamContent content = new(new ProbeStream(this));
+            content.Headers.ContentLength = DeclaredLength;
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = content
