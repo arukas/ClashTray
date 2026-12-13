@@ -102,7 +102,7 @@
 | `f81d7ba` | 性质 | `SavingUnknownFieldsEitherRoundTripsOrLeavesTheReadableOriginalIntact` | 扩展字段大小邻域，可读往返或拒绝且保留旧文件 |
 | `542585b` | 外部 | — | WinUI 待验，核心停止时三个本机模式命令均显示错误提示 |
 | `95126f4` | 性质 | `FirstRepresentableMetricWinsIncludingZero` | 指标别名与取值组合，首个可表示值胜出，包括零 |
-| `4b3ffc3` | 矩阵 | `FailureAfterStagingPreservesTheOriginalAndRemovesOnlyItsOwnTemporaryFile` | 三种配置路径交叉取消或提交失败，保留原件及无关临时文件，仅移除自身暂存 |
+| `4b3ffc3` | 本轮性质 | `FailureAfterStagingPreservesTheOriginalAndRemovesOnlyItsOwnTemporaryFile` | 三种配置路径交叉取消或提交失败及普通、GUID 暂存文件的四种子集，只删除自身暂存，原件及其他暂存内容不变 |
 | `67c7aaa` | 性质 | `CopiedOrMismatchedProfileMetadataCannotReplaceAnotherProfile` | 复制或错配的元数据标识，不能替换其他配置 |
 | `431b00e` | 本轮性质 | `StoppedCoreRejectsBothTunDirectionsAcrossPayloadBoundaries` | TUN 双方向、端口边界、启用位及密钥，非法载荷和无核心分别拒绝 |
 | `a4176ff` | 本轮性质 | `CoreUpdaterRejectsOversizedArchiveBeforeDownloadingBody` | 128 MiB 邻域与整数极值，超长声明不得读取正文，不安装核心或元数据 |

@@ -15,15 +15,25 @@ public sealed class RuntimeConfigTemporaryFileTests
     [DataRow("candidate", true)]
     public async Task FailureAfterStagingPreservesTheOriginalAndRemovesOnlyItsOwnTemporaryFile(string variant, bool cancel)
     {
+        for (int mask = 0; mask < 4; mask++)
+        {
+            await VerifyStagingFailureAsync(variant, cancel, mask);
+        }
+    }
+
+    private static async Task VerifyStagingFailureAsync(string variant, bool cancel, int mask)
+    {
         string root = TestFixtureDirectory.Create();
         await TestFixtureDirectory.RunAsync(root, async () =>
         {
             string source = Path.Combine(root, "input.yaml");
             string runtime = Path.Combine(root, "runtime.yaml");
-            string unrelated = runtime + ".someone-else.tmp";
+            List<string> preserved = [];
+            if ((mask & 1) != 0) { preserved.Add(runtime + ".someone-else.tmp"); }
+            if ((mask & 2) != 0) { preserved.Add($"{runtime}.{Guid.NewGuid():N}.tmp"); }
             await File.WriteAllTextAsync(source, "mode: direct\nrules: []");
             await File.WriteAllTextAsync(runtime, "previous");
-            await File.WriteAllTextAsync(unrelated, "keep");
+            foreach (string file in preserved) { await File.WriteAllTextAsync(file, Path.GetFileName(file)); }
             using CancellationTokenSource lifetime = new();
             using FileStream reader = File.OpenRead(runtime);
             Task<string> write = variant switch
@@ -35,7 +45,7 @@ public sealed class RuntimeConfigTemporaryFileTests
             if (cancel)
             {
                 using CancellationTokenSource deadline = new(TimeSpan.FromSeconds(5));
-                while (Directory.GetFiles(root, "runtime.yaml.*.tmp").Length == 1 && !write.IsCompleted)
+                while (Directory.GetFiles(root, "runtime.yaml.*.tmp").Length == preserved.Count && !write.IsCompleted)
                 {
                     await Task.Delay(1, deadline.Token);
                 }
@@ -50,7 +60,8 @@ public sealed class RuntimeConfigTemporaryFileTests
 
             Assert.AreEqual("previous", await File.ReadAllTextAsync(runtime));
             Assert.AreEqual("mode: direct\nrules: []", await File.ReadAllTextAsync(source));
-            CollectionAssert.AreEqual(new[] { unrelated }, Directory.GetFiles(root, "*.tmp"));
+            CollectionAssert.AreEquivalent(preserved, Directory.GetFiles(root, "*.tmp"));
+            foreach (string file in preserved) { Assert.AreEqual(Path.GetFileName(file), await File.ReadAllTextAsync(file)); }
         }, () => TestFixtureDirectory.DeleteAsync(root));
     }
 }
