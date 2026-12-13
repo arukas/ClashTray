@@ -4,6 +4,12 @@ using System.Text;
 using ClashTray.Contracts;
 using ClashTray.Core;
 
+if (args.Contains("--state-updates", StringComparer.Ordinal))
+{
+    ClashTray.PerformanceHarness.RefreshPathBenchmark.RunStateUpdates();
+    return;
+}
+
 if (args.Contains("--endpoint-rows", StringComparer.Ordinal))
 {
     ClashTray.PerformanceHarness.RefreshPathBenchmark.RunEndpointRows();

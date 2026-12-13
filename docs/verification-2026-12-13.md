@@ -22,3 +22,4 @@
 - 测试绑定共用构造，关闭模拟保持全就绪，控制器绑定按端口判断。Release x64 RuntimeDispose|RuntimeStateCore|RuntimeEndpoint|Shutdown|Binding|RuntimeRecovery 通过 175 项，8 行窗口重复 56 行。
 - 拆出订阅导入与刷新，共用订阅锁、关联取消、前置恢复、失败事件和调度通知，下载仍在全局操作锁外。Release x64 Subscription|ConfigurationSwitch|ConfigurationRecovery 通过 150 项，8 行窗口重复 47 行。
 - TUN 关闭确认共用超时、取消、收敛等待与错误处理，主动关闭先写，重启后只读并检查健康。Release x64 集成 TunTransactionCoordinatorTests 通过 11 项，原脚本 8 行窗口重复 35 行，较 98 行减少 63 行。
+- 状态基线｜复用 Measure，Release x64、DOTNET_TieredCompilation=0、`--state-updates` 三进程各指标取中位数，真实 Update 翻转 TUN，每次核返回修订，测前后核完整快照和修订。下列各版依次为无错、单短错、双脱敏 URL、双 16 资源、仅换顶层并保留长错、两侧交替新密钥，单位为中位 ns/p95 ns/B 每次。原版校验通过，44.0/60.9/144、217.0/222.8/144、1051.7/1062.3/912、7225.5/7398.0/14544、4006.9/4050.5/7920、982.7/994.7/1152。

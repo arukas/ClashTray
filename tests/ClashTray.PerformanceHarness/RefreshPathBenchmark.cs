@@ -7,6 +7,71 @@ namespace ClashTray.PerformanceHarness;
 
 internal static class RefreshPathBenchmark
 {
+    internal static void RunStateUpdates()
+    {
+        const string url = "https://example.test/config?token=fixture-private";
+        const string masked = "https://example.test/config?[已隐藏]";
+        string resources = string.Join(' ', Enumerable.Range(0, 16).Select(i => $"https://node{i}.test/config?token=key{i}"));
+        string redacted = string.Join(' ', Enumerable.Range(0, 16).Select(i => $"https://node{i}.test/config?[已隐藏]"));
+        RunCase("none", null, null);
+        RunCase("short", "Timeout", null);
+        RunCase("urls", url, url);
+        RunCase("resources", resources, resources);
+        RunCase("replace-one", url, resources, replaceOne: true);
+        RunCase("replace-both", url, url, replaceOne: true, replaceBoth: true);
+
+        void RunCase(string name, string? error, string? coreError, bool replaceOne = false, bool replaceBoth = false)
+        {
+            RuntimeSnapshot initial = new(new(CoreState.Stopped, null, null, ProxyMode.Rule, 0, 0, 0, 0, 0, 0, coreError),
+                SystemProxyState.Off, TunState.Off, SubscriptionState.Idle, [], [], [], [], [], [], [], [], error);
+            RuntimeStateStore store = new(initial);
+            RuntimeSnapshot expected = initial with
+            {
+                ErrorMessage = Mask(error),
+                Core = initial.Core with { ErrorMessage = Mask(coreError) }
+            };
+            Validate(expected, 0);
+            long calls = 0;
+            Func<RuntimeSnapshot, RuntimeSnapshot> reducer = Reduce;
+            Measure("state/" + name, 64, () => store.Update(reducer) == ++calls ? 1 : 0, expected: 1);
+            bool on = calls % 2 != 0;
+            Validate(expected with
+            {
+                Tun = on ? TunState.On : TunState.Off,
+                ErrorMessage = replaceOne ? Mask(NewError(on)) : expected.ErrorMessage,
+                Core = replaceBoth ? expected.Core with { ErrorMessage = Mask(NewError(!on)) } : expected.Core
+            }, calls);
+
+            RuntimeSnapshot Reduce(RuntimeSnapshot current)
+            {
+                bool enable = current.Tun == TunState.Off;
+                return current with
+                {
+                    Tun = enable ? TunState.On : TunState.Off,
+                    ErrorMessage = replaceOne ? NewError(enable) : current.ErrorMessage,
+                    Core = replaceBoth ? current.Core with { ErrorMessage = NewError(!enable) } : current.Core
+                };
+            }
+
+            void Validate(RuntimeSnapshot snapshot, long revision)
+            {
+                if (store.Snapshot != snapshot || store.Revision != revision)
+                {
+                    throw new InvalidOperationException($"Unexpected snapshot or revision for {name}.");
+                }
+            }
+        }
+
+        static string NewError(bool on) => on ? "https://a.test/?token=new-a" : "https://b.test/?token=new-b";
+        string? Mask(string? value) => value == resources ? redacted : value switch
+        {
+            url => masked,
+            "https://a.test/?token=new-a" => "https://a.test/?[已隐藏]",
+            "https://b.test/?token=new-b" => "https://b.test/?[已隐藏]",
+            _ => value
+        };
+    }
+
     internal static void RunControllerRefresh()
     {
         using MetricHandler handler = new();
