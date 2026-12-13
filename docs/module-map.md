@@ -1,6 +1,21 @@
 # 模块与依赖边界
 
-适用本轮结构优化及 0.3.6 alpha。保持原命名空间，目录表达职责，程序集表达依赖方向。
+## 按问题找入口
+
+表中路径从 `src` 开始。先看负责决策的文件，再沿右列找到执行读写或渲染的位置。
+
+| 要查什么 | 从哪里看 | 配合文件的职责 |
+|---|---|---|
+| 点击托盘与刷新面板 | [桌面命令](../src/ClashTray.App/Shell/App.DesktopCommands.cs) | [快照派发](../src/ClashTray.App/Shell/App.SnapshotDispatch.cs) 合并更新，[窗口导航](../src/ClashTray.App/Shell/MainWindow.Navigation.cs) 决定页面何时创建 |
+| 行内容与筛选 | [连接页](../src/ClashTray.App/Pages/ConnectionsPage.xaml.cs)、[日志页](../src/ClashTray.App/Pages/LogsPage.xaml.cs) | [连接行](../src/ClashTray.Presentation/Panel/ConnectionRowViewModel.cs) 和 [日志行](../src/ClashTray.Presentation/Panel/LogRowViewModel.cs) 处理展示值，保留原 XAML 命名空间 |
+| 配置导入和订阅恢复 | [订阅操作](../src/ClashTray.Core/Runtime/ClashTrayRuntime.Subscriptions.cs) | [候选校验](../src/ClashTray.Core/Configurations/ConfigurationCandidateValidation.cs) 检查内容，[元数据存储](../src/ClashTray.Core/Configurations/ConfigurationMetadataStore.cs) 处理地址保护和迁移 |
+| 运行配置和监听端口 | [运行文件构建](../src/ClashTray.Core/Configurations/RuntimeConfigBuilder.cs) | [TUN 重写](../src/ClashTray.Core/Configurations/TunConfigRewriter.cs) 处理块和行内映射，[监听计划](../src/ClashTray.Core/Configurations/MihomoListenerPlan.cs) 转换绑定，[端口分配](../src/ClashTray.Core/Networking/ControllerPortAllocator.cs) 处理候选选择 |
+| 流量、内存和日志 | [控制器客户端](../src/ClashTray.Core/Controller/MihomoApiClient.cs) | [指标首行](../src/ClashTray.Core/Controller/MetricRecordReader.cs) 读取完整 JSON，[进程输出](../src/ClashTray.Core/CoreManagement/MihomoOutputLineReader.cs) 按行截断和排空 |
+| 远端数据过期或重试 | [刷新协调](../src/ClashTray.Core/Controller/RemoteControllerRefreshCoordinator.cs) | [快照合成](../src/ClashTray.Core/Controller/RemoteControllerData.cs) 核对代次，[刷新失败](../src/ClashTray.Core/Controller/RemoteRefreshFailure.cs) 决定重读哪些资源，[重连退避](../src/ClashTray.Core/Endpoints/EndpointSessionBackoffPolicy.cs) 控制等待 |
+| 系统代理恢复 | [恢复判断](../src/ClashTray.Core/Networking/SystemProxyTransactionRecovery.cs) | [事务日志](../src/ClashTray.Core/Networking/SystemProxyTransactionJournalStore.cs) 保存恢复证据，[注册表访问](../src/ClashTray.Core/Networking/WindowsSystemProxyRegistry.cs) 读写原始值 |
+| 服务调用超时 | [服务客户端](../src/ClashTray.Core/ServiceClient/ServicePipeClient.cs) | [协议处理](../src/ClashTray.Core/ServiceClient/ServicePipeProtocol.cs) 核对身份和版本，[管道传输](../src/ClashTray.Core/ServiceClient/NamedPipeRequestTransport.cs) 负责连接和限时读写 |
+
+## 程序集依赖
 
 ```mermaid
 flowchart LR
@@ -48,6 +63,6 @@ Configurations 中的 ConfigurationStore 负责配置文件与元数据，Subscr
 
 五个主页面只接收由一次 AppSnapshot 生成的 PanelSnapshotContext；页面数据、可写状态、能力、身份和命令代际来自同一观察。SettingsPage 保留普通设置草稿与本机网络开关，Pages/Settings 中的 EndpointSettingsSection、ProviderSettingsSection、CoreUpdateSettingsSection、NetworkRuleSettingsSection 分别拥有自己的控件与编辑状态。各组件复用父页面的命令 runner 和页面代际，离开页面仍抑制迟到的提示；端点与 Provider 使用类型化行模型和 XAML DataTemplate。网络规则入口继续隐藏。
 
-ServiceCoreLifecycle 拥有服务子进程、控制器 API、运行绑定、进程身份和启动失败清理，返回不含 IPC 标识的 ServiceCoreStartResult。ServiceRuntimeController 保留协议/载荷反序列化、请求台账、门禁、TUN 状态与关闭确认，再将结果映射到协议 3 响应。启动和重启仍检查受管路径/参数；TUN 恢复重启通过同一个生命周期组件停止并清理会话，不新增操作锁。释放时只有已确认 TUN 安全才停止进程，传输资源始终清理。
+[服务控制器](../src/ClashTray.Service/Dispatch/ServiceRuntimeController.cs) 管理操作串行化和关闭流程。[请求分派](../src/ClashTray.Service/Dispatch/ServiceRequestDispatcher.cs) 处理请求准入和重复请求，[状态查询](../src/ClashTray.Service/Dispatch/ServiceStatusQuery.cs) 检查运行绑定和健康状态。[TUN 后端](../src/ClashTray.Service/Dispatch/ControllerTunTransactionBackend.cs) 负责控制器读写、监听错误和状态修订，[路由表读取](../src/ClashTray.Service/Tun/WindowsTunRouteTableReader.cs) 获取 Windows 原生观测。ServiceCoreLifecycle 仍管理子进程、控制器、运行绑定和启动失败清理，关闭时须先确认 TUN 安全。
 
 SnapshotPublishThrottle 的发布间隔和延时均使用可注入 TimeProvider 的单调时间，UTC 只用于日志/业务时间。节流回归使用手动时钟推进，验证突发合并、系统时间前拨/回拨、取消、故障和释放后请求，不依赖实际睡眠长度。
