@@ -33,3 +33,4 @@
 - 5b92efc｜连续拒停 3 次或 2 次且每次首探失败，防误用旧健康状态，每次核新版本探测、仅一次停止、无启动、原绑定与配置不变且无残留事务。Release x64 RuntimeRecoveryTests 18/18。
 - 459b0f8｜防未恢复先下载，刷新/重导两种先后顺序 × 两种补备份后入口，缺备份两次均无下载并保留事务，修复后下载前核旧内容及清理，完成核 ID 和新内容。首编 IDE0008，改显式类型后 Release x64 RuntimeSubscriptionRefreshTests 18/18。
 - 5cfd27c｜防 TLS 误分类与外层消息泄露，全部 HttpRequestError × 两个不同主机、路径、查询的地址，核类别、仅 TLS 给出一致握手与证书提示、无敏感标记且无配置落库。Release x64 ConfigurationStoreTests 订阅 14/14。
+- d78b960｜防 DSN 回退和作用域漂移，`pwsh -NoProfile -File tests/Test-ReleaseSentryDsn.ps1` 静态核根 env 唯一变量来源，实际工作流通过，缺失、空、常量、secret、错变量、回退、重复、大小写覆盖、嵌套、错作用域 10/10 内存变异均拒绝，未发布。
