@@ -175,7 +175,7 @@ internal sealed class TunTransactionCoordinator
         }
 
         _phase = TunOperationPhase.Recovering;
-        bool safelyDisabled = await TryConvergeDisabledAsync(cancellationToken).ConfigureAwait(false);
+        bool safelyDisabled = await TryConfirmDisabledAsync(requestDisable: true, cancellationToken).ConfigureAwait(false);
         if (!safelyDisabled)
         {
             _phase = TunOperationPhase.Unknown;
@@ -215,7 +215,7 @@ internal sealed class TunTransactionCoordinator
 
         long generationAfterRestart = _backend.CurrentGeneration;
         if (generationAfterRestart == generationBeforeRestart
-            || !await ConfirmDisabledAfterRestartAsync(cancellationToken).ConfigureAwait(false))
+            || !await TryConfirmDisabledAsync(requestDisable: false, cancellationToken).ConfigureAwait(false))
         {
             _phase = TunOperationPhase.Unknown;
             return firstAttempt with
@@ -254,7 +254,7 @@ internal sealed class TunTransactionCoordinator
         }
 
         _phase = TunOperationPhase.Recovering;
-        bool retrySafelyDisabled = await TryConvergeDisabledAsync(cancellationToken).ConfigureAwait(false);
+        bool retrySafelyDisabled = await TryConfirmDisabledAsync(requestDisable: true, cancellationToken).ConfigureAwait(false);
         _phase = retrySafelyDisabled ? TunOperationPhase.Failed : TunOperationPhase.Unknown;
         return retry with
         {
@@ -456,70 +456,19 @@ internal sealed class TunTransactionCoordinator
         "Design",
         "CA1031",
         Justification = "Recovery must treat every backend failure as an unsafe-to-confirm state.")]
-    private async Task<bool> TryConvergeDisabledAsync(CancellationToken cancellationToken)
+    private async Task<bool> TryConfirmDisabledAsync(bool requestDisable, CancellationToken cancellationToken)
     {
         using CancellationTokenSource timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(_options.TransitionTimeout);
         try
         {
-            await _backend.SetEnabledAsync(false, timeout.Token).ConfigureAwait(false);
-            TunObservation observation = await _backend.ReadAsync(timeout.Token).ConfigureAwait(false);
-            return await WaitForConvergenceAsync(
-                    enabled: false,
-                    observation.Generation,
-                    _backend.CaptureListenerErrorMarker(),
-                    observation.Configuration,
-                    timeout.Token)
-                .ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-        {
-            return false;
-        }
-        catch (OperationCanceledException)
-        {
-            throw;
-        }
-        catch (Exception exception)
-        {
-            _logger.LogWarning("TUN disable convergence failed: {Error}", ErrorSanitizer.Sanitize(exception));
-            return false;
-        }
-    }
+            if (requestDisable)
+            {
+                await _backend.SetEnabledAsync(false, timeout.Token).ConfigureAwait(false);
+            }
 
-    [System.Diagnostics.CodeAnalysis.SuppressMessage(
-        "Design",
-        "CA1031",
-        Justification = "A recovery restart failure is represented as false and never triggers a blind kill.")]
-    private async Task<bool> TryRestartWithTunDisabledAsync(CancellationToken cancellationToken)
-    {
-        try
-        {
-            return await _backend.RestartCoreWithTunDisabledAsync(cancellationToken).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException)
-        {
-            throw;
-        }
-        catch (Exception exception)
-        {
-            _logger.LogWarning("TUN recovery restart failed: {Error}", ErrorSanitizer.Sanitize(exception));
-            return false;
-        }
-    }
-
-    [System.Diagnostics.CodeAnalysis.SuppressMessage(
-        "Design",
-        "CA1031",
-        Justification = "Failure to confirm a restarted core is an explicit unknown state.")]
-    private async Task<bool> ConfirmDisabledAfterRestartAsync(CancellationToken cancellationToken)
-    {
-        using CancellationTokenSource timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(_options.TransitionTimeout);
-        try
-        {
             TunObservation observation = await _backend.ReadAsync(timeout.Token).ConfigureAwait(false);
-            if (observation.Enabled is not false || !observation.ControllerHealthy || !_backend.IsControllerHealthy)
+            if (!requestDisable && (observation.Enabled is not false || !observation.ControllerHealthy || !_backend.IsControllerHealthy))
             {
                 return false;
             }
@@ -542,7 +491,37 @@ internal sealed class TunTransactionCoordinator
         }
         catch (Exception exception)
         {
-            _logger.LogWarning("TUN post-restart confirmation failed: {Error}", ErrorSanitizer.Sanitize(exception));
+            string error = ErrorSanitizer.Sanitize(exception);
+            if (requestDisable)
+            {
+                _logger.LogWarning("TUN disable convergence failed: {Error}", error);
+            }
+            else
+            {
+                _logger.LogWarning("TUN post-restart confirmation failed: {Error}", error);
+            }
+
+            return false;
+        }
+    }
+
+    [System.Diagnostics.CodeAnalysis.SuppressMessage(
+        "Design",
+        "CA1031",
+        Justification = "A recovery restart failure is represented as false and never triggers a blind kill.")]
+    private async Task<bool> TryRestartWithTunDisabledAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await _backend.RestartCoreWithTunDisabledAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception exception)
+        {
+            _logger.LogWarning("TUN recovery restart failed: {Error}", ErrorSanitizer.Sanitize(exception));
             return false;
         }
     }
