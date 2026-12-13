@@ -14,7 +14,7 @@ namespace ClashTray.Service;
 /// </summary>
 internal sealed class ServiceRuntimeController : IAsyncDisposable
 {
-    private static readonly TimeSpan StatusQueryTimeout = TimeSpan.FromSeconds(2);
+    private readonly ServiceStatusQuery _status;
     private static readonly TimeSpan DefaultOperationTimeout = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan TunOperationTimeout = TimeSpan.FromSeconds(15);
     private static readonly TimeSpan CoreUpdateOperationTimeout = TimeSpan.FromMinutes(6);
@@ -75,6 +75,7 @@ internal sealed class ServiceRuntimeController : IAsyncDisposable
         _core.TunStateObserved += _tun.SetTunState;
         _coreUpdates = new ServiceCoreUpdateHandler(runtimePaths, _core.ProcessManager, _coreUpdateHttpClient, managedUserSid);
         _tunHealthProbe = tunHealthProbe ?? new WindowsTunNetworkHealthProbe();
+        _status = new ServiceStatusQuery(_core, _tun, _tunHealthProbe, request => Success(request), Failure);
         _tunTransactions = new TunTransactionCoordinator(
             _tun,
             _tunHealthProbe,
@@ -113,7 +114,7 @@ internal sealed class ServiceRuntimeController : IAsyncDisposable
         {
             return request.Command switch
             {
-                ServiceCommand.GetStatus => await GetStatusAsync(request, cancellationToken),
+                ServiceCommand.GetStatus => await _status.GetStatusAsync(request, cancellationToken),
                 ServiceCommand.StartCore => await RunExclusiveAsync(
                     request,
                     token => StartCoreAsync(request, token),
@@ -151,141 +152,11 @@ internal sealed class ServiceRuntimeController : IAsyncDisposable
 
     private TimeSpan GetOperationTimeout(ServiceCommand command) => command switch
     {
-        ServiceCommand.GetStatus => StatusQueryTimeout,
+        ServiceCommand.GetStatus => ServiceStatusQuery.StatusQueryTimeout,
         ServiceCommand.EnableTun or ServiceCommand.DisableTun => TunOperationTimeout,
         ServiceCommand.InstallCore or ServiceCommand.RollbackCore => CoreUpdateOperationTimeout,
         _ => _defaultOperationTimeout
     };
-
-    [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "A failed TUN status probe degrades to a bounded failure response; status queries must never throw across the IPC boundary.")]
-    private async Task<ServiceResponse> GetStatusAsync(ServiceRequest request, CancellationToken cancellationToken)
-    {
-        if (_core.ProcessManager.State != CoreState.Running)
-        {
-            if (_tun.State is not TunState.Off and not TunState.Unavailable)
-            {
-                return Failure(request, "TUN 状态无法确认。为避免影响网络，未继续重试；请检查服务和诊断日志。", _core.ProcessManager.State);
-            }
-
-            return Success(request);
-        }
-
-        if (_core.Api is null || _core.ActiveCore is null || _core.RuntimeBinding is null || _core.ProcessIdentity is null)
-        {
-            return Failure(
-                request,
-                "服务无法恢复经过确认的 Mihomo 运行绑定。",
-                CoreState.Running,
-                ServiceErrorCode.ControllerOwnershipUnconfirmed);
-        }
-
-        if (!_core.IsRuntimeBindingOwned(_core.RuntimeBinding, _core.ProcessIdentity))
-        {
-            return Failure(
-                request,
-                "无法确认控制器端口属于当前受管 Mihomo 核心；已阻止控制器请求。",
-                CoreState.Running,
-                ServiceErrorCode.ControllerOwnershipUnconfirmed);
-        }
-
-        if (_tun.State is TunState.Enabling or TunState.Disabling)
-        {
-            return Success(request);
-        }
-
-        using CancellationTokenSource timeout = CreateTimeout(StatusQueryTimeout, cancellationToken);
-        try
-        {
-            using JsonDocument document = await _core.Api.GetConfigurationAsync(force: false, timeout.Token);
-            if (!ServiceCoreLifecycle.TryValidateReadyListeners(
-                document,
-                _core.ActiveCore,
-                out MihomoListenerPorts statusPorts,
-                out ServiceErrorCode listenerError,
-                out string? listenerMessage))
-            {
-                return Failure(request, listenerMessage ?? "Mihomo 监听状态无法确认。", CoreState.Running, listenerError);
-            }
-
-            if (!ServiceCoreLifecycle.AreRuntimePortsMatch(_core.RuntimeBinding, statusPorts))
-            {
-                return Failure(
-                    request,
-                    "Mihomo 运行端口与已确认的有效监听绑定不一致。",
-                    CoreState.Running,
-                    ServiceErrorCode.ProxyPortConflict);
-            }
-
-            bool? value = MihomoDataParser.ParseTunEnabled(document);
-            if (value is not bool enabled)
-            {
-                return Failure(request, "无法从 Mihomo 控制器确认 TUN 状态。", CoreState.Running);
-            }
-
-            MihomoTunConfiguration configuration = MihomoDataParser.ParseTunConfiguration(document);
-            if (!enabled)
-            {
-                TunNetworkHealth disabledHealth = await _tunHealthProbe.ProbeAsync(
-                    configuration,
-                    TunNetworkExpectation.Disabled,
-                    timeout.Token).ConfigureAwait(false);
-                if (!disabledHealth.MeetsDisabled)
-                {
-                    return Failure(
-                        request,
-                        "TUN 状态无法确认。为避免影响网络，未继续重试；请检查服务和诊断日志。",
-                        CoreState.Running);
-                }
-
-                return Success(request);
-            }
-
-            lock (_tun.LogGate)
-            {
-                if (_tun.HasUnconfirmedListenerError)
-                {
-                    return Failure(
-                        request,
-                        "TUN 状态无法确认。为避免影响网络，未继续重试；请检查服务和诊断日志。",
-                        CoreState.Running);
-                }
-            }
-
-            if (_tun.State != TunState.On)
-            {
-                return Failure(
-                    request,
-                    "TUN 状态无法确认。为避免影响网络，未继续重试；请检查服务和诊断日志。",
-                    CoreState.Running);
-            }
-
-            TunNetworkHealth enabledHealth = await _tunHealthProbe.ProbeAsync(
-                configuration,
-                TunNetworkExpectation.Enabled,
-                timeout.Token).ConfigureAwait(false);
-            if (!enabledHealth.MeetsEnabled)
-            {
-                return Failure(
-                    request,
-                    "TUN 状态无法确认。为避免影响网络，未继续重试；请检查服务和诊断日志。",
-                    CoreState.Running);
-            }
-
-            return Success(request);
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-        {
-            return Failure(request, "查询 Mihomo TUN 状态超时，状态暂时无法确认。", CoreState.Running);
-        }
-        catch (Exception exception)
-        {
-            return Failure(request, $"查询 Mihomo TUN 状态失败，状态暂时无法确认：{DescribeControllerError(exception)}", CoreState.Running);
-        }
-    }
 
     public async ValueTask DisposeAsync()
     {
@@ -397,7 +268,7 @@ internal sealed class ServiceRuntimeController : IAsyncDisposable
         ServiceCorePayload payload = Deserialize<ServiceCorePayload>(request.Payload);
         _core.ValidatePayload(payload);
         if (_core.ProcessManager.State == CoreState.Running)
-        { return await GetStatusAsync(request, cancellationToken).ConfigureAwait(false); }
+        { return await _status.GetStatusAsync(request, cancellationToken).ConfigureAwait(false); }
 
         ServiceCoreStartResult result = await _core.StartAsync(payload, cancellationToken).ConfigureAwait(false);
         return result.Succeeded ? Success(request) : Failure(request, result.Error!, result.Core, result.ErrorCode);
@@ -573,20 +444,12 @@ internal sealed class ServiceRuntimeController : IAsyncDisposable
         return CreateTimeout(GetOperationTimeout(command), _lifetimeCts.Token);
     }
 
-    private static CancellationTokenSource CreateTimeout(TimeSpan timeout, CancellationToken cancellationToken)
+    internal static CancellationTokenSource CreateTimeout(TimeSpan timeout, CancellationToken cancellationToken)
     {
         CancellationTokenSource source = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         source.CancelAfter(timeout);
         return source;
     }
-
-    private static string DescribeControllerError(Exception exception) => exception switch
-    {
-        HttpRequestException { StatusCode: { } statusCode } => $"HTTP {(int)statusCode}",
-        MihomoStreamException streamException => $"{streamException.Path} {streamException.Kind}",
-        TimeoutException => "超时",
-        _ => exception.GetType().Name
-    };
 
     internal long TunStateRevision => _tun.TunStateRevision;
 
