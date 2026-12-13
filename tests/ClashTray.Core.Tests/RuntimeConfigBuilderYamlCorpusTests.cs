@@ -7,6 +7,34 @@ namespace ClashTray.Core.Tests;
 public sealed class RuntimeConfigBuilderYamlCorpusTests
 {
     [TestMethod]
+    public async Task RootPortReplacementLeavesImportedNodesAndGroupMembershipIntact()
+    {
+        foreach (int port in new[] { 1, 443, 65535 })
+        {
+            foreach (string name in new[] { "node", "节点: A", "port: 1000" })
+            {
+                for (int flags = 0; flags < 8; flags++)
+                {
+                    string node = (flags & 1) == 0
+                        ? $"  - name: '{name}'\n    type: socks5\n    server: example.test\n    port: {port}"
+                        : $"  - {{ name: '{name}', type: socks5, server: example.test, port: {port} }}";
+                    string group = (flags & 2) == 0
+                        ? $"  - name: group\n    type: select\n    proxies:\n      - '{name}'\n      - DIRECT"
+                        : $"  - {{ name: group, type: select, proxies: ['{name}', DIRECT] }}";
+                    string imported = $"proxies:\n{node}\nproxy-groups:\n{group}\n";
+                    string source = (flags & 4) == 0 ? "port: 1000\n" + imported : imported + "port: 1000\n";
+                    string output = (await BuildAsync(source, new AppSettings(HttpPort: 8899))).ReplaceLineEndings("\n");
+                    StringAssert.Contains(output, imported, StringComparison.Ordinal);
+                    Assert.AreEqual(1, CountRootKey(output, "port"));
+                    CollectionAssert.Contains(output.Split('\n'), "port: 8899");
+                    Assert.IsFalse(output.Contains("include-all:", StringComparison.Ordinal));
+                    Assert.IsFalse(output.Contains("filter:", StringComparison.Ordinal));
+                }
+            }
+        }
+    }
+
+    [TestMethod]
     public async Task GeneratedRulesOnlyMappingsKeepEveryRuleAndOneManagedController()
     {
         foreach (string indentation in new[] { "", "  ", "    " })
