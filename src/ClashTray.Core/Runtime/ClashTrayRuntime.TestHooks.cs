@@ -10,25 +10,7 @@ public sealed partial class ClashTrayRuntime
     {
         ArgumentNullException.ThrowIfNull(api);
         _coreLifecycle.SetObservationSource(observations);
-        using Process process = Process.GetCurrentProcess();
-        int controllerPort = api.ControllerUri.Port;
-        SetRuntimeBinding(new CoreRuntimeBinding(
-            _settings.ControllerPort,
-            controllerPort,
-            Guid.NewGuid(),
-            Guid.NewGuid(),
-            process.Id,
-            process.StartTime.ToUniversalTime().Ticks,
-            Math.Max(1, _processManager.Generation),
-            _settings.HttpPort,
-            _settings.SocksPort,
-            _settings.MixedPort,
-            ControllerReady: true,
-            HttpReady: _settings.HttpPort > 0,
-            SocksReady: _settings.SocksPort > 0,
-            MixedReady: _settings.MixedPort > 0,
-            Environment.ProcessPath ?? string.Empty,
-            ListenerBindings: CreateLoopbackListenerBindingsForTesting(controllerPort)));
+        SetRuntimeBinding(CreateRuntimeBindingForTesting(api.ControllerUri.Port, assumeAllReady: false));
         SetController(api);
         SetServiceOwnershipForTesting(usingServiceCore);
         ConfirmCoreHealth(
@@ -74,24 +56,7 @@ public sealed partial class ClashTrayRuntime
         SetServiceOwnershipForTesting(serviceOwnsCore);
         if (serviceOwnsCore && core == CoreState.Running && ActiveRuntimeBinding is null)
         {
-            using Process process = Process.GetCurrentProcess();
-            SetRuntimeBinding(new CoreRuntimeBinding(
-                _settings.ControllerPort,
-                _settings.ControllerPort,
-                Guid.NewGuid(),
-                Guid.NewGuid(),
-                process.Id,
-                process.StartTime.ToUniversalTime().Ticks,
-                Math.Max(1, _processManager.Generation),
-                _settings.HttpPort,
-                _settings.SocksPort,
-                _settings.MixedPort,
-                ControllerReady: true,
-                HttpReady: true,
-                SocksReady: true,
-                MixedReady: true,
-                Environment.ProcessPath ?? string.Empty,
-                ListenerBindings: CreateLoopbackListenerBindingsForTesting(_settings.ControllerPort)));
+            SetRuntimeBinding(CreateRuntimeBindingForTesting(_settings.ControllerPort, assumeAllReady: true));
         }
 
         _confirmedTunState = tun;
@@ -106,6 +71,28 @@ public sealed partial class ClashTrayRuntime
 
     internal Task ApplyProgramOverridesForTestingAsync(CancellationToken cancellationToken = default) =>
         ApplyProgramOverridesWithLeaseAsync(coreRunning: IsCoreHealthy(), cancellationToken);
+
+    private CoreRuntimeBinding CreateRuntimeBindingForTesting(int controllerPort, bool assumeAllReady)
+    {
+        using Process process = Process.GetCurrentProcess();
+        return new CoreRuntimeBinding(
+            _settings.ControllerPort,
+            controllerPort,
+            Guid.NewGuid(),
+            Guid.NewGuid(),
+            process.Id,
+            process.StartTime.ToUniversalTime().Ticks,
+            Math.Max(1, _processManager.Generation),
+            _settings.HttpPort,
+            _settings.SocksPort,
+            _settings.MixedPort,
+            ControllerReady: true,
+            HttpReady: assumeAllReady || _settings.HttpPort > 0,
+            SocksReady: assumeAllReady || _settings.SocksPort > 0,
+            MixedReady: assumeAllReady || _settings.MixedPort > 0,
+            Environment.ProcessPath ?? string.Empty,
+            ListenerBindings: CreateLoopbackListenerBindingsForTesting(controllerPort));
+    }
 
     private List<RuntimeListenerBinding> CreateLoopbackListenerBindingsForTesting(int controllerPort) =>
         CoreStartupReadiness.CreateListenerBindings(controllerPort, MihomoListenerPlanAnalyzer.AnalyzeEffectiveLines(
