@@ -81,7 +81,10 @@ internal sealed class RuntimeStateStore
 
     private long CommitLocked(RuntimeSnapshot candidate)
     {
-        RuntimeSnapshot next = Normalize(candidate);
+        ArgumentNullException.ThrowIfNull(candidate);
+        RuntimeSnapshot next = CanReuse(candidate.ErrorMessage, _snapshot.ErrorMessage)
+            && CanReuse(candidate.Core.ErrorMessage, _snapshot.Core.ErrorMessage)
+            ? candidate : Normalize(candidate);
         if (!ReferenceEquals(next, _snapshot))
         {
             _snapshot = next;
@@ -90,6 +93,10 @@ internal sealed class RuntimeStateStore
 
         return _revision;
     }
+
+    // Only the committed immutable string is trusted. Truncation can split a redaction mask.
+    private static bool CanReuse(string? value, string? committed) =>
+        ReferenceEquals(value, committed) && value is not [.., '…'];
 
     private static RuntimeSnapshot Normalize(RuntimeSnapshot snapshot)
     {
