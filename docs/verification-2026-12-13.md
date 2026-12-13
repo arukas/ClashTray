@@ -43,3 +43,4 @@
 - 远端快照｜集中代次匹配、日志合成与基线选择，保留锁内缓存更新。首编状态变量重名，区分会话与核心状态后 Release x64 RemoteControllerRefreshCoordinator、ProxyOperationCoordinator 9/9。
 - 远端失败恢复｜分离脱敏与按资源标记重试的策略，避免局部失败覆盖其他资源，调度器仍在锁内确认会话并写入。Release x64 远端刷新与代理操作 9/9。
 - 会话退避｜独立已有退避策略，使抖动计算和封顶规则与连接生命周期分开，保留随机数锁。Release x64 EndpointSessionManager、EndpointCatalogCoordinator、EndpointStore 72/72。
+- 会话事件｜将通知队列、过期状态过滤和观察者异常隔离交给事件发布器，保持原发送者和会话锁。Release x64 会话、目录、远端刷新与快照发布 35/35。

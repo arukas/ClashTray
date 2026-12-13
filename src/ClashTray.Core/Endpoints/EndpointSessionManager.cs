@@ -6,54 +6,10 @@ using ClashTray.Contracts;
 
 namespace ClashTray.Core;
 
-public sealed class EndpointSessionStatusEventArgs : EventArgs
-{
-    public EndpointSessionStatusEventArgs(
-        EndpointDescriptor endpoint,
-        EndpointSessionState state,
-        long generation,
-        long selectionRevision,
-        DateTimeOffset? lastConfirmedAt,
-        int attempt,
-        TimeSpan? nextRetryDelay,
-        string? errorMessage,
-        ErrorCode errorCode = ErrorCode.None)
-    {
-        Endpoint = endpoint ?? throw new ArgumentNullException(nameof(endpoint));
-        State = state;
-        Generation = generation;
-        SelectionRevision = selectionRevision;
-        LastConfirmedAt = lastConfirmedAt;
-        Attempt = attempt;
-        NextRetryDelay = nextRetryDelay;
-        ErrorMessage = ErrorSanitizer.SanitizeNullable(errorMessage);
-        ErrorCode = errorCode;
-    }
-
-    public EndpointDescriptor Endpoint { get; }
-
-    public EndpointSessionState State { get; }
-
-    public long Generation { get; }
-
-    public long SelectionRevision { get; }
-
-    public DateTimeOffset? LastConfirmedAt { get; }
-
-    public int Attempt { get; }
-
-    public TimeSpan? NextRetryDelay { get; }
-
-    public string? ErrorMessage { get; }
-
-    public ErrorCode ErrorCode { get; }
-}
-
 public sealed class EndpointSessionManager : IAsyncDisposable
 {
     private readonly object _gate = new();
-    private readonly SnapshotPublicationQueue _publications;
-    private int _reportedObserverFailure;
+    private readonly EndpointSessionEvents _events;
     private readonly EndpointSessionBackoffPolicy _backoffPolicy;
     private readonly IEndpointSessionConnector _connector;
     private readonly Func<TimeSpan, CancellationToken, Task> _delayAsync;
@@ -73,7 +29,7 @@ public sealed class EndpointSessionManager : IAsyncDisposable
         Func<TimeSpan, CancellationToken, Task>? delayAsync = null)
     {
         EndpointDescriptorValidator.ValidatePermanentLocal(localEndpoint);
-        _publications = new SnapshotPublicationQueue(_gate);
+        _events = new EndpointSessionEvents(this, _gate, status => ReferenceEquals(_status, status));
         _localEndpoint = localEndpoint;
         _connector = connector ?? throw new ArgumentNullException(nameof(connector));
         _backoffPolicy = backoffPolicy ?? new EndpointSessionBackoffPolicy();
@@ -89,7 +45,11 @@ public sealed class EndpointSessionManager : IAsyncDisposable
             errorMessage: null);
     }
 
-    public event EventHandler<EndpointSessionStatusEventArgs>? StatusChanged;
+    public event EventHandler<EndpointSessionStatusEventArgs>? StatusChanged
+    {
+        add => _events.StatusChanged += value;
+        remove => _events.StatusChanged -= value;
+    }
 
     public EndpointDescriptor LocalEndpoint
     {
@@ -131,7 +91,7 @@ public sealed class EndpointSessionManager : IAsyncDisposable
 
         if (updatedStatus is not null)
         {
-            RaiseStatusChanged(updatedStatus);
+            _events.Publish(updatedStatus);
         }
     }
 
@@ -349,7 +309,7 @@ public sealed class EndpointSessionManager : IAsyncDisposable
                         return null;
                     }
 
-                    RaiseStatusChanged(connectedStatus);
+                    _events.Publish(connectedStatus);
                     lock (_gate) { return ReferenceEquals(_current, session) ? session : null; }
                 }
                 catch (OperationCanceledException) when (operation.Cancellation.IsCancellationRequested)
@@ -357,7 +317,7 @@ public sealed class EndpointSessionManager : IAsyncDisposable
                     EndpointSessionStatusEventArgs? disconnectedStatus = TrySetDisconnected(operation);
                     if (disconnectedStatus is not null)
                     {
-                        RaiseStatusChanged(disconnectedStatus);
+                        _events.Publish(disconnectedStatus);
                     }
 
                     return null;
@@ -376,7 +336,7 @@ public sealed class EndpointSessionManager : IAsyncDisposable
                             errorCode);
                         if (failureStatus is not null)
                         {
-                            RaiseStatusChanged(failureStatus);
+                            _events.Publish(failureStatus);
                         }
 
                         return null;
@@ -394,7 +354,7 @@ public sealed class EndpointSessionManager : IAsyncDisposable
                         return null;
                     }
 
-                    RaiseStatusChanged(retryStatus);
+                    _events.Publish(retryStatus);
                     try
                     {
                         await _delayAsync(delay, operation.Cancellation.Token).ConfigureAwait(false);
@@ -404,7 +364,7 @@ public sealed class EndpointSessionManager : IAsyncDisposable
                         EndpointSessionStatusEventArgs? disconnectedStatus = TrySetDisconnected(operation);
                         if (disconnectedStatus is not null)
                         {
-                            RaiseStatusChanged(disconnectedStatus);
+                            _events.Publish(disconnectedStatus);
                         }
 
                         return null;
@@ -504,25 +464,6 @@ public sealed class EndpointSessionManager : IAsyncDisposable
         && ReferenceEquals(_operation, operation)
         && _generation == operation.Generation;
 
-    private void RaiseStatusChanged(EndpointSessionStatusEventArgs status) => _publications.Publish(() =>
-        ReferenceEquals(_status, status) ? new SnapshotPublication(null, () => NotifyObservers(status)) : null);
-
-    [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1031", Justification = "An observer cannot change the handshake outcome or interrupt delivery to subsequent observers.")]
-    private void NotifyObservers(EndpointSessionStatusEventArgs status)
-    {
-        foreach (EventHandler<EndpointSessionStatusEventArgs> observer in Delegate.EnumerateInvocationList(StatusChanged))
-        {
-            try { observer(this, status); }
-            catch (Exception failure)
-            {
-                if (Interlocked.Exchange(ref _reportedObserverFailure, 1) == 0)
-                {
-                    System.Diagnostics.Trace.TraceError("Endpoint status observer failed: {0}", ErrorSanitizer.Sanitize(failure));
-                }
-            }
-        }
-    }
-
     private async Task ReleaseAndPublishAsync(EndpointSession? session, EndpointSessionStatusEventArgs status)
     {
         // Both HttpClient disposal and status observers can invoke blocking callbacks.
@@ -532,7 +473,7 @@ public sealed class EndpointSessionManager : IAsyncDisposable
         {
             await session.DisposeAsync().ConfigureAwait(false);
         }
-        RaiseStatusChanged(status);
+        _events.Publish(status);
     }
 
     private static async Task CancelAndDisposeOperationAsync(SelectionOperation? operation)
