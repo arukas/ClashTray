@@ -112,6 +112,62 @@ public sealed class BoundaryTests
     }
 
     [TestMethod]
+    public async Task StoppedCoreRejectsBothTunDirectionsAcrossPayloadBoundaries()
+    {
+        await using TestFixtureDirectory fixture = new();
+        AppPaths paths = new(Path.Combine(fixture.Root, "local"), Path.Combine(fixture.Root, "program"));
+        await using ServiceRuntimeController controller = CreateIsolatedController(paths);
+        foreach (ServiceCommand command in new[] { ServiceCommand.EnableTun, ServiceCommand.DisableTun })
+        {
+            foreach (int port in new[] { 0, 1, 9090, 65535, 65536 })
+            {
+                for (int flags = 0; flags < 4; flags++)
+                {
+                    bool enabled = (flags & 1) != 0;
+                    ServiceTunPayload payload = new(port, (flags & 2) == 0 ? "" : "fixture", enabled);
+                    ServiceRequest request = new(Guid.NewGuid(), command, JsonSerializer.Serialize(payload), ServiceProtocol.CurrentVersion);
+                    ServiceResponse result = await controller.HandleAsync(request, CancellationToken.None);
+                    bool valid = port is >= 1 and <= 65535 && enabled == (command == ServiceCommand.EnableTun);
+                    Assert.IsFalse(result.Succeeded);
+                    Assert.AreEqual(CoreState.Stopped, result.Core);
+                    StringAssert.Contains(result.Error, valid ? "核心尚未运行" : "请求参数无效", StringComparison.Ordinal);
+                }
+            }
+        }
+    }
+
+    [TestMethod]
+    public async Task OnlyManagedYamlAndWorkingDirectoryPairsReachCoreVerification()
+    {
+        await using TestFixtureDirectory fixture = new();
+        AppPaths paths = new(Path.Combine(fixture.Root, "local"), Path.Combine(fixture.Root, "program"));
+        paths.EnsureDirectories();
+        string managed = paths.MihomoWorkingDirectory;
+        string[] roots = [managed, managed + "-copy", Path.Combine(managed, "child"), paths.LocalRoot];
+        foreach (string root in roots) { Directory.CreateDirectory(root); }
+        await using ServiceRuntimeController controller = CreateIsolatedController(paths);
+        foreach (string working in roots)
+        {
+            foreach (string folder in roots)
+            {
+                foreach (string extension in new[] { ".yml", ".yaml", ".yaml.txt" })
+                {
+                    string file = Path.Combine(folder, "fixture" + extension);
+                    await File.WriteAllTextAsync(file, "rules: []\n");
+                    ServiceCorePayload payload = new(file, working, 9090, "");
+                    ServiceRequest request = new(Guid.NewGuid(), ServiceCommand.StartCore,
+                        JsonSerializer.Serialize(payload), ServiceProtocol.CurrentVersion);
+                    ServiceResponse result = await controller.HandleAsync(request, CancellationToken.None);
+                    Assert.IsFalse(result.Succeeded);
+                    bool valid = folder == managed && working == managed && extension != ".yaml.txt";
+                    StringAssert.Contains(result.Error, valid ? "受管 Mihomo 核心校验失败" : "不受信任的核心路径", StringComparison.Ordinal);
+                    Assert.IsNull(result.RuntimeBinding);
+                }
+            }
+        }
+    }
+
+    [TestMethod]
     public async Task ServiceRejectsCoreOutsideManagedProgramDataLocation()
     {
         await using TestFixtureDirectory fixtureDirectory = new();
