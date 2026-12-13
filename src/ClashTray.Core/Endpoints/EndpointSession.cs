@@ -21,15 +21,7 @@ public sealed class EndpointSession : IAsyncDisposable
 
         _transport = transport;
         Endpoint = transport.Endpoint;
-        Api = new MihomoApiClient(
-            transport.HttpClient,
-            transport.BaseUri,
-            string.Empty,
-            restTimeout: transport.RestTimeout,
-            writeTimeout: transport.WriteTimeout,
-            webSocketHandshakeTimeout: transport.WebSocketHandshakeTimeout,
-            webSocketFactory: transport.CreateWebSocket,
-            webSocketUriBuilder: transport.BuildWebSocketUri);
+        Api = transport.CreateApiClient();
         Capabilities = capabilities;
         Generation = generation;
         SelectionRevision = selectionRevision;
