@@ -713,6 +713,14 @@ public sealed class RuntimeEndpointTests
     [TestMethod]
     public async Task EndpointSelectionDoesNotWaitForLocalControllerMutation()
     {
+        for (int completedSelections = 0; completedSelections <= 3; completedSelections++)
+        {
+            await VerifyLocalMutationReleaseAsync(completedSelections);
+        }
+    }
+
+    private static async Task VerifyLocalMutationReleaseAsync(int completedSelections)
+    {
         await using TestFixtureDirectory fixtureDirectory = new();
         string root = fixtureDirectory.Root;
         AppPaths paths = new(Path.Combine(root, "local"), Path.Combine(root, "program"));
@@ -744,6 +752,9 @@ public sealed class RuntimeEndpointTests
         try
         {
             await runtime.SaveRemoteEndpointAsync(new EndpointRecord(remote));
+            EndpointDescriptor second = EndpointUriNormalizer.CreateRemoteDescriptor(
+                new EndpointId("second"), "Second", new Uri("https://second.example.test"));
+            await runtime.SaveRemoteEndpointAsync(new EndpointRecord(second));
             runtime.AttachControllerForTesting(api, usingServiceCore: false);
 
             modeChange = runtime.SetModeAsync(ProxyMode.Direct);
@@ -751,13 +762,26 @@ public sealed class RuntimeEndpointTests
 
             endpointSelection = runtime.SelectEndpointAsync(remote.Id);
             await connector.ConnectEntered.Task.WaitAsync(TimeSpan.FromSeconds(2));
+            EndpointId expected = remote.Id;
+            for (int step = 0; step < completedSelections; step++)
+            {
+                if (step > 0)
+                {
+                    expected = step == 1 ? second.Id : remote.Id;
+                    endpointSelection = runtime.SelectEndpointAsync(expected);
+                }
+                await endpointSelection.WaitAsync(TimeSpan.FromSeconds(3));
+                Assert.AreEqual(expected, runtime.AppSnapshot.ActiveController.Endpoint.Id);
+                Assert.AreEqual(ProxyMode.Global, runtime.AppSnapshot.ActiveController.Status?.Mode);
+            }
             Assert.IsFalse(modeChange.IsCompleted);
-
             handler.ReleaseMutation();
-            await Task.WhenAll(modeChange, endpointSelection);
+            await Task.WhenAll(modeChange, endpointSelection).WaitAsync(TimeSpan.FromSeconds(3));
 
-            Assert.IsTrue(connector.ConnectEntered.Task.IsCompleted);
-            Assert.AreEqual(remote.Id, runtime.EndpointSessionStatus.Endpoint.Id);
+            Assert.AreEqual(expected, runtime.EndpointSessionStatus.Endpoint.Id);
+            Assert.AreEqual(expected, runtime.AppSnapshot.ActiveController.Endpoint.Id);
+            Assert.AreEqual(ProxyMode.Global, runtime.AppSnapshot.ActiveController.Status?.Mode);
+            Assert.AreEqual(0, connector.ModePatchCount);
         }
         finally
         {
