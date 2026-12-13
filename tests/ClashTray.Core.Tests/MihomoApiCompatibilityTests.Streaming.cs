@@ -1,0 +1,327 @@
+using System.Net;
+using System.Text;
+using System.Text.Json;
+
+namespace ClashTray.Core.Tests;
+
+public sealed partial class MihomoApiCompatibilityTests
+{
+    [TestMethod]
+    public async Task TrafficReturnsFirstJsonLineWithoutWaitingForStreamEof()
+    {
+        ChunkedStream stream = new ChunkedStream(
+            Encoding.UTF8.GetBytes("{\"upTotal\":4,\"downTotal\":8,\"up\":1,\"down\":2}\n{\"up\":9}\n"),
+            chunkSize: 3,
+            holdOpen: true);
+        using StreamingHandler handler = new StreamingHandler(stream);
+        using HttpClient httpClient = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(10) };
+        MihomoApiClient api = new MihomoApiClient(
+            httpClient,
+            new Uri("http://127.0.0.1:9090/"),
+            "test-secret",
+            streamingFirstRecordTimeout: TimeSpan.FromSeconds(1),
+            maxStreamingRecordBytes: 1024);
+
+        using JsonDocument document = await api.GetTrafficAsync();
+
+        Assert.AreEqual(4, document.RootElement.GetProperty("upTotal").GetInt64());
+        Assert.AreEqual(8, document.RootElement.GetProperty("downTotal").GetInt64());
+        Assert.IsTrue(stream.Disposed);
+    }
+
+    [TestMethod]
+    public async Task MemoryHandlesFragmentsMultipleLinesAndCrLf()
+    {
+        ChunkedStream stream = new ChunkedStream(
+            Encoding.UTF8.GetBytes("\r\n{\"inuse\":4096}\r\n{\"inuse\":8192}\r\n"),
+            chunkSize: 2,
+            holdOpen: true);
+        using StreamingHandler handler = new StreamingHandler(stream);
+        using HttpClient httpClient = new HttpClient(handler);
+        MihomoApiClient api = new MihomoApiClient(
+            httpClient,
+            new Uri("http://127.0.0.1:9090/"),
+            "test-secret",
+            streamingFirstRecordTimeout: TimeSpan.FromSeconds(1),
+            maxStreamingRecordBytes: 1024);
+
+        using JsonDocument document = await api.GetMemoryAsync();
+
+        Assert.AreEqual(4096, document.RootElement.GetProperty("inuse").GetInt64());
+        Assert.IsTrue(stream.Disposed);
+    }
+
+    [TestMethod]
+    public async Task EmptyStreamingResponseIsClassified()
+    {
+        using StreamingApiContext context = CreateStreamingApi(new ChunkedStream([], chunkSize: 4, holdOpen: false));
+        MihomoApiClient api = context.Api;
+
+        MihomoStreamException exception = await Assert.ThrowsExactlyAsync<MihomoStreamException>(() => api.GetTrafficAsync());
+
+        Assert.AreEqual(MihomoStreamFailureKind.EmptyResponse, exception.Kind);
+    }
+
+    [TestMethod]
+    public async Task StreamingDisconnectBeforeNewlineIsClassified()
+    {
+        using StreamingApiContext context = CreateStreamingApi(new ChunkedStream(
+            Encoding.UTF8.GetBytes("{\"up\":1}"),
+            chunkSize: 2,
+            holdOpen: false));
+        MihomoApiClient api = context.Api;
+
+        MihomoStreamException exception = await Assert.ThrowsExactlyAsync<MihomoStreamException>(() => api.GetTrafficAsync());
+
+        Assert.AreEqual(MihomoStreamFailureKind.DisconnectedBeforeRecord, exception.Kind);
+    }
+
+    [TestMethod]
+    public async Task InvalidStreamingJsonIsClassified()
+    {
+        using StreamingApiContext context = CreateStreamingApi(new ChunkedStream(
+            Encoding.UTF8.GetBytes("not-json\n"),
+            chunkSize: 2,
+            holdOpen: false));
+        MihomoApiClient api = context.Api;
+
+        MihomoStreamException exception = await Assert.ThrowsExactlyAsync<MihomoStreamException>(() => api.GetTrafficAsync());
+
+        Assert.AreEqual(MihomoStreamFailureKind.InvalidJson, exception.Kind);
+    }
+
+    [TestMethod]
+    public async Task OversizedStreamingRecordIsRejectedBeforeReadingUnboundedData()
+    {
+        using StreamingApiContext context = CreateStreamingApi(new ChunkedStream(
+            Encoding.UTF8.GetBytes($"{{\"payload\":\"{new string('x', 32)}\"}}\n"),
+            chunkSize: 3,
+            holdOpen: true),
+            maxStreamingRecordBytes: 16);
+        MihomoApiClient api = context.Api;
+
+        MihomoStreamException exception = await Assert.ThrowsExactlyAsync<MihomoStreamException>(() => api.GetTrafficAsync());
+
+        Assert.AreEqual(MihomoStreamFailureKind.RecordTooLarge, exception.Kind);
+    }
+
+    [TestMethod]
+    public async Task StreamingFirstRecordTimeoutDoesNotWaitForEof()
+    {
+        ChunkedStream stream = new ChunkedStream([], chunkSize: 4, holdOpen: true);
+        using StreamingApiContext context = CreateStreamingApi(stream, streamingFirstRecordTimeout: TimeSpan.FromMilliseconds(80));
+        MihomoApiClient api = context.Api;
+
+        TimeoutException exception = await Assert.ThrowsExactlyAsync<TimeoutException>(() => api.GetTrafficAsync());
+
+        StringAssert.Contains(exception.Message, "首条指标记录", StringComparison.Ordinal);
+        Assert.IsTrue(stream.Disposed);
+    }
+
+    [TestMethod]
+    public async Task StreamingCancellationIsNotConvertedToTimeout()
+    {
+        ChunkedStream stream = new ChunkedStream([], chunkSize: 4, holdOpen: true);
+        using StreamingApiContext context = CreateStreamingApi(stream, streamingFirstRecordTimeout: TimeSpan.FromSeconds(5));
+        MihomoApiClient api = context.Api;
+        using CancellationTokenSource cancellation = new CancellationTokenSource();
+        Task<JsonDocument> task = api.GetTrafficAsync(cancellation.Token);
+        await Task.Delay(40);
+        await cancellation.CancelAsync();
+
+        bool canceled = false;
+        try
+        {
+            await task;
+        }
+        catch (OperationCanceledException)
+        {
+            canceled = true;
+        }
+
+        Assert.IsTrue(canceled);
+        Assert.IsTrue(stream.Disposed);
+    }
+
+    [TestMethod]
+    [DataRow(401)]
+    [DataRow(403)]
+    [DataRow(500)]
+    public async Task StreamingHttpErrorsRemainVisible(int statusCode)
+    {
+        using StatusHandler handler = new StatusHandler((HttpStatusCode)statusCode);
+        using HttpClient httpClient = new HttpClient(handler);
+        MihomoApiClient api = new MihomoApiClient(httpClient, new Uri("http://127.0.0.1:9090/"), "test-secret");
+
+        HttpRequestException exception = await Assert.ThrowsExactlyAsync<HttpRequestException>(() => api.GetTrafficAsync());
+
+        Assert.AreEqual((HttpStatusCode)statusCode, exception.StatusCode);
+        StringAssert.Contains(exception.Message, statusCode.ToString(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal);
+    }
+
+    private static StreamingApiContext CreateStreamingApi(
+        Stream stream,
+        TimeSpan? streamingFirstRecordTimeout = null,
+        int maxStreamingRecordBytes = 1024) =>
+        new StreamingApiContext(
+            stream,
+            streamingFirstRecordTimeout ?? TimeSpan.FromSeconds(1),
+            maxStreamingRecordBytes);
+
+    private sealed class StreamingApiContext : IDisposable
+    {
+        private readonly StreamingHandler _handler;
+        private readonly HttpClient _httpClient;
+
+        public StreamingApiContext(Stream stream, TimeSpan streamingFirstRecordTimeout, int maxStreamingRecordBytes)
+        {
+            _handler = new StreamingHandler(stream);
+            _httpClient = new HttpClient(_handler, disposeHandler: false);
+            Api = new MihomoApiClient(
+                _httpClient,
+                new Uri("http://127.0.0.1:9090/"),
+                "test-secret",
+                streamingFirstRecordTimeout,
+                maxStreamingRecordBytes);
+        }
+
+        public MihomoApiClient Api { get; }
+
+        public void Dispose()
+        {
+            _httpClient.Dispose();
+            _handler.Dispose();
+        }
+    }
+
+    private sealed class StreamingHandler : HttpMessageHandler
+    {
+        private readonly Stream _stream;
+
+        public StreamingHandler(Stream stream) => _stream = stream;
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                _stream.Dispose();
+            }
+
+            base.Dispose(disposing);
+        }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StreamingContent(_stream)
+            });
+    }
+
+    private sealed class StatusHandler : HttpMessageHandler
+    {
+        private readonly HttpStatusCode _statusCode;
+
+        public StatusHandler(HttpStatusCode statusCode) => _statusCode = statusCode;
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(new HttpResponseMessage(_statusCode)
+            {
+                Content = new StringContent("redacted")
+            });
+    }
+
+    private sealed class StreamingContent : HttpContent
+    {
+        private readonly Stream _stream;
+
+        public StreamingContent(Stream stream) => _stream = stream;
+
+        protected override Task<Stream> CreateContentReadStreamAsync() => Task.FromResult(_stream);
+
+        protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context) =>
+            _stream.CopyToAsync(stream);
+
+        protected override bool TryComputeLength(out long length)
+        {
+            length = _stream.CanSeek ? _stream.Length : 0;
+            return _stream.CanSeek;
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                _stream.Dispose();
+            }
+
+            base.Dispose(disposing);
+        }
+    }
+
+    private sealed class ChunkedStream : Stream
+    {
+        private readonly byte[] _data;
+        private readonly int _chunkSize;
+        private readonly bool _holdOpen;
+        private int _position;
+
+        public ChunkedStream(byte[] data, int chunkSize, bool holdOpen)
+        {
+            _data = data;
+            _chunkSize = chunkSize;
+            _holdOpen = holdOpen;
+        }
+
+        public bool Disposed { get; private set; }
+
+        public override bool CanRead => !Disposed;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => _data.Length;
+        public override long Position { get => _position; set => throw new NotSupportedException(); }
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            if (_position >= _data.Length)
+            {
+                return 0;
+            }
+
+            int length = Math.Min(Math.Min(count, _chunkSize), _data.Length - _position);
+            Buffer.BlockCopy(_data, _position, buffer, offset, length);
+            _position += length;
+            return length;
+        }
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            byte[] temporary = new byte[Math.Min(buffer.Length, _chunkSize)];
+            int count = Read(temporary, 0, temporary.Length);
+            if (count > 0)
+            {
+                temporary.AsMemory(0, count).CopyTo(buffer);
+                await Task.Yield();
+                return count;
+            }
+
+            if (_holdOpen)
+            {
+                await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            }
+
+            return 0;
+        }
+
+        public override void Flush() => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        protected override void Dispose(bool disposing)
+        {
+            Disposed = true;
+            base.Dispose(disposing);
+        }
+    }
+}
