@@ -44,7 +44,7 @@ Get-FileHash .\packaging\out\0.3.6\full\ClashTray-0.3.6-win-x64-Full.exe -Algori
 
 0.3.14 的本地验收覆盖 1,409 项单元测试、80 项集成测试和原生 WinUI 订阅编辑回放。端口回归测试使用模拟服务。安装、升级、失败回滚和卸载由发布流水线在独立 Windows runner 上验证。详见 [0.3.14 发布说明](releases/0.3.14.md)。
 
-0.3.15 的验收覆盖订阅恢复、官方 Mihomo 进程热重载、WinUI 刷新按钮和 Sentry 脱敏检查。发布工作流使用公开的客户端 DSN，仓库可用 Actions 变量 `SENTRY_DSN` 覆盖。上报由用户在设置中开启。详见 [0.3.15 发布说明](releases/0.3.15.md)。
+0.3.15 的验收覆盖订阅恢复、官方 Mihomo 进程热重载、WinUI 刷新按钮和 Sentry 脱敏检查。上报由用户在设置中开启。详见 [0.3.15 发布说明](releases/0.3.15.md)。
 
 交互式卸载提供保留数据、删除数据和取消三个选项。静默卸载默认保留配置、订阅和日志。无人值守调用可使用 `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG="绝对日志路径"`，并检查退出代码和日志。用户确认且桌面应用退出后，卸载阶段 `usUninstall` 通过运行中的服务确认 Mihomo 已停止、TUN 已关闭，随后停止服务并等待 SCM 确认。`--restore-owned-proxy` 在删除服务注册与文件前恢复 ClashTray 写入的系统代理。返回 1 表示恢复失败，卸载中止并保留恢复记录。返回 2 表示其他客户端已接管，保留当前代理值。 [Inno Setup 卸载参数](https://jrsoftware.org/ishelp/topic_uninstcmdline.htm)
 
@@ -54,6 +54,7 @@ Get-FileHash .\packaging\out\0.3.6\full\ClashTray-0.3.6-win-x64-Full.exe -Algori
 
 - `ci.yml` 在 push、Pull Request 和手动触发时运行 locked restore、build、官方核心/安全能力门禁、完整测试和覆盖率门禁。
 - `release.yml` 在 `v*.*.*` tag 或手动输入版本时运行 CI 检查，随后构建 Full / NoCET，下载同一 Mihomo tag 的 source archive，将其加入 `SHA256SUMS.txt`，并用仓库的 `GITHUB_TOKEN` 创建 Release。
+- 在仓库的 Settings → Secrets and variables → Actions → Variables 下创建仓库变量 `SENTRY_DSN`，填入对应 Sentry 项目的客户端 DSN。`release.yml` 仅从该变量注入地址。未设置时构建产物不内置上报地址，Fork 使用各自仓库的配置。更换地址后需重新构建并分发安装包。
 - 发布前在一次性 Windows runner 上运行安装器生命周期测试，覆盖首次安装、保留原有备份、服务启动失败后的回滚、覆盖升级和静默卸载保留数据。
 - Actions 不读取订阅、密钥或签名证书。签名证书若以后启用，应通过 GitHub Actions secret 注入，不能放进仓库。
 - tag 发布默认只创建 GitHub Release。Telegram 通知仅在手动运行 Release workflow 时显式选择 `notify_telegram` 才发送；默认关闭。多行发布说明写入临时文件并通过 `gh --notes-file` 提交。
