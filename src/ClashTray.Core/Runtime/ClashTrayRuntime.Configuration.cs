@@ -483,7 +483,7 @@ public sealed partial class ClashTrayRuntime
         }
         StartPolling();
         await ApplyProgramTunPreferenceAsync(lease, token);
-        await ReconcileSystemProxyAsync(coreRunning: true, token);
+        await ReconcileSystemProxyAsync(coreRunning: true, lease, token);
         StartOptionalRefreshInBackground(_api);
     }
 

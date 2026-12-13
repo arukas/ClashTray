@@ -207,15 +207,7 @@ public sealed partial class ClashTrayRuntime
             {
                 bool stepContinues = await RunStepAsync(
                     "恢复系统代理",
-                    async token =>
-                    {
-                        await SetSystemProxyCoreAsync(
-                                false,
-                                persistPreference: false,
-                                cancellationToken: CancellationToken.None,
-                                operationLease: cleanupOwnership)
-                            .ConfigureAwait(false);
-                    },
+                    _ => DisableSystemProxyCoreAsync(persistPreference: false, CancellationToken.None),
                     shutdownDeadline.Token,
                     result =>
                     {

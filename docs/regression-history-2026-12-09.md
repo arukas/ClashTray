@@ -159,3 +159,6 @@
 | `459b0f8` | `PendingSubscriptionRollbackIsReplayedBeforeDownloading` |
 | `5cfd27c` | `SubscriptionTlsFailureExplainsHandshakeWithoutTheAddress` |
 | `d78b960` | `ReleaseSentryDsn` |
+| `fix(proxy): recheck core liveness after every proxy enable` | `SystemProxyEnableCommitRechecksCoreLiveness` × 3 |
+
+修复和索引同次提交时，第一列可写完整且唯一的提交标题。方法名后的 × 3 要求新版 TRX 至少含三个不同的通过用例，本次分别覆盖手动启用、设置重绑和偏好重放。

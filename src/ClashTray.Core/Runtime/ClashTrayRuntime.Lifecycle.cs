@@ -95,11 +95,7 @@ public sealed partial class ClashTrayRuntime
         }
     }
 
-    // Core-loss proxy revocation is safety-critical cleanup and must not be
-    // skipped because the caller's token was cancelled mid-operation. Mirror
-    // the startup-timeout cleanup path by running it under its own bounded
-    // token instead of the caller's, like the shutdown path's
-    // CancellationToken.None.
+    // A cancelled start or stop still owes the user restoration of the original proxy.
     private async Task<bool> RevokeSystemProxyForCoreLossSafelyAsync(OperationGate.Lease operationLease)
     {
         using CancellationTokenSource cleanupDeadline = new(TimeSpan.FromSeconds(10));

@@ -148,7 +148,10 @@ public sealed class RuntimeSystemProxyEnableRaceTests
     }
 
     [TestMethod]
-    public async Task SystemProxyEnableCommitRechecksCoreLiveness()
+    [DataRow("manual")]
+    [DataRow("settings")]
+    [DataRow("replay")]
+    public async Task SystemProxyEnableCommitRechecksCoreLiveness(string entry)
     {
         await using TestFixtureDirectory fixtureDirectory = new();
         string root = fixtureDirectory.Root;
@@ -166,13 +169,25 @@ public sealed class RuntimeSystemProxyEnableRaceTests
             proxy,
             ownership: new FixtureCoreOwnershipObservationSource(), controllerApiFactory: () => api);
 
+        if (entry == "replay")
+        {
+            await runtime.SetSystemProxyAsync(true);
+            Assert.AreEqual(0, proxy.EnableCount);
+        }
         runtime.AttachControllerForTesting(api, usingServiceCore: false);
         // The core dies while the OS proxy write is in flight; crash cleanup
         // that observed the proxy still Off became a no-op, so the enable
         // commit is the last word unless it re-checks liveness.
         proxy.OnEnable = () => runtime.SetCoreStateForTesting(CoreState.Failed);
 
-        await runtime.SetSystemProxyAsync(true);
+        await (entry switch
+        {
+            "manual" => runtime.SetSystemProxyAsync(true),
+            "settings" => runtime.UpdateSettingsAsync(new AppSettingsPatch(
+                SystemProxyEnabled: SettingPatchValue.Set(true), BypassList: SettingPatchValue.Set("localhost;*.example.test"))),
+            "replay" => runtime.ApplyProgramOverridesForTestingAsync(),
+            _ => throw new ArgumentOutOfRangeException(nameof(entry))
+        });
 
         Assert.AreEqual(1, proxy.EnableCount);
         Assert.AreEqual(1, proxy.DisableCount, "The just-enabled proxy must be revoked when the core is no longer running.");

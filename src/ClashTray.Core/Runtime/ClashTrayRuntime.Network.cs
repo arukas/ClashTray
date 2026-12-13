@@ -121,116 +121,56 @@ public sealed partial class ClashTrayRuntime
         finally { _dataRefreshLock.Release(); }
     }
 
-    public Task SetSystemProxyAsync(bool enabled, CancellationToken cancellationToken = default) =>
-        SetSystemProxyCoreAsync(
-            enabled,
-            persistPreference: true,
-            cancellationToken: cancellationToken,
-            operationLease: null);
-
-    private async Task SetSystemProxyCoreAsync(
-        bool enabled,
-        bool persistPreference,
-        CancellationToken cancellationToken,
-        OperationGate.Lease? operationLease = null)
+    public async Task SetSystemProxyAsync(bool enabled, CancellationToken cancellationToken = default)
     {
-        OperationGate.Lease? ownedLease = null;
-        if (operationLease is null)
-        {
-            ownedLease = await _operationLock.AcquireAsync(cancellationToken);
-        }
-
+        using OperationGate.Lease lease = await _operationLock.AcquireAsync(cancellationToken);
         if (!enabled)
         {
-            try { await DisableSystemProxyCoreAsync(persistPreference, cancellationToken); }
-            finally { ownedLease?.Dispose(); }
+            await DisableSystemProxyCoreAsync(persistPreference: true, cancellationToken);
             return;
         }
 
         AppSettings previousSettings = _settings;
-        bool preferenceChanged = persistPreference && previousSettings.SystemProxyEnabled != enabled;
         bool preferenceWriteStarted = false;
-        bool proxyEnableCommitted = false;
+        long originalRevision = Volatile.Read(ref _proxyOwnershipRevision);
         try
         {
             await RecoverPendingSettingsAsync(cancellationToken);
             previousSettings = _settings;
-            preferenceChanged = persistPreference && previousSettings.SystemProxyEnabled != enabled;
-            if (persistPreference)
-            {
-                Interlocked.Increment(ref _proxyIntentRevision);
-            }
-
-            if (preferenceChanged)
+            Interlocked.Increment(ref _proxyIntentRevision);
+            if (!previousSettings.SystemProxyEnabled)
             {
                 preferenceWriteStarted = true;
-                await SaveSettingsForOperationAsync(
-                    previousSettings with { SystemProxyEnabled = enabled },
-                    cancellationToken);
+                await SaveSettingsForOperationAsync(previousSettings with { SystemProxyEnabled = true }, cancellationToken);
             }
 
-            int confirmedMixedPort = 0;
-            bool mixedListenerConfirmed = enabled && TryGetConfirmedMixedPort(out confirmedMixedPort);
-            if (enabled && !mixedListenerConfirmed)
+            bool recovered;
+            string? listenerError = null;
+            if (TryGetConfirmedMixedPort(out int port))
             {
-                bool proxyRecovered = await RevokeSystemProxyForCoreLossAsync(operationLease ?? ownedLease!);
-                string? message = proxyRecovered
-                    ? (CoreHealthConfirmed ? SystemProxyListenerUnavailableMessage : null)
-                    : Snapshot.ErrorMessage;
-                _stateStore.Update(snapshot => snapshot with
-                {
-                    SystemProxy = _localDevice.SystemProxyState,
-                    ErrorMessage = message
-                });
-                if (persistPreference) { await ClearNetworkDisableIntentAsync(tun: false, cancellationToken); }
-                if (preferenceChanged) { _settingsCommits.CompletePrepared(); }
+                _stateStore.Update(snapshot => snapshot with { SystemProxy = SystemProxyState.Enabling });
                 Publish();
-                return;
-            }
-
-            _stateStore.Update(snapshot => snapshot with { SystemProxy = enabled ? SystemProxyState.Enabling : SystemProxyState.Disabling });
-            Publish();
-            bool coreLossRecoveryFailed = false;
-            if (enabled)
-            {
-                await _localDevice.EnableSystemProxyAsync(confirmedMixedPort, _settings.BypassList, cancellationToken);
-                // Publish ownership before observing liveness so a subsequent
-                // core-loss event captures this commit's recovery revision.
-                Interlocked.Increment(ref _proxyOwnershipRevision);
-                proxyEnableCommitted = true;
-                // The core can crash while the OS proxy write above is in flight:
-                // crash cleanup that ran before the enable committed observed no
-                // owned proxy and became a no-op. Re-check liveness at the commit
-                // point and revoke through the core-loss path so the just-enabled
-                // proxy cannot point at a dead core; the saved preference is kept
-                // for re-application once the core recovers.
-                bool coreWasRunning = Snapshot.Core.State is CoreState.Running;
-                SystemProxyEnableLivenessObservedForTesting?.Invoke();
-                if (!coreWasRunning)
-                {
-                    coreLossRecoveryFailed = !await RevokeSystemProxyForCoreLossSafelyAsync(operationLease ?? ownedLease!);
-                }
+                recovered = await CommitSystemProxyEnableAsync(lease, port, cancellationToken);
             }
             else
             {
-                await _localDevice.DisableSystemProxyAsync(cancellationToken);
-                Interlocked.Increment(ref _proxyOwnershipRevision);
+                recovered = await RevokeSystemProxyForCoreLossSafelyAsync(lease);
+                if (CoreHealthConfirmed) { listenerError = SystemProxyListenerUnavailableMessage; }
             }
 
             _stateStore.Update(snapshot => snapshot with
             {
                 SystemProxy = _localDevice.SystemProxyState,
-                ErrorMessage = coreLossRecoveryFailed ? snapshot.ErrorMessage : null
+                ErrorMessage = recovered ? listenerError : snapshot.ErrorMessage
             });
-            if (persistPreference) { await ClearNetworkDisableIntentAsync(tun: false, cancellationToken); }
-            if (preferenceChanged) { _settingsCommits.CompletePrepared(); }
+            await ClearNetworkDisableIntentAsync(tun: false, cancellationToken);
+            if (preferenceWriteStarted) { _settingsCommits.CompletePrepared(); }
             Publish();
         }
         catch (Exception exception)
         {
-            // Enable already published its ownership revision. A finalization
-            // failure must leave that commit's queued recovery eligible.
-            if (!proxyEnableCommitted)
+            // A failure after commit must not invalidate recovery already queued for that revision.
+            if (Volatile.Read(ref _proxyOwnershipRevision) == originalRevision)
             {
                 Interlocked.Increment(ref _proxyOwnershipRevision);
             }
@@ -244,10 +184,16 @@ public sealed partial class ClashTrayRuntime
             ThrowIfSettingsRecoveryIncomplete(exception);
             throw;
         }
-        finally
-        {
-            ownedLease?.Dispose();
-        }
+    }
+
+    private async Task<bool> CommitSystemProxyEnableAsync(OperationGate.Lease lease, int port, CancellationToken cancellationToken)
+    {
+        await _localDevice.EnableSystemProxyAsync(port, _settings.BypassList, cancellationToken);
+        // Publish ownership first so a later crash queues recovery against the committed revision.
+        Interlocked.Increment(ref _proxyOwnershipRevision);
+        bool running = Snapshot.Core.State == CoreState.Running;
+        SystemProxyEnableLivenessObservedForTesting?.Invoke();
+        return running || await RevokeSystemProxyForCoreLossSafelyAsync(lease);
     }
 
     public async Task SetTunAsync(bool enabled, CancellationToken cancellationToken = default)
@@ -486,11 +432,6 @@ public sealed partial class ClashTrayRuntime
         CoreLossContext? context = null,
         CancellationToken cancellationToken = default)
     {
-        if (context is { } initialContext && !CanApplyCoreLossRecovery(initialContext))
-        {
-            return false;
-        }
-
         if (context is { } committedContext && !CanApplyCoreLossRecovery(committedContext))
         {
             return false;
@@ -498,7 +439,7 @@ public sealed partial class ClashTrayRuntime
 
         try
         {
-            await ReconcileSystemProxyAsync(coreRunning: false, cancellationToken);
+            await ReconcileSystemProxyAsync(coreRunning: false, operationLease, cancellationToken);
             if (_localDevice.SystemProxyState == SystemProxyState.Off)
             {
                 return true;

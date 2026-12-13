@@ -59,11 +59,16 @@ if ($Incremental -or $IncrementalResultsDirectory) {
     if ($IncrementalResultsDirectory) { $methods = Read-PassedMethods $IncrementalResultsDirectory }
     $rows = foreach ($line in $sections[1] -split '\r?\n') {
         if (!$line.StartsWith('| `')) { continue }
-        if ($line -cnotmatch '^\| `([a-f0-9]{7,40})` \| `([A-Za-z][A-Za-z0-9_]*)` \|$') { throw 'Malformed incremental row.' }
-        $id, $name = $Matches[1], $Matches[2]
-        $resolved = @($fixes | Where-Object { $_.StartsWith($id) })
+        if ($line -cnotmatch '^\| `([a-f0-9]{7,40}|fix(?:\([^)]+\))?: [^`|]+)` \| `([A-Za-z][A-Za-z0-9_]*)`(?: × ([1-9][0-9]*))? \|$') { throw 'Malformed incremental row.' }
+        $id, $name, $minimumCases = $Matches[1], $Matches[2], [int]$Matches[3]
+        if ($id.StartsWith('fix', [StringComparison]::Ordinal)) {
+            $resolved = @(Get-IncrementalFixes ($history | Where-Object { $_.Substring(41) -ceq $id }))
+        } else {
+            $resolved = @($fixes | Where-Object { $_.StartsWith($id) })
+        }
         if ($resolved.Count -ne 1) { throw "Unknown or ambiguous incremental fix $id." }
         $revision = $resolved[0]
+        $id = $revision.Substring(0, 7)
         if (!$commits.Add($revision)) { throw "Duplicate commit row for $id." }
         $linked = @()
         if ($revision.StartsWith('d78b960')) {
@@ -85,6 +90,7 @@ if ($Incremental -or $IncrementalResultsDirectory) {
                 if (!$linked[0].Method.EndsWith(".$className.$name", [StringComparison]::Ordinal)) {
                     throw "Unexpected test class for $name."
                 }
+                if ($linked[0].PassingCases -lt $minimumCases) { throw "Insufficient passed cases for $name." }
                 $status = 'Passed'
             }
         }

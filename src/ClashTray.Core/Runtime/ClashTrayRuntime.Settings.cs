@@ -48,7 +48,7 @@ public sealed partial class ClashTrayRuntime
                     or SystemProxyState.RestoreRequired
                     or SystemProxyState.Enabling)
             {
-                await ReconcileSystemProxyAsync(coreRunning: false, cancellationToken);
+                await ReconcileSystemProxyAsync(coreRunning: false, operationLease, cancellationToken);
             }
 
             if (coreRestartRequired && coreWasRunning)
@@ -85,7 +85,7 @@ public sealed partial class ClashTrayRuntime
             if (systemProxyBindingChanged)
             {
                 await ReconcileSystemProxyAsync(
-                    coreRunning: IsCoreHealthy(),
+                    coreRunning: IsCoreHealthy(), operationLease,
                     cancellationToken);
             }
 
@@ -203,7 +203,7 @@ public sealed partial class ClashTrayRuntime
         CancellationToken cancellationToken)
     {
         await ApplyControllerProgramOverridesAsync(coreRunning, operationLease, cancellationToken);
-        await ApplyLocalDeviceProgramOverridesAsync(coreRunning, cancellationToken);
+        await ApplyLocalDeviceProgramOverridesAsync(coreRunning, operationLease, cancellationToken);
     }
 
     [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Program overrides are best-effort; a failing override must not fail the core lifecycle operation that triggered it.")]
@@ -259,11 +259,12 @@ public sealed partial class ClashTrayRuntime
     [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Program overrides are best-effort; a failing override must not fail the core lifecycle operation that triggered it.")]
     private async Task ApplyLocalDeviceProgramOverridesAsync(
         bool coreRunning,
+        OperationGate.Lease operationLease,
         CancellationToken cancellationToken)
     {
         try
         {
-            await ReconcileSystemProxyAsync(coreRunning, cancellationToken);
+            await ReconcileSystemProxyAsync(coreRunning, operationLease, cancellationToken);
         }
         catch (OperationCanceledException)
         {
@@ -398,7 +399,7 @@ public sealed partial class ClashTrayRuntime
             .ConfigureAwait(false);
     }
 
-    private async Task ReconcileSystemProxyAsync(bool coreRunning, CancellationToken cancellationToken)
+    private async Task ReconcileSystemProxyAsync(bool coreRunning, OperationGate.Lease operationLease, CancellationToken cancellationToken)
     {
         bool listenerConfirmed = TryGetConfirmedMixedPort(out int confirmedMixedPort);
         bool desiredProxy = _settings.SystemProxyEnabled && !_settingsCommits.IsProxyDisableRequested;
@@ -411,8 +412,7 @@ public sealed partial class ClashTrayRuntime
         {
             if (_settingsCommits.Failure is null && _localDevice.SystemProxyState is (SystemProxyState.Off or SystemProxyState.Failed))
             {
-                await _localDevice.EnableSystemProxyAsync(confirmedMixedPort, _settings.BypassList, cancellationToken);
-                Interlocked.Increment(ref _proxyOwnershipRevision);
+                if (!await CommitSystemProxyEnableAsync(operationLease, confirmedMixedPort, cancellationToken)) { return; }
             }
         }
         else
@@ -472,7 +472,7 @@ public sealed partial class ClashTrayRuntime
         if (systemProxyBindingChanged)
         {
             await ReconcileSystemProxyAsync(
-                coreRunning: IsCoreHealthy(),
+                coreRunning: IsCoreHealthy(), operationLease,
                 recoveryTimeout.Token);
         }
         }

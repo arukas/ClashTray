@@ -34,7 +34,10 @@ if (!$newRow -or !$releaseRow -or $newChecks.Count -lt 7 -or
     @($newChecks | Where-Object Status -eq 'PendingTrx').Count -lt 6 -or
     @($newChecks | Where-Object Status -eq 'ConfigChecked').Commit -ne 'd78b960' -or
     @($newChecks | Where-Object { $_.Methods.Count }).Count) { throw 'Unexpected incremental evidence.' }
+$subjectRow = $source | Where-Object { $_.StartsWith('| `fix(proxy): recheck core liveness after every proxy enable`') }
+if (!$subjectRow) { throw 'Expected proxy enable regression.' }
 $mutations += @(
+    @{ Name='unknown fix subject'; Target=$subjectRow; Row=$subjectRow.Replace('recheck core', 'unknown core'); Incremental=$true; Error='Unknown or ambiguous incremental fix' }
     @{ Name='missing supplementary row'; Target=$row; Row=''; Error='Expected 16 supplementary commits' }
     @{ Name='missing incremental fix'; Target=$newRow; Row=''; Incremental=$true; Error='Missing incremental fix rows: 93a712c' }
     @{ Name='duplicate incremental fix'; Target=$newRow; Row="$newRow`n$newRow"; Incremental=$true; Error='Duplicate commit row' }
