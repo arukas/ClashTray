@@ -94,3 +94,4 @@
 - OfficialMihomoServiceInteropTests｜进程生命周期、请求排队、外部控制器与监听就绪分开，Release x64 官方内核 16/16 逐例通过，Integration 发现 91 项与基线一致。
 - ConfigurationStoreTests｜订阅及 TLS 历史用例留在原文件，分离配置目录、YAML 校验和缓冲区淘汰。Release x64 52/52，Core 发现 1460 项逐项匹配。
 - EndpointProvisioningRecoveryTests｜分开端点配置事务回滚与证书、密钥文件读取恢复，Release x64 33/33，Core 发现 1460 项逐项匹配。
+- RuntimeSubscriptionSwitchTests｜订阅提交回滚、代理节点选择、配置选择与启动恢复分别归档，Release x64 40/40，Core 发现 1460 项逐项匹配。
