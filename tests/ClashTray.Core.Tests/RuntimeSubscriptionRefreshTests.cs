@@ -352,6 +352,59 @@ public sealed class RuntimeSubscriptionRefreshTests
     }
 
     [TestMethod]
+    [DataRow(false, false)]
+    [DataRow(false, true)]
+    [DataRow(true, false)]
+    [DataRow(true, true)]
+    public async Task MissingBackupBlocksBothEntriesUntilRepair(bool firstImport, bool retryImport)
+    {
+        await using TestFixtureDirectory fixture = new();
+        AppPaths paths = new(Path.Combine(fixture.Root, "local"), Path.Combine(fixture.Root, "program"));
+        using BlockingSubscriptionHandler handler = new("proxies: []\n", "rules: ['MATCH,DIRECT']\n");
+        ConfigurationStore store = new(paths, handler, new AcceptingCandidateValidator());
+        Uri uri = new("https://example.test/repair");
+        ConfigurationProfile profile = await store.ImportSubscriptionAsync(uri);
+        TestSettingsStore settings = new(new AppSettings(ActiveConfigurationId: profile.Id));
+        await using ClashTrayRuntime runtime = RuntimeTestBuilder.Create(paths, settingsStore: settings,
+            candidateValidator: new AcceptingCandidateValidator(), subscriptionHttpMessageHandler: handler);
+        await runtime.InitializeAsync();
+        ConfigurationProfileBackup backup = await store.CaptureBackupAsync(profile);
+        Guid backupId = Guid.NewGuid();
+        await File.WriteAllTextAsync(profile.Path, "rules: []\n");
+        ConfigurationSwitchJournalStore journals = new(paths);
+        ConfigurationSwitchJournal pending = ConfigurationSwitchJournal.Create(ConfigurationSwitchSource.SubscriptionRefresh,
+            profile.Id, profile.Id, false, false, SystemProxyState.Off, false, TunState.Off, 0)
+            .WithContentBackup(backupId).WithStage(ConfigurationSwitchStage.RollbackFailed);
+        await journals.SaveAsync(pending);
+        handler.BlockNextDownload();
+        try
+        {
+            foreach (bool import in new[] { firstImport, !firstImport })
+            {
+                InvalidOperationException error = await Assert.ThrowsExactlyAsync<InvalidOperationException>(
+                    () => Run(import).WaitAsync(TimeSpan.FromSeconds(5)));
+                StringAssert.Contains(error.Message, "缺少旧配置备份", StringComparison.Ordinal);
+                Assert.IsFalse(handler.DownloadStarted.Task.IsCompleted);
+                Assert.AreEqual(pending.OperationId, (await journals.LoadAsync()).Journal?.OperationId);
+                Assert.AreEqual("rules: []\n", await File.ReadAllTextAsync(profile.Path));
+            }
+            await store.SavePersistentBackupAsync(backupId, profile, backup);
+            Task retry = Run(retryImport);
+            await handler.DownloadStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.AreEqual("proxies: []\n", await File.ReadAllTextAsync(profile.Path));
+            Assert.IsFalse(File.Exists(paths.ConfigurationSwitchBackupFile(backupId)));
+            Assert.IsFalse(File.Exists(paths.ConfigurationSwitchJournalFile));
+            handler.ReleaseDownload();
+            await retry;
+            Assert.AreEqual(profile.Id, (await store.ListAsync()).Single().Id);
+            StringAssert.Contains(await File.ReadAllTextAsync(profile.Path), "MATCH,DIRECT", StringComparison.Ordinal);
+        }
+        finally { handler.ReleaseDownload(); }
+
+        Task Run(bool import) => import ? runtime.ImportSubscriptionAsync(uri) : runtime.RefreshSubscriptionAsync(profile);
+    }
+
+    [TestMethod]
     public async Task RefreshPreservesPendingConfigurationRecovery()
     {
         string root = TestFixtureDirectory.Create();
