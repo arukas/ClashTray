@@ -6,7 +6,7 @@
 
 当前发布目标仅为 Windows x64；不提供 x86、ARM64、macOS 或 Linux 版本。
 
-当前正式版本为 **0.3.15**。选中订阅后，点击配置下拉框旁的「刷新」即可立即更新。刷新前会尝试恢复上次中断的更新。本版也改进了 TUN 关闭判断和 TLS 错误提示，并提供默认关闭的 Sentry 脱敏错误报告。[发布说明](docs/releases/0.3.15.md)
+当前正式版本为 **0.3.16**。本版修复了开启系统代理时核心退出可能导致断网的问题，并减少了流量和内存指标刷新时的临时分配。[发布说明](docs/releases/0.3.16.md)
 
 [![CI](https://github.com/arukas/ClashTray/actions/workflows/ci.yml/badge.svg)](https://github.com/arukas/ClashTray/actions/workflows/ci.yml) [![Release](https://github.com/arukas/ClashTray/actions/workflows/release.yml/badge.svg)](https://github.com/arukas/ClashTray/actions/workflows/release.yml)
 
@@ -33,8 +33,8 @@ GitHub Actions 会在 Windows runner 上构建并发布两种 Windows x64 产物
 
 | 版本 | 内容 | 适合谁 |
 | --- | --- | --- |
-| `ClashTray-0.3.15-win-x64-Full.exe` | 自包含 App + Service + 已验证的 Mihomo 核心 | 下载后直接使用 |
-| `ClashTray-0.3.15-win-x64-NoCET.exe` | 自包含 App + Service + 已验证的 Mihomo 核心，关闭 CET 兼容标志 | 补丁较旧、无法启动 .NET 10 的 Windows 10 22H2 |
+| `ClashTray-0.3.16-win-x64-Full.exe` | 自包含 App + Service + 已验证的 Mihomo 核心 | 下载后直接使用 |
+| `ClashTray-0.3.16-win-x64-NoCET.exe` | 自包含 App + Service + 已验证的 Mihomo 核心，关闭 CET 兼容标志 | 补丁较旧、无法启动 .NET 10 的 Windows 10 22H2 |
 
 Full 和 NoCET 使用 `packaging/mihomo-release.json` 中固定的官方版本和校验值。NoCET 只作为旧补丁 Windows 10 的兼容包，关闭 .NET 进程的 CET 兼容标志，会减少一层硬件控制流防护；普通用户优先选择 Full。
 
@@ -78,10 +78,10 @@ dotnet test ClashTray.sln --configuration Debug --property:Platform=x64 --no-bui
 
 ```powershell
 # 默认 Full：包含经过校验的 Mihomo 核心
-.\packaging\Build-EXE.ps1 -Configuration Release -PackageVersion 0.3.15 -Variant Full
+.\packaging\Build-EXE.ps1 -Configuration Release -PackageVersion 0.3.16 -Variant Full
 
 # 旧版 Windows 10 兼容包：自包含、包含核心、关闭 CET
-.\packaging\Build-EXE.ps1 -Configuration Release -PackageVersion 0.3.15 -Variant NoCET
+.\packaging\Build-EXE.ps1 -Configuration Release -PackageVersion 0.3.16 -Variant NoCET
 ```
 
 从 [文档索引](docs/README.md) 可直接找到 [开发环境](docs/setup.md)、[模块边界](docs/module-map.md)、[测试环境](docs/test-environment.md) 与 [发布流程](docs/release.md)。旧的 `Build-MSIX.ps1` 和 `packaging/ClashTray.Package` 保留作实验性 / 历史打包材料；当前发布路径是 Inno Setup LZMA2 solid 压缩的 EXE 安装器。
