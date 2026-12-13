@@ -543,37 +543,12 @@ internal sealed class RemoteControllerRefreshCoordinator : IDisposable
         Exception exception,
         MutationRefreshScope? scope = null)
     {
-        string detail = ErrorSanitizer.Sanitize(exception);
-        string errorMessage = $"远程 Controller 部分数据刷新失败：{detail}";
+        RemoteRefreshFailure failure = new(exception, scope);
         lock (_gate)
         {
             if (!IsCurrentRemoteSession(session, status)) { return; }
             MihomoControllerSnapshotData snapshot = RemoteControllerData.CurrentOrBaseline(_controllerData, status, session);
-            if (scope is ModeIntent or ProxySelectionIntent)
-            {
-                bool proxySelection = scope is ProxySelectionIntent;
-                Dictionary<string, string> errors = snapshot.ResourceErrors is { } previousErrors
-                    ? new(previousErrors, StringComparer.Ordinal) : new(StringComparer.Ordinal);
-                string resource = proxySelection ? MihomoControllerSnapshotData.ProxyResource : MihomoControllerSnapshotData.ConfigurationResource;
-                errors[resource] = detail;
-                snapshot = snapshot with
-                {
-                    ResourceErrors = errors,
-                    FailedDemand = proxySelection ? snapshot.FailedDemand | ControllerDataDemand.Proxies : snapshot.FailedDemand
-                };
-            }
-            else
-            {
-                snapshot = snapshot with { FailedDemand = ControllerDataDemand.All };
-            }
-            _controllerData = new RemoteControllerData(
-                status.Generation,
-                status.SelectionRevision,
-                snapshot with
-                {
-                    Status = snapshot.Status with { ErrorMessage = errorMessage },
-                    ErrorMessage = errorMessage
-                });
+            _controllerData = new RemoteControllerData(status.Generation, status.SelectionRevision, failure.Apply(snapshot));
         }
     }
 
