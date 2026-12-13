@@ -11,6 +11,139 @@ namespace ClashTray.Core.Tests;
 public sealed class EndpointTransportFactoryTests
 {
     [TestMethod]
+    public async Task BothProtocolsStayOnTheValidatedOriginBeforeDispatch()
+    {
+        foreach (bool secure in new[] { false, true })
+        {
+            foreach (string host in new[] { "LAB.example.test", "192.0.2.1", "[2001:db8::1]" })
+            {
+                foreach (int port in new[] { 80, 443, 9090 })
+                {
+                    Uri origin = new($"{(secure ? "https" : "http")}://{host}:{port}/");
+                    EndpointDescriptor endpoint = EndpointUriNormalizer.CreateRemoteDescriptor(new EndpointId("lab"), "Lab", origin, true);
+                    foreach (EndpointTransportSecurity security in Enum.GetValues<EndpointTransportSecurity>())
+                    {
+                        bool valid = secure
+                            ? security is EndpointTransportSecurity.HttpsSystemTrust or EndpointTransportSecurity.HttpsCustomCertificate
+                            : security == EndpointTransportSecurity.HttpExplicitlyConfirmed;
+                        EndpointDescriptor descriptor = endpoint with { Security = security };
+                        if (valid)
+                        {
+                            EndpointDescriptorValidator.ValidateForActiveSession(descriptor);
+                        }
+                        else if (!secure)
+                        {
+                            Assert.ThrowsExactly<InvalidOperationException>(() => EndpointDescriptorValidator.ValidateForActiveSession(descriptor));
+                        }
+                        else
+                        {
+                            Assert.ThrowsExactly<ArgumentException>(() => EndpointDescriptorValidator.ValidateForActiveSession(descriptor));
+                        }
+                    }
+
+                    using EndpointTransport transport = EndpointTransportFactory.Create(endpoint);
+                    using OriginRecorder recorder = new OriginRecorder();
+                    using HttpClient client = new(recorder);
+                    MihomoApiClient api = new(client, transport.BaseUri, "", webSocketFactory: transport.CreateWebSocket,
+                        webSocketUriBuilder: transport.BuildWebSocketUri);
+                    using ClientWebSocket socket = api.CreateWebSocket();
+                    Assert.IsNull(socket.Options.Proxy);
+                    Assert.IsTrue(transport.BypassesSystemProxy);
+                    Assert.AreEqual(origin, transport.HttpClient.BaseAddress);
+                    foreach (string path in new[] { "logs", "/logs?level=debug", "proxies/a%2Fb" })
+                    {
+                        using System.Text.Json.JsonDocument response = await api.GetAsync(path);
+                        Assert.AreEqual(new Uri(origin, path), recorder.Last);
+                        Assert.AreEqual(new Uri($"{(secure ? "wss" : "ws")}://{host}:{port}/{path.TrimStart('/')}"),
+                            api.BuildWebSocketUri(path));
+                    }
+
+                    recorder.Last = null;
+                    foreach (string prefix in new[] { "//", @"/\", @"\\", "https://", "http://", "wss://" })
+                    {
+                        string invalid = prefix + "other.example.test/logs";
+                        Assert.ThrowsExactly<ArgumentException>(() => api.BuildWebSocketUri(invalid));
+                        await Assert.ThrowsExactlyAsync<ArgumentException>(() => api.GetAsync(invalid));
+                        await Assert.ThrowsExactlyAsync<ArgumentException>(() => api.DeleteAsync(invalid));
+                        Assert.IsNull(recorder.Last);
+                    }
+                }
+            }
+        }
+    }
+
+    private sealed class OriginRecorder : HttpMessageHandler
+    {
+        internal Uri? Last { get; set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Last = request.RequestUri;
+            return Task.FromResult(new HttpResponseMessage { Content = new StringContent("{}") });
+        }
+    }
+
+    [TestMethod]
+    public void IndependentTimeoutOverridesCannotDisableAnotherBudget()
+    {
+        EndpointDescriptor endpoint = EndpointUriNormalizer.CreateRemoteDescriptor(new EndpointId("lab"), "Lab", new Uri("https://lab.test"));
+        TimeSpan?[] values = [null, TimeSpan.FromSeconds(1), TimeSpan.Zero, Timeout.InfiniteTimeSpan];
+        foreach (TimeSpan? read in values)
+        {
+            foreach (TimeSpan? write in values)
+            {
+                foreach (TimeSpan? handshake in values)
+                {
+                    EndpointTransportOptions options = new(RestTimeout: read, WriteTimeout: write, WebSocketHandshakeTimeout: handshake);
+                    if (read <= TimeSpan.Zero || write <= TimeSpan.Zero || handshake <= TimeSpan.Zero)
+                    {
+                        Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => EndpointTransportFactory.Create(endpoint, options));
+                        continue;
+                    }
+                    using EndpointTransport transport = EndpointTransportFactory.Create(endpoint, options);
+                    Assert.AreEqual(read ?? TimeSpan.FromSeconds(10), transport.RestTimeout);
+                    Assert.AreEqual(write ?? TimeSpan.FromSeconds(15), transport.WriteTimeout);
+                    Assert.AreEqual(handshake ?? TimeSpan.FromSeconds(10), transport.WebSocketHandshakeTimeout);
+                    Assert.AreEqual(Timeout.InfiniteTimeSpan, transport.HttpClient.Timeout);
+                }
+            }
+        }
+    }
+
+    [TestMethod]
+    public void OnlySigningRootsAndMatchingLeavesPassTheSocketTrustPolicy()
+    {
+        using X509Certificate2 issuer = CreateCaCertificate("Issuer");
+        using X509Certificate2 leaf = CreateServerCertificate(issuer, "lab.test");
+        EndpointDescriptor endpoint = EndpointUriNormalizer.CreateRemoteDescriptor(new EndpointId("lab"), "Lab", new Uri("https://lab.test"))
+            with { Security = EndpointTransportSecurity.HttpsCustomCertificate };
+        foreach (X509KeyUsageFlags usage in new[] { X509KeyUsageFlags.DigitalSignature, X509KeyUsageFlags.CrlSign,
+            X509KeyUsageFlags.KeyCertSign, X509KeyUsageFlags.KeyCertSign | X509KeyUsageFlags.DigitalSignature })
+        {
+            using X509Certificate2 other = CreateCertificateAuthority("Other", usage);
+            if (!usage.HasFlag(X509KeyUsageFlags.KeyCertSign))
+            {
+                Assert.ThrowsExactly<InvalidOperationException>(() => EndpointTransportFactory.Create(endpoint, new(CustomCaCertificate: other)));
+                continue;
+            }
+            foreach (X509Certificate2 root in new[] { issuer, other })
+            {
+                using EndpointTransport transport = EndpointTransportFactory.Create(endpoint, new(CustomCaCertificate: root));
+                MihomoApiClient api = new(transport.HttpClient, transport.BaseUri, "", webSocketFactory: transport.CreateWebSocket);
+                using ClientWebSocket socket = api.CreateWebSocket();
+                RemoteCertificateValidationCallback? validate = socket.Options.RemoteCertificateValidationCallback;
+                Assert.IsNotNull(validate);
+                for (int mask = 0; mask < 8; mask++)
+                {
+                    SslPolicyErrors errors = (SslPolicyErrors)mask;
+                    bool expected = root == issuer && errors is SslPolicyErrors.None or SslPolicyErrors.RemoteCertificateChainErrors;
+                    Assert.AreEqual(expected, validate(socket, leaf, null, errors), $"{root.Subject} {errors}");
+                }
+            }
+        }
+    }
+
+    [TestMethod]
     public void HttpsTransportSharesNormalizedOriginAndBearerAuthorization()
     {
         EndpointDescriptor endpoint = EndpointUriNormalizer.CreateRemoteDescriptor(
