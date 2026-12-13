@@ -81,10 +81,7 @@ internal sealed class RuntimeStateStore
 
     private long CommitLocked(RuntimeSnapshot candidate)
     {
-        ArgumentNullException.ThrowIfNull(candidate);
-        RuntimeSnapshot next = CanReuse(candidate.ErrorMessage, _snapshot.ErrorMessage)
-            && CanReuse(candidate.Core.ErrorMessage, _snapshot.Core.ErrorMessage)
-            ? candidate : Normalize(candidate);
+        RuntimeSnapshot next = Normalize(candidate, _snapshot);
         if (!ReferenceEquals(next, _snapshot))
         {
             _snapshot = next;
@@ -98,11 +95,13 @@ internal sealed class RuntimeStateStore
     private static bool CanReuse(string? value, string? committed) =>
         ReferenceEquals(value, committed) && value is not [.., '…'];
 
-    private static RuntimeSnapshot Normalize(RuntimeSnapshot snapshot)
+    private static RuntimeSnapshot Normalize(RuntimeSnapshot snapshot, RuntimeSnapshot? committed = null)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
-        string? error = ErrorSanitizer.SanitizeNullable(snapshot.ErrorMessage);
-        string? coreError = ErrorSanitizer.SanitizeNullable(snapshot.Core.ErrorMessage);
+        string? error = committed is not null && CanReuse(snapshot.ErrorMessage, committed.ErrorMessage)
+            ? snapshot.ErrorMessage : ErrorSanitizer.SanitizeNullable(snapshot.ErrorMessage);
+        string? coreError = committed is not null && CanReuse(snapshot.Core.ErrorMessage, committed.Core.ErrorMessage)
+            ? snapshot.Core.ErrorMessage : ErrorSanitizer.SanitizeNullable(snapshot.Core.ErrorMessage);
         if (string.Equals(error, snapshot.ErrorMessage, StringComparison.Ordinal)
             && string.Equals(coreError, snapshot.Core.ErrorMessage, StringComparison.Ordinal))
         {
