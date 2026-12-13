@@ -78,7 +78,7 @@ public sealed class MihomoApiClient
     public static readonly TimeSpan DefaultWriteTimeout = EndpointTransportPolicy.DefaultWriteTimeout;
     public static readonly TimeSpan DefaultWebSocketHandshakeTimeout = EndpointTransportPolicy.DefaultWebSocketHandshakeTimeout;
     public const int DefaultMaxJsonResponseBytes = EndpointTransportPolicy.MaxJsonResponseBytes;
-    private const int StreamingReadBufferBytes = 16 * 1024;
+    private const int StreamingReadBufferBytes = 512;
     public const int DefaultMaxStreamingRecordBytes = 256 * 1024;
     public static readonly TimeSpan DefaultStreamingFirstRecordTimeout = TimeSpan.FromSeconds(3);
 
