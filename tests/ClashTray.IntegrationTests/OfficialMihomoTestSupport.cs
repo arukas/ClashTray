@@ -1,4 +1,6 @@
+using System.IO.Compression;
 using System.Security.Cryptography;
+using ClashTray.Core;
 
 namespace ClashTray.IntegrationTests;
 
@@ -22,7 +24,8 @@ internal static class OfficialMihomoTestSupport
                     "CLASHTRAY_MIHOMO_REQUIRED is true, but a verified CLASHTRAY_MIHOMO_ARCHIVE_PATH was not supplied.");
             }
 
-            return null;
+            configured = FindPackagingFile(Path.Combine(".stage", $"mihomo-windows-amd64-{BundledMihomo.Version}.zip"));
+            if (configured is null) { return null; }
         }
 
         string fullPath = Path.GetFullPath(configured);
@@ -66,24 +69,36 @@ internal static class OfficialMihomoTestSupport
                 "CLASHTRAY_MIHOMO_REQUIRED is true, but CLASHTRAY_MIHOMO_PATH was not supplied.");
         }
 
-        DirectoryInfo? directory = new DirectoryInfo(AppContext.BaseDirectory);
-        while (directory is not null)
-        {
-            string candidate = Path.Combine(
-                directory.FullName,
-                "packaging",
-                "out",
-                "payload-local-full",
-                "Core",
-                "mihomo.exe");
-            if (File.Exists(candidate))
-            {
-                return candidate;
-            }
+        string? archive = FindVerifiedMihomoArchive();
+        string? staged = FindPackagingFile(Path.Combine(".stage", "payload", "Core", "mihomo.exe"));
+        string? packaged = FindPackagingFile(Path.Combine("out", "payload-local-full", "Core", "mihomo.exe"));
+        if (archive is null) { return packaged; }
 
-            directory = directory.Parent;
+        using ZipArchive zip = ZipFile.OpenRead(archive);
+        ZipArchiveEntry entry = zip.Entries.Single(item => item.Name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase));
+        using Stream payload = entry.Open();
+        byte[] expected = SHA256.HashData(payload);
+        foreach (string? candidate in new[] { staged, packaged })
+        {
+            if (candidate is null) { continue; }
+            using FileStream executable = File.OpenRead(candidate);
+            if (SHA256.HashData(executable).AsSpan().SequenceEqual(expected)) { return candidate; }
         }
 
+        if (staged is not null || packaged is not null)
+        {
+            throw new InvalidDataException("Local Mihomo executables differ from the pinned archive. Rebuild the packaging payload.");
+        }
+        return null;
+    }
+
+    private static string? FindPackagingFile(string relativePath)
+    {
+        for (DirectoryInfo? directory = new(AppContext.BaseDirectory); directory is not null; directory = directory.Parent)
+        {
+            string candidate = Path.Combine(directory.FullName, "packaging", relativePath);
+            if (File.Exists(candidate)) { return candidate; }
+        }
         return null;
     }
 }
