@@ -426,6 +426,75 @@ public sealed class ConfigurationStoreTests
     }
 
     [TestMethod]
+    public async Task SubscriptionTransactionsPreserveProtectedMetadataAndTheLastAcceptedPair()
+    {
+        for (int sequence = 0; sequence < 27; sequence++)
+        {
+            await using TestFixtureDirectory fixture = new();
+            AppPaths paths = new(Path.Combine(fixture.Root, "local"), Path.Combine(fixture.Root, "program"));
+            using SubscriptionHandler handler = new();
+            CandidateValidator validator = new();
+            ConfigurationStore store = new(paths, handler, validator);
+            string marker = $"fixture-secret-{sequence}";
+            Uri address = new($"https://subscription.invalid/a%2Fb?token={marker}&name=%E4%B8%AD");
+            ConfigurationProfile profile = (await store.ImportSubscriptionWithResultAsync(address, "Fixture")).Profile;
+            string metadata = Path.Combine(paths.ConfigurationsRoot, profile.Id + ".json");
+            ConfigurationProfile sibling = await store.ImportSubscriptionAsync(new Uri("https://subscription.invalid/other"));
+            string siblingMetadata = Path.Combine(paths.ConfigurationsRoot, sibling.Id + ".json");
+            byte[] siblingJson = await File.ReadAllBytesAsync(siblingMetadata);
+            byte[] siblingYaml = await File.ReadAllBytesAsync(sibling.Path);
+            byte[] acceptedYaml = await File.ReadAllBytesAsync(profile.Path);
+            byte[] acceptedMetadata = await File.ReadAllBytesAsync(metadata);
+            for (int step = 0, remaining = sequence; step < 3; step++, remaining /= 3)
+            {
+                int outcome = remaining % 3;
+                handler.ResponseBody = $"mixed-port: {8000 + step}\n";
+                validator.Reject = outcome == 0;
+                Guid backupId = Guid.NewGuid();
+                if (outcome == 2)
+                {
+                    await store.SavePersistentBackupAsync(backupId, profile, await store.CaptureBackupAsync(profile));
+                }
+                if (validator.Reject)
+                {
+                    await Assert.ThrowsExactlyAsync<InvalidDataException>(() => store.ImportSubscriptionWithResultAsync(address, "Fixture"));
+                }
+                else
+                {
+                    ConfigurationImportResult result = await store.ImportSubscriptionWithResultAsync(address, "Fixture");
+                    Assert.AreEqual(profile.Id, result.Profile.Id);
+                    Assert.AreEqual(handler.ResponseBody, await File.ReadAllTextAsync(profile.Path));
+                    if (outcome == 2)
+                    {
+                        Assert.IsTrue(await new ConfigurationStore(paths).RestorePersistentBackupAsync(backupId, profile.Id));
+                    }
+                    else
+                    {
+                        acceptedYaml = await File.ReadAllBytesAsync(profile.Path);
+                        acceptedMetadata = await File.ReadAllBytesAsync(metadata);
+                    }
+                }
+                ConfigurationStore reopened = new(paths);
+                IReadOnlyList<ConfigurationProfile> catalog = await reopened.ListAsync();
+                Assert.HasCount(2, catalog);
+                profile = catalog.Single(item => item.Id == profile.Id);
+                CollectionAssert.AreEqual(siblingJson, await File.ReadAllBytesAsync(siblingMetadata));
+                CollectionAssert.AreEqual(siblingYaml, await File.ReadAllBytesAsync(sibling.Path));
+                Assert.HasCount(step + 3, validator.Paths);
+                Assert.AreEqual(address.AbsoluteUri, profile.SubscriptionUri?.AbsoluteUri);
+                CollectionAssert.AreEqual(acceptedYaml, await File.ReadAllBytesAsync(profile.Path));
+                CollectionAssert.AreEqual(acceptedMetadata, await File.ReadAllBytesAsync(metadata));
+                string json = await File.ReadAllTextAsync(metadata);
+                Assert.IsFalse(json.Contains(marker, StringComparison.Ordinal));
+                using JsonDocument document = JsonDocument.Parse(json);
+                Assert.IsFalse(document.RootElement.TryGetProperty("subscriptionUri", out _));
+                Assert.IsFalse(string.IsNullOrEmpty(document.RootElement.GetProperty("subscriptionUriProtected").GetString()));
+                Assert.IsTrue(validator.Paths.TrueForAll(path => !File.Exists(path)));
+            }
+        }
+    }
+
+    [TestMethod]
     public async Task SubscriptionRefreshBackupRestoresContentAndMetadata()
     {
         string root = TestFixtureDirectory.Create();
