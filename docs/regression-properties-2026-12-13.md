@@ -15,7 +15,7 @@
 | `710c3ff` | 性质 | `MalformedReleaseMetadataIsNeverInterpretedAsAStableUncheckedUpdate` | 畸形发行元数据，不能误认作可免校验的稳定更新 |
 | `0b6b3d3` | 缺口 | `UpgradePreservesRegistrationAndFilesUntilNewServiceIsVerified` | 仅有脚本顺序断言，服务验证失败须保留卸载信息。模拟事务 EXE 被拒，未验证运行时回滚 |
 | `15eef0a` | 缺口 | `UpgradePreservesRegistrationAndFilesUntilNewServiceIsVerified` | 同补丁另一提交，注册及文件提交须晚于服务确认。六项模拟事务均未执行 |
-| `0dc6ca2` | 矩阵 | `StoppedThenIncompatibleServiceStatusCannotPublishAControllerBeforeRecovery` | 已停止后分别缺监听或首选端口不符，兼容前不得发布，恢复后才确认。安装器另验 |
+| `0dc6ca2` | 本轮性质 | `OnlyAuthoritativeCatalogRemovalCanForgetSubscriptionAttempts` | 三订阅成功与保留子集，查看部分目录不丢调度记录，只有实际移除再加入才立即重试。限该提交调度变更，延迟服务恢复沿用例测，安装事务未执行 |
 | `43dd2f5` | 性质 | `EveryPersistableRefreshTimestampProducesARepresentableDeadline` | 极端上次刷新时间与间隔，截止时间饱和且可表示。安装事务仍缺执行证据 |
 | `f794f54` | 性质 | `ProviderEndpointsUpdateIndependentlyInEveryFailureCombination` | 两类提供方独立故障与恢复，本地和远端互不抹除健康数据 |
 | `0c60d80` | 性质 | `AuthorityAndEscapedPathSurviveTrimmingForEveryAcceptedScheme` | 协议、主机与转义路径组合，去空白保留地址语义。对话框停留另验 |

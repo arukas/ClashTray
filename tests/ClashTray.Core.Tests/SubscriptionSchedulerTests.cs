@@ -421,6 +421,33 @@ public sealed class SubscriptionSchedulerTests
         }
     }
 
+    [TestMethod]
+    public async Task OnlyAuthoritativeCatalogRemovalCanForgetSubscriptionAttempts()
+    {
+        ConfigurationProfile[] profiles = [Subscription("first"), Subscription("second"), Subscription("third")];
+        for (int success = 0; success < 8; success++)
+        {
+            for (int retained = 0; retained < 8; retained++)
+            {
+                await using SchedulerCycles cycles = new();
+                cycles.Succeeds = profile => (success & (1 << Array.IndexOf(profiles, profile))) != 0;
+                await cycles.RunAsync(profiles);
+                Assert.HasCount(3, cycles.Attempts);
+                ConfigurationProfile[] subset = profiles.Where((_, i) => (retained & (1 << i)) != 0).ToArray();
+                SubscriptionScheduleInfo[] before = cycles.Describe(profiles).ToArray();
+                Assert.HasCount(subset.Length, cycles.Describe(subset));
+                CollectionAssert.AreEqual(before, cycles.Describe(profiles).ToArray());
+
+                await cycles.RunAsync(subset);
+                Assert.HasCount(3, cycles.Attempts);
+                cycles.Attempts.Clear();
+                await cycles.RunAsync(profiles);
+                string[] removed = profiles.Except(subset).Select(profile => profile.Id).ToArray();
+                CollectionAssert.AreEquivalent(removed, cycles.Attempts);
+            }
+        }
+    }
+
     private static ConfigurationProfile Subscription(string id) =>
         new(id, id, "test.yml", new Uri("https://example.test"), null, false);
 
