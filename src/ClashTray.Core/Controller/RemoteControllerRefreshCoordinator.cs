@@ -113,48 +113,14 @@ internal sealed class RemoteControllerRefreshCoordinator : IDisposable
         MihomoControllerSnapshotData? remoteData = null;
         lock (_gate)
         {
-            if (_controllerData is { } currentData
-                && currentData.Generation == status.Generation
-                && currentData.SelectionRevision == status.SelectionRevision)
+            if (_controllerData is { } currentData && currentData.Matches(status))
             {
-                IReadOnlyList<LogEntry> logs = _logBuffer.Snapshot();
-                remoteData = ReferenceEquals(currentData.Snapshot.Logs, logs)
-                    ? currentData.Snapshot
-                    : currentData.Snapshot with { Logs = logs };
-                _controllerData = currentData with { Snapshot = remoteData };
+                _controllerData = currentData.WithLogs(_logBuffer.Snapshot());
+                remoteData = _controllerData.Snapshot;
             }
         }
 
-        if (remoteData is null)
-        {
-            return snapshot.State == EndpointSessionState.Connected
-                ? snapshot with { State = EndpointSessionState.Connecting }
-                : snapshot;
-        }
-
-        return snapshot with
-        {
-            State = remoteData.ErrorMessage is null
-                ? snapshot.State
-                : snapshot.State == EndpointSessionState.Connected
-                    ? EndpointSessionState.Reconnecting
-                    : snapshot.State,
-            LastConfirmedAt = remoteData.LastConfirmedAt ?? snapshot.LastConfirmedAt,
-            Status = remoteData.Status,
-            ProxyGroups = remoteData.ProxyGroups,
-            ProxyNodes = remoteData.ProxyNodes,
-            Connections = remoteData.Connections,
-            Rules = remoteData.Rules,
-            ConnectionsSummary = remoteData.ConnectionsSummary,
-            RulesSummary = remoteData.RulesSummary,
-            Providers = remoteData.Providers,
-            RuleProviders = remoteData.RuleProviders,
-            Logs = remoteData.Logs,
-            ErrorMessage = remoteData.ErrorMessage ?? snapshot.ErrorMessage,
-            ErrorCode = remoteData.ErrorMessage is null
-                ? snapshot.ErrorCode
-                : ErrorCode.EndpointStaleResult
-        };
+        return RemoteControllerData.Compose(snapshot, remoteData);
     }
 
     internal EndpointSession? CaptureActiveRemoteSession(
@@ -310,11 +276,7 @@ internal sealed class RemoteControllerRefreshCoordinator : IDisposable
             MihomoControllerSnapshotData snapshot;
             lock (_gate)
             {
-                snapshot = _controllerData is { } current
-                    && current.Generation == status.Generation
-                    && current.SelectionRevision == status.SelectionRevision
-                    ? current.Snapshot
-                    : CreateRemoteSnapshotBaseline(session);
+                snapshot = RemoteControllerData.CurrentOrBaseline(_controllerData, status, session);
             }
 
             if (refreshScope is ModeIntent)
@@ -586,11 +548,7 @@ internal sealed class RemoteControllerRefreshCoordinator : IDisposable
         lock (_gate)
         {
             if (!IsCurrentRemoteSession(session, status)) { return; }
-            MihomoControllerSnapshotData snapshot = _controllerData is { } currentData
-                && currentData.Generation == status.Generation
-                && currentData.SelectionRevision == status.SelectionRevision
-                ? currentData.Snapshot
-                : CreateRemoteSnapshotBaseline(session);
+            MihomoControllerSnapshotData snapshot = RemoteControllerData.CurrentOrBaseline(_controllerData, status, session);
             if (scope is ModeIntent or ProxySelectionIntent)
             {
                 bool proxySelection = scope is ProxySelectionIntent;
@@ -630,12 +588,6 @@ internal sealed class RemoteControllerRefreshCoordinator : IDisposable
         {
             completion.Completion.TrySetResult(succeeded);
         }
-    }
-
-    private static MihomoControllerSnapshotData CreateRemoteSnapshotBaseline(EndpointSession session)
-    {
-        CoreStatus status = MihomoControllerSnapshotData.InitialStatus(CoreState.Running, session.Handshake.Version);
-        return new MihomoControllerSnapshotData(status, [], [], [], [], [], [], [], null, null);
     }
 
     private async Task RunRemoteLogStreamAsync(
@@ -746,11 +698,6 @@ internal sealed class RemoteControllerRefreshCoordinator : IDisposable
 
         _queueThrottledPublish();
     }
-
-    private sealed record RemoteControllerData(
-        long Generation,
-        long SelectionRevision,
-        MihomoControllerSnapshotData Snapshot);
 
     private sealed record RemoteRefreshCompletion(
         long Generation,

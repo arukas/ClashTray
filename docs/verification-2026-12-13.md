@@ -40,3 +40,4 @@
 - TUN 后端｜集中控制器读写、受控重启、监听错误序号和状态修订，保留同一把日志锁与事件解绑。Release x64 TUN 生命周期、事务及服务请求边界集成测试 41/41。
 - 服务状态｜抽出只读查询以统一绑定归属、监听与 TUN 健康确认。首编 CS8604，改为先初始化探针再构造查询，Release x64 边界、请求、清理、架构和 TUN 生命周期集成测试 38/38。
 - Windows 路由｜将已有读取器与接口独立，隔离原生表布局、释放和健康判定，保留读取失败时的未知状态。Release x64 TunTransactionCoordinator、TunLifecycle 25/25。
+- 远端快照｜集中代次匹配、日志合成与基线选择，保留锁内缓存更新。首编状态变量重名，区分会话与核心状态后 Release x64 RemoteControllerRefreshCoordinator、ProxyOperationCoordinator 9/9。
