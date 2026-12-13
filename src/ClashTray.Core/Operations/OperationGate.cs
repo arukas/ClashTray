@@ -111,8 +111,6 @@ internal sealed class OperationGate : IDisposable
         }
     }
 
-    public void Release() => Exit();
-
     public void BeginQuiescing()
     {
         Interlocked.Exchange(ref _quiescing, 1);
@@ -124,11 +122,6 @@ internal sealed class OperationGate : IDisposable
         }
     }
 
-    /// <summary>
-    /// Admits a shared operation. Shared admissions run concurrently with each
-    /// other but never overlap an exclusive admission; a waiting exclusive
-    /// operation blocks new shared admissions (writer-preferring).
-    /// </summary>
     public async Task<Lease> AcquireSharedAsync(CancellationToken cancellationToken = default)
     {
         ThrowIfDisposed();
@@ -235,9 +228,6 @@ internal sealed class OperationGate : IDisposable
     /// </summary>
     public Lease? TryAcquire() => TryEnter() ? new Lease(this, isShared: false) : null;
 
-    /// <summary>
-    /// Lease-returning variant of <see cref="WaitForCleanupOwnershipAsync(TimeSpan, CancellationToken)"/>.
-    /// </summary>
     public async Task<Lease> AcquireCleanupOwnershipAsync(
         TimeSpan timeout,
         CancellationToken cancellationToken = default)
@@ -246,9 +236,6 @@ internal sealed class OperationGate : IDisposable
         return new Lease(this, isShared: false);
     }
 
-    /// <summary>
-    /// Lease-returning variant of <see cref="WaitForCleanupOwnershipAsync(CancellationToken)"/>.
-    /// </summary>
     public async Task<Lease> AcquireCleanupOwnershipAsync(CancellationToken cancellationToken = default)
     {
         await WaitForCleanupOwnershipAsync(cancellationToken).ConfigureAwait(false);

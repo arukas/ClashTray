@@ -18,8 +18,8 @@ internal sealed record RuntimeEnvironmentDependencies(
 
 public static class ClashTrayRuntimeFactory
 {
-    public static ClashTrayRuntime CreateProduction(AppPaths? paths = null, INetworkContextSource? networkContextSource = null) =>
-        new(RuntimeEnvironmentDependencies.Production(paths ?? new AppPaths()), networkContextSource: networkContextSource);
+    // Keep SSID monitoring out of production. Only isolated tests inject a network source.
+    public static ClashTrayRuntime CreateProduction(AppPaths? paths = null) => new(paths);
 
     public static ClashTrayRuntime CreateIsolated(AppPaths paths, HttpMessageHandler? subscriptionHttpMessageHandler = null)
     {

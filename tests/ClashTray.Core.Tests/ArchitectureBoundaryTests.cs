@@ -45,6 +45,18 @@ public sealed class ArchitectureBoundaryTests
     }
 
     [TestMethod]
+    public void ProductionEntryPointsDoNotAcceptNetworkMonitoringSources()
+    {
+        IEnumerable<MethodBase> entries = typeof(ClashTrayRuntime).GetConstructors().Cast<MethodBase>()
+            .Concat(typeof(ClashTrayRuntimeFactory).GetMethods(BindingFlags.Public | BindingFlags.Static));
+        foreach (MethodBase entry in entries)
+        {
+            Assert.IsFalse(entry.GetParameters().Any(parameter =>
+                typeof(INetworkContextSource).IsAssignableFrom(parameter.ParameterType)), entry.ToString());
+        }
+    }
+
+    [TestMethod]
     public void ProductionAssemblyContainsNoOwnedFixtureObserver()
     {
         Assembly core = typeof(ClashTrayRuntime).Assembly;

@@ -24,10 +24,6 @@ public partial class App : Application, IAsyncDisposable
     private bool _disposed;
     private RuntimeShutdownResult? _shutdownResult;
 
-    [SuppressMessage(
-        "Reliability",
-        "CA2000:Dispose objects before losing scope",
-        Justification = "The runtime takes ownership of the network context source and disposes it with the application lifecycle.")]
     internal App(SingleInstanceCoordinator instanceCoordinator, string? smokeDirectory = null)
     {
         _instanceCoordinator = instanceCoordinator;
@@ -38,11 +34,6 @@ public partial class App : Application, IAsyncDisposable
             : new AppPaths(
                 Path.Combine(smokeDirectory, "user"),
                 Path.Combine(smokeDirectory, "service"));
-#endif
-        // Wi-Fi/SSID switching is intentionally outside the 0.3.0 Beta scope.
-        // Keep the runtime seam available for a later release, but do not create
-        // a production network context source that could read or monitor SSIDs.
-#if DEBUG
         _runtime = runtimePaths is null
             ? ClashTrayRuntimeFactory.CreateProduction()
             : ClashTrayRuntimeFactory.CreateIsolated(runtimePaths, SmokeSubscriptionHandler.Instance);

@@ -84,11 +84,6 @@ public sealed partial class ClashTrayRuntime : IAsyncDisposable
     {
     }
 
-    public ClashTrayRuntime(AppPaths? paths, INetworkContextSource? networkContextSource)
-        : this(RuntimeEnvironmentDependencies.Production(paths ?? new AppPaths()), networkContextSource: networkContextSource)
-    {
-    }
-
     internal ClashTrayRuntime(
         RuntimeEnvironmentDependencies environment,
         IConfigurationCandidateValidator? candidateValidator = null,

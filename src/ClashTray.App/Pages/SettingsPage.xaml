@@ -92,9 +92,6 @@
                 <Button x:Name="SaveNetworkSettingsButton" x:Uid="SaveNetworkSettingsButton" Style="{StaticResource ClashTrayCompactButtonStyle}" Click="SaveButton_Click" HorizontalAlignment="Left" />
             </StackPanel>
         </Border>
-        <!-- Wi-Fi/SSID switching is deferred beyond the 0.3.0 Beta. The model
-             and runtime seam remain for a later release, but the Beta does not
-             expose SSID rules or network monitoring in the settings UI. -->
         <local:NetworkRuleSettingsSection x:Name="NetworkRuleSection" Visibility="Collapsed" />
         <local:EndpointSettingsSection x:Name="EndpointSection" />
         <Border Style="{StaticResource ClashTrayCardStyle}">
