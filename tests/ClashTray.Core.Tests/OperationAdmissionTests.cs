@@ -355,6 +355,62 @@ public sealed class OperationAdmissionTests
     }
 
     [TestMethod]
+    public async Task CleanupWaitsForEveryDistinctLeaseInAnyReleaseOrder()
+    {
+        foreach (int first in Enumerable.Range(0, 3))
+        {
+            foreach (int second in Enumerable.Range(0, 3).Where(i => i != first))
+            {
+                using OperationGate gate = new();
+                using OperationGate.Lease a = await gate.AcquireSharedAsync();
+                using OperationGate.Lease b = await gate.AcquireSharedAsync();
+                using OperationGate.Lease c = await gate.AcquireSharedAsync();
+                OperationGate.Lease[] leases = [a, b, c];
+                gate.BeginQuiescing();
+                Task<OperationGate.Lease> cleanup = gate.AcquireCleanupOwnershipAsync();
+                foreach (int index in new[] { first, second, 3 - first - second })
+                {
+                    await Assert.ThrowsExactlyAsync<RuntimeQuiescingException>(() => gate.AcquireSharedAsync());
+                    await Assert.ThrowsExactlyAsync<RuntimeQuiescingException>(() => gate.AcquireAsync());
+                    Assert.IsFalse(cleanup.IsCompleted);
+                    leases[index].Dispose();
+                    leases[index].Dispose();
+                }
+                using OperationGate.Lease owner = await cleanup.WaitAsync(TimeSpan.FromSeconds(2));
+            }
+        }
+    }
+
+    [TestMethod]
+    public async Task EveryToggleBurstJoinsOnlyTheOriginalTargetUntilCompletion()
+    {
+        for (int mask = 0; mask < 16; mask++)
+        {
+            BooleanSingleFlight<bool> toggle = new("TUN");
+            TaskCompletionSource<bool> release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            bool target = (mask & 1) != 0;
+            List<Task<bool>> joined = [toggle.RequestAsync(target, (_, _) => release.Task)];
+            try
+            {
+                for (int i = 1; i < 4; i++)
+                {
+                    bool next = (mask & (1 << i)) != 0;
+                    Task<bool> Send() => toggle.RequestAsync(next, static (_, _) => throw new AssertFailedException("Duplicate dispatch"));
+                    if (next == target) { joined.Add(Send()); }
+                    else { await Assert.ThrowsExactlyAsync<OperationBusyException>(Send); }
+                }
+                Assert.IsTrue(joined.TrueForAll(task => !task.IsCompleted));
+            }
+            finally
+            {
+                release.TrySetResult(target);
+            }
+            foreach (Task<bool> call in joined) { Assert.AreEqual(target, await call.WaitAsync(TimeSpan.FromSeconds(2))); }
+            Assert.AreEqual(!target, await toggle.RequestAsync(!target, static (value, _) => Task.FromResult(value)));
+        }
+    }
+
+    [TestMethod]
     public async Task CleanupOwnershipWaitsForSharedHolders()
     {
         using OperationGate gate = new();
