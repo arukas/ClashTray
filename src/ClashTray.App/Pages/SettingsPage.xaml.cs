@@ -31,11 +31,9 @@ public sealed partial class SettingsPage : UserControl
         EndpointSection.Initialize(runtime, _commands);
         ProviderSection.Initialize(_commands);
         CoreUpdateSection.Initialize(_commands);
-        NetworkRuleSection.Initialize(runtime, _commands);
         EndpointSection.StatusChanged += PresentSectionStatus;
         ProviderSection.StatusChanged += PresentSectionStatus;
         CoreUpdateSection.StatusChanged += PresentSectionStatus;
-        NetworkRuleSection.StatusChanged += PresentSectionStatus;
         ProviderSection.BusyChanged += RefreshMaintenanceActions;
         CoreUpdateSection.BusyChanged += RefreshMaintenanceActions;
         RefreshMaintenanceActions();
@@ -55,7 +53,6 @@ public sealed partial class SettingsPage : UserControl
         LoadSettings(_runtime.Settings);
         UpdateNetworkConfigurationState(snapshot);
         ProviderSection.UpdateSnapshot(context);
-        NetworkRuleSection.UpdateSnapshot(snapshot);
         EndpointSection.UpdateEndpointList(context.Endpoints, context.Controller.Endpoint.Id, context.Controller.State);
     }
 

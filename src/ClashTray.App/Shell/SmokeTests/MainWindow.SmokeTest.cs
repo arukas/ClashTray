@@ -181,7 +181,6 @@ public sealed partial class MainWindow
         await VerifyDesktopDispatchAsync(directory, sample);
         await VerifyConnectionsAndLogsInteractionsAsync(directory, sample);
         await VerifyNetworkSwitchErrorPresentationAsync(directory);
-        await VerifySsidFeatureScopeAsync(directory);
         await VerifySettingsDraftAsync(directory);
         await VerifySettingsSectionsAsync(directory, sample);
         NativeMethods.GetWindowRect(_windowHandle, out NativeMethods.Rect actual);

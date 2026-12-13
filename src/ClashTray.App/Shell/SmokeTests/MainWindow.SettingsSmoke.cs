@@ -14,7 +14,7 @@ public sealed partial class MainWindow
     private static object FindSettingsControl(SettingsPage page, string name)
     {
         if (page.FindName(name) is object direct) { return direct; }
-        string[] sections = ["EndpointSection", "ProviderSection", "CoreUpdateSection", "NetworkRuleSection"];
+        string[] sections = ["EndpointSection", "ProviderSection", "CoreUpdateSection"];
         foreach (string section in sections)
         {
             if (page.FindName(section) is FrameworkElement element && element.FindName(name) is object control) { return control; }
@@ -417,33 +417,43 @@ public sealed partial class MainWindow
             ErrorCode.NetworkRuleTargetMissing);
 
         NavigateTo(ControllerPanelPage.Settings);
-        UpdateSnapshot(local with { NetworkSwitch = status });
+        RuntimeSnapshot missing = local with { NetworkSwitch = status };
+        UpdateSnapshot(missing);
         RootGrid.UpdateLayout();
         string expectedMissingTarget = LocalizationService.Format(
             "NetworkSwitchStatusErrorFormat",
             LocalizationService.Format("NetworkSwitchStatusFormat", LocalizationService.Get("NetworkSwitchStateFailed"), "Office Wi-Fi"),
             LocalizationService.Get("NetworkSwitchErrorTargetMissing"));
-        if (((TextBlock)FindSettingsControl(_settingsPage!, "NetworkSwitchStateText")).Text != expectedMissingTarget)
-        {
-            throw new InvalidOperationException("Missing network-switch target error was not localized in the settings page.");
-        }
-
         status = status with
         {
             LastDecision = status.LastDecision! with { Reason = NetworkSwitchReason.ExecutionFailed },
             ErrorMessage = "Automatic switch failed.",
             ErrorCode = ErrorCode.ConfigurationSwitchFailed
         };
-        UpdateSnapshot(local with { NetworkSwitch = status });
+        RuntimeSnapshot failed = local with { NetworkSwitch = status };
+        UpdateSnapshot(failed);
         RootGrid.UpdateLayout();
+        UpdateSnapshot(local);
+        await VerifySsidFeatureScopeAsync(directory);
+
+        // Exercise the deferred editor separately, after measuring the actual settings page.
+        NetworkRuleSettingsSection editor = new();
+        editor.Initialize(_runtime, new SettingsPageCommands(_runtime));
+        editor.UpdateSnapshot(missing);
+        TextBlock state = (TextBlock)editor.FindName("NetworkSwitchStateText");
+        if (state.Text != expectedMissingTarget)
+        {
+            throw new InvalidOperationException("Missing network-switch target error was not localized.");
+        }
+        editor.UpdateSnapshot(failed);
         string expectedExecutionFailure = LocalizationService.Format(
             "NetworkSwitchStatusErrorFormat",
             LocalizationService.Format("NetworkSwitchStatusFormat", LocalizationService.Get("NetworkSwitchStateFailed"), "Office Wi-Fi"),
             LocalizationService.Get("NetworkSwitchErrorExecution"));
-        string failureText = ((TextBlock)FindSettingsControl(_settingsPage!, "NetworkSwitchStateText")).Text;
+        string failureText = state.Text;
         if (failureText != expectedExecutionFailure)
         {
-            throw new InvalidOperationException("Network-switch execution error was not localized in the settings page.");
+            throw new InvalidOperationException("Network-switch execution error was not localized.");
         }
 
         RuntimeSnapshot after = _runtime.Snapshot;
@@ -468,7 +478,6 @@ public sealed partial class MainWindow
                 NetworkStateChanged = proxyChanged || tunChanged,
                 TunStateChanged = tunChanged
             }, DiagnosticJsonOptions));
-        UpdateSnapshot(local);
     }
 
     private async Task VerifySsidFeatureScopeAsync(string directory)
@@ -476,22 +485,23 @@ public sealed partial class MainWindow
         NavigateTo(ControllerPanelPage.Settings);
         RootGrid.UpdateLayout();
 
-        if (FindSettingsControl(_settingsPage!, "NetworkSwitchCard") is not Border networkSwitchCard
-            || networkSwitchCard.Visibility != Visibility.Collapsed
-            || FindSettingsControl(_settingsPage!, "NetworkSwitchRulesCard") is not Border networkSwitchRulesCard
-            || networkSwitchRulesCard.Visibility != Visibility.Collapsed)
+        bool hasEditor = _settingsPage!.FindName("NetworkRuleSection") is not null
+            || VisualDescendants<NetworkRuleSettingsSection>(_settingsPage).Any();
+        if (hasEditor || NetworkRuleSettingsSection.Instances != 0
+            || NetworkRuleSettingsSection.Initializations != 0 || NetworkRuleSettingsSection.SnapshotUpdates != 0
+            || _runtime!.Snapshot.NetworkSwitch?.Available == true)
         {
-            throw new InvalidOperationException("The desktop settings page unexpectedly exposes Wi-Fi configuration switching.");
+            throw new InvalidOperationException("Settings activated the deferred Wi-Fi editor or its network source.");
         }
 
         await File.WriteAllTextAsync(
             Path.Combine(directory, "ssid-feature-checks.json"),
             JsonSerializer.Serialize(new
             {
-                SettingsCardsVisible = networkSwitchCard.Visibility == Visibility.Visible
-                    || networkSwitchRulesCard.Visibility == Visibility.Visible,
-                SwitchCardVisibility = networkSwitchCard.Visibility.ToString(),
-                RulesCardVisibility = networkSwitchRulesCard.Visibility.ToString(),
+                NetworkRuleSettingsSection.Instances,
+                NetworkRuleSettingsSection.Initializations,
+                NetworkRuleSettingsSection.SnapshotUpdates,
+                SettingsCardsVisible = hasEditor,
                 ReportedNetworkSourceAvailable = _runtime!.Snapshot.NetworkSwitch?.Available
             }, DiagnosticJsonOptions));
     }

@@ -92,7 +92,6 @@
                 <Button x:Name="SaveNetworkSettingsButton" x:Uid="SaveNetworkSettingsButton" Style="{StaticResource ClashTrayCompactButtonStyle}" Click="SaveButton_Click" HorizontalAlignment="Left" />
             </StackPanel>
         </Border>
-        <local:NetworkRuleSettingsSection x:Name="NetworkRuleSection" Visibility="Collapsed" />
         <local:EndpointSettingsSection x:Name="EndpointSection" />
         <Border Style="{StaticResource ClashTrayCardStyle}">
             <StackPanel Spacing="8">

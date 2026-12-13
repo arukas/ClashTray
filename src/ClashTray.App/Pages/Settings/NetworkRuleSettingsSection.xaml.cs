@@ -17,13 +17,27 @@ public sealed partial class NetworkRuleSettingsSection : UserControl
     private RuntimeSnapshot? _lastSnapshot;
     private string _configurationIdsSignature = string.Empty;
     private readonly List<NetworkRuleEditorRow> _networkRuleRows = [];
-    public NetworkRuleSettingsSection() => InitializeComponent();
+#if DEBUG
+    internal static int Instances { get; private set; }
+    internal static int Initializations { get; private set; }
+    internal static int SnapshotUpdates { get; private set; }
+#endif
+
+    public NetworkRuleSettingsSection()
+    {
+#if DEBUG
+        Instances++;
+#endif
+        InitializeComponent();
+    }
 
     internal void Initialize(ClashTrayRuntime runtime, SettingsPageCommands commands)
     {
+#if DEBUG
+        Initializations++;
+#endif
         _runtime = runtime;
         _commands = commands;
-
     }
 
     private async void SaveNetworkSwitchButton_Click(object sender, RoutedEventArgs e)
@@ -127,6 +141,9 @@ public sealed partial class NetworkRuleSettingsSection : UserControl
 
     internal void UpdateSnapshot(RuntimeSnapshot snapshot)
     {
+#if DEBUG
+        SnapshotUpdates++;
+#endif
         if (NetworkSwitchEnabledSwitch is null)
         {
             return;
