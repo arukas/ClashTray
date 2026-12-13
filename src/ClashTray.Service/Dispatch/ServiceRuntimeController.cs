@@ -19,7 +19,6 @@ internal sealed class ServiceRuntimeController : IAsyncDisposable
     private static readonly TimeSpan TunOperationTimeout = TimeSpan.FromSeconds(15);
     private static readonly TimeSpan CoreUpdateOperationTimeout = TimeSpan.FromMinutes(6);
 
-    private readonly Action<ServiceRequest>? _requestExecutionObserved;
     public Guid ServiceInstanceId { get; } = Guid.NewGuid();
     private readonly HttpClient _coreUpdateHttpClient = new() { Timeout = TimeSpan.FromMinutes(5) };
     private readonly JsonSerializerOptions _jsonOptions = new(JsonSerializerDefaults.Web);
@@ -38,7 +37,7 @@ internal sealed class ServiceRuntimeController : IAsyncDisposable
     private readonly Func<CancellationToken, CancellationTokenSource>? _operationDeadlineForTest;
     private readonly CancellationTokenSource _lifetimeCts = new();
 
-    private readonly ServiceRequestLedger _requests;
+    private readonly ServiceRequestDispatcher _dispatcher;
     private int _cleanupWaiters;
     private TunState _tunState = TunState.Off;
     private long _tunStateRevision;
@@ -68,8 +67,7 @@ internal sealed class ServiceRuntimeController : IAsyncDisposable
         Action<ServiceRequest>? requestExecutionObserved = null)
     {
         AppPaths runtimePaths = paths ?? new AppPaths();
-        _requests = new ServiceRequestLedger(requestTimeProvider ?? TimeProvider.System, requestCacheCapacity);
-        _requestExecutionObserved = requestExecutionObserved;
+        ServiceRequestLedger ledger = new(requestTimeProvider ?? TimeProvider.System, requestCacheCapacity);
         _logger = loggerFactory?.CreateLogger<ServiceRuntimeController>() ?? NullLogger<ServiceRuntimeController>.Instance;
         _restoreOwnedProxyStates = restoreOwnedProxyStates
             ?? (() => _ = SystemProxyRecovery.RestoreOwnedStatesForLoadedUsers());
@@ -87,6 +85,9 @@ internal sealed class ServiceRuntimeController : IAsyncDisposable
             shouldRetryEnable: () => Volatile.Read(ref _tunDesired) != 0,
             logger: loggerFactory?.CreateLogger<TunTransactionCoordinator>());
         _core.ProcessManager.LogLineReceived += OnProcessLogLine;
+        _dispatcher = new ServiceRequestDispatcher(
+            ledger, ServiceInstanceId, _logger, _jsonOptions, requestExecutionObserved,
+            CreateOperationTimeout, HandleCoreAsync, IsCurrentTunTarget, Deserialize<ServiceTunPayload>, Failure, _lifetimeCts.Token);
     }
 
     public CoreState CoreState => _core.ProcessManager.State;
@@ -94,111 +95,7 @@ internal sealed class ServiceRuntimeController : IAsyncDisposable
     public Task<ServiceResponse> HandleAsync(ServiceRequest request, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
-        return HandleWithRequestCacheAsync(request, cancellationToken);
-    }
-
-    private async Task<ServiceResponse> HandleWithRequestCacheAsync(
-        ServiceRequest request,
-        CancellationToken callerCancellationToken)
-    {
-        if (request.ProtocolVersion != ServiceProtocol.CurrentVersion)
-        {
-            _logger.LogWarning(
-                "Rejected service request {RequestId}: unsupported protocol version {ProtocolVersion}.",
-                request.RequestId,
-                request.ProtocolVersion);
-            return Failure(
-                request,
-                $"不支持的 ClashTray 服务协议版本：{request.ProtocolVersion}。",
-                _core.ProcessManager.State);
-        }
-
-        if (request.RequestId == Guid.Empty)
-        {
-            return Failure(request, "服务请求必须提供非空操作 ID。", errorCode: ServiceErrorCode.RequestIdentityConflict);
-        }
-
-        if (request.ExpectedServiceInstanceId != Guid.Empty && request.ExpectedServiceInstanceId != ServiceInstanceId)
-        { return UnknownResult(request, "服务实例已更换，原请求结果无法确认。"); }
-
-        RequestAdmission admission = _requests.Admit(request, () => ClassifyRetention(request));
-        switch (admission.Kind)
-        {
-            case RequestAdmissionKind.IdentityConflict:
-                _logger.LogWarning("Rejected service request {RequestId}: request ID reused with a different command.", request.RequestId);
-                return Failure(request, "服务请求 ID 已用于不同的命令，拒绝重复执行。", _core.ProcessManager.State, ServiceErrorCode.RequestIdentityConflict);
-            case RequestAdmissionKind.ResultUnavailable:
-                return UnknownResult(request, "原请求结果不存在或已过期；不会重新执行命令。");
-            case RequestAdmissionKind.Saturated:
-                _logger.LogWarning("Rejected service request {RequestId}: request cache is saturated.", request.RequestId);
-                return Failure(request, "服务请求的有界结果保留配额已满，请稍后重试。", _core.ProcessManager.State, ServiceErrorCode.OperationBusy);
-        }
-        ServiceRequestLedger.Entry cached = admission.Entry!;
-        if (admission.Kind == RequestAdmissionKind.Execute) { _ = ExecuteCachedRequestAsync(request, cached); }
-        return await cached.Completion.Task.WaitAsync(callerCancellationToken).ConfigureAwait(false);
-    }
-
-    private RequestRetentionKind ClassifyRetention(ServiceRequest request)
-    {
-        if (request.Command == ServiceCommand.GetStatus) { return RequestRetentionKind.Observation; }
-        // Stop can only stop this process manager's own child, including a
-        // stopped child. Invalid TUN targets cannot consume the cleanup reserve.
-        if (request.Command == ServiceCommand.StopCore) { return RequestRetentionKind.Cleanup; }
-        if (request.Command == ServiceCommand.DisableTun)
-        {
-            try
-            {
-                ServiceTunPayload payload = Deserialize<ServiceTunPayload>(request.Payload);
-                if (!payload.Enabled && IsCurrentTunTarget(payload)) { return RequestRetentionKind.Cleanup; }
-            }
-            catch (Exception exception) when (exception is JsonException or InvalidDataException)
-            {
-                // Keep malformed requests in the ordinary quota. The original
-                // handler reports their validation error through its cache.
-            }
-        }
-        return RequestRetentionKind.Mutation;
-    }
-
-    [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Cached command execution converts any failure into a failure ServiceResponse so concurrent joiners always observe a completed result.")]
-    private async Task ExecuteCachedRequestAsync(ServiceRequest request, ServiceRequestLedger.Entry cached)
-    {
-        CancellationToken operationToken = default;
-        try
-        {
-            using CancellationTokenSource operationTimeout = CreateOperationTimeout(request.Command);
-            operationToken = operationTimeout.Token;
-            _requestExecutionObserved?.Invoke(request);
-            ServiceResponse response = await HandleCoreAsync(request, operationTimeout.Token)
-                .ConfigureAwait(false);
-            response = response with { ServiceInstanceId = ServiceInstanceId };
-            if (JsonSerializer.Serialize(response, _jsonOptions).Length > ServiceProtocol.MaximumResponseCharacters)
-            { response = UnknownResult(request, "服务响应超过大小限制，必须核对已确认状态。"); }
-            _requests.Complete(cached, response);
-        }
-        catch (OperationCanceledException) when (_lifetimeCts.IsCancellationRequested)
-        {
-            _requests.Cancel(cached, _lifetimeCts.Token);
-        }
-        catch (OperationCanceledException exception) when (operationToken.IsCancellationRequested)
-        {
-            string detail = exception is ListenerReadinessCancelledException readinessCancelled
-                ? $" {readinessCancelled.Diagnostic}" : string.Empty;
-            _requests.Complete(cached, Failure(request, $"ClashTray 服务操作超过执行期限。{detail}",
-                _core.ProcessManager.State, ServiceErrorCode.OperationTimedOut));
-        }
-        catch (Exception exception)
-        {
-            _logger.LogWarning(
-                "Service command {Command} ({RequestId}) failed: {Error}",
-                request.Command,
-                request.RequestId,
-                ErrorSanitizer.Sanitize(exception));
-            _requests.Complete(cached,
-                Failure(request, ErrorSanitizer.Sanitize(exception), _core.ProcessManager.State,
-                    CoreStartFailure.ClassifyException(exception)));
-        }
-
+        return _dispatcher.DispatchAsync(request, cancellationToken);
     }
 
     [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "The command dispatch boundary converts any handler failure into a failure ServiceResponse instead of throwing across the IPC boundary.")]
@@ -868,10 +765,6 @@ internal sealed class ServiceRuntimeController : IAsyncDisposable
             ProtocolVersion: ServiceProtocol.CurrentVersion,
             RuntimeBinding: _core.RuntimeBinding,
             ServiceInstanceId: ServiceInstanceId);
-
-    private ServiceResponse UnknownResult(ServiceRequest request, string error) =>
-        Failure(request, error, errorCode: ServiceErrorCode.RequestResultUnavailable) with
-        { DispatchState = ServiceDispatchState.DispatchedAwaitingResult };
 
     private T Deserialize<T>(string? payload) where T : class =>
         string.IsNullOrWhiteSpace(payload)
