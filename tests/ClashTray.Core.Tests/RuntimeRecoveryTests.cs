@@ -305,7 +305,16 @@ public sealed class RuntimeRecoveryTests
     }
 
     [TestMethod]
-    public async Task RefusedStopReconfirmsOriginalCoreWithoutAnotherStop()
+    public async Task RefusedStopReconfirmsOriginalCoreWithoutAnotherStop() =>
+        await VerifyRefusedStopsAsync(1, 0);
+
+    [TestMethod]
+    [DataRow(3, 0)]
+    [DataRow(2, 1)]
+    public async Task RepeatedRefusalsRequireFreshHealthChecks(int attempts, int transientFailures) =>
+        await VerifyRefusedStopsAsync(attempts, transientFailures);
+
+    private static async Task VerifyRefusedStopsAsync(int attempts, int transientFailures)
     {
         await using TestFixtureDirectory fixture = new();
         string root = fixture.Root;
@@ -322,15 +331,27 @@ public sealed class RuntimeRecoveryTests
             ownership: new FixtureCoreOwnershipObservationSource(), controllerApiFactory: () => api);
         await runtime.InitializeAsync();
         CoreRuntimeBinding? original = runtime.ActiveRuntimeBinding;
-        InvalidOperationException failure = await Assert.ThrowsExactlyAsync<InvalidOperationException>(
-            () => runtime.SetActiveConfigurationAsync(second.Id));
-        Assert.AreEqual(1, service.Commands.Count(command => command == ServiceCommand.StopCore));
-        Assert.IsFalse(service.Commands.Contains(ServiceCommand.StartCore));
-        Assert.AreSame(original, runtime.ActiveRuntimeBinding);
-        Assert.IsTrue(runtime.IsCoreHealthConfirmedForTesting);
-        Assert.AreEqual(first.Id, runtime.Settings.ActiveConfigurationId);
-        Assert.IsFalse(File.Exists(paths.ConfigurationSwitchJournalFile));
-        StringAssert.Contains(failure.Message, "TUN 路由仍在使用", StringComparison.Ordinal);
+        Assert.IsNotNull(original);
+        int before = 0;
+        service.OnRefusal = () =>
+        {
+            before = handler.VersionRequests;
+            handler.FailNextVersionRequests(transientFailures);
+        };
+        for (int attempt = 1; attempt <= attempts; attempt++)
+        {
+            InvalidOperationException failure = await Assert.ThrowsExactlyAsync<InvalidOperationException>(
+                () => runtime.SetActiveConfigurationAsync(second.Id));
+            Assert.AreEqual(attempt, service.Commands.Count(command => command == ServiceCommand.StopCore));
+            Assert.IsFalse(service.Commands.Contains(ServiceCommand.StartCore));
+            Assert.IsTrue(handler.VersionRequests - before > transientFailures);
+            Assert.AreSame(original, runtime.ActiveRuntimeBinding);
+            Assert.IsTrue(runtime.IsCoreHealthConfirmedForTesting);
+            Assert.AreEqual(first.Id, runtime.Settings.ActiveConfigurationId);
+            Assert.AreEqual(first.Id, settings.Settings.ActiveConfigurationId);
+            Assert.IsFalse(File.Exists(paths.ConfigurationSwitchJournalFile));
+            StringAssert.Contains(failure.Message, "TUN 路由仍在使用", StringComparison.Ordinal);
+        }
     }
 
     [TestMethod]
@@ -477,6 +498,7 @@ public sealed class RuntimeRecoveryTests
             _settings = settings;
         }
 
+        public Action? OnRefusal { get; set; }
         public bool RefuseStop { get; init; }
         public ConcurrentQueue<ServiceCommand> Commands { get; } = new();
 
@@ -495,6 +517,7 @@ public sealed class RuntimeRecoveryTests
             {
                 if (RefuseStop)
                 {
+                    OnRefusal?.Invoke();
                     return Task.FromResult(new ServiceResponse(Guid.NewGuid(), false, TunState.Unknown,
                         Error: "TUN 路由仍在使用", Core: CoreState.Running));
                 }
@@ -518,6 +541,8 @@ public sealed class RuntimeRecoveryTests
 
     private sealed class RecoveryControllerHandler : HttpMessageHandler
     {
+        private int _versionRequests;
+        public int VersionRequests => Volatile.Read(ref _versionRequests);
         private int _failAllVersionRequests;
         private int _remainingVersionFailures;
 
@@ -533,6 +558,7 @@ public sealed class RuntimeRecoveryTests
             string path = request.RequestUri?.AbsolutePath ?? string.Empty;
             if (path == "/version")
             {
+                Interlocked.Increment(ref _versionRequests);
                 if (Volatile.Read(ref _failAllVersionRequests) == 1 || TryConsumeVersionFailure())
                 {
                     return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable)

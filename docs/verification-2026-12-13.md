@@ -30,3 +30,4 @@
 - 93a712c｜节点/组 × 2/5 代交替，防回切复用旧请求，每代取消一名等待者、核请求数与旧代拒绝，完成后重测发新请求。Release x64 RuntimeEndpointTests 延迟 6/6。
 - 28bfc2c｜防 TUN 恢复回写旧端口，开/关两初态各 A→B→A，逐步核绑定、保存及运行时完整设置、TUN 状态与启用次数。Release x64 RuntimeOneTimeControllerPortTests 27/27。
 - 9f76d4d｜防缓存误判和未知路由误放行，全部 7 种适配器状态 × 256 组标志，核关闭阻断、启用条件和互斥。Release x64 集成 TunLifecycleTests 14/14。
+- 5b92efc｜连续拒停 3 次或 2 次且每次首探失败，防误用旧健康状态，每次核新版本探测、仅一次停止、无启动、原绑定与配置不变且无残留事务。Release x64 RuntimeRecoveryTests 18/18。
