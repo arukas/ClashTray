@@ -50,3 +50,4 @@
 - 端口分配｜独立控制器候选选择与结果，隔离套接字探测，保持固定监听、候选预算及取消规则。Release x64 LocalPortProbe、ControllerPort 40/40。
 - Mihomo 输出｜抽出有界拆行、截断和验证流排空，进程管理仍负责挂接与释放。首编转发签名漏取消令牌，补齐后 Release x64 MihomoOutputLineReader、MihomoProcessManager 39/39。
 - 配置候选｜分离 YAML 限制、候选验证和异常清理，避免混入文件提交。首编 CA1308，保留存储入口的小写扩展名规则后 Release x64 配置、候选、订阅期限及刷新 78/78。
+- 配置元数据｜单独解析、保护订阅地址并写入元数据，保留路径校验、旧格式迁移及 YAML 共同提交锁。Release x64 配置存储、切换和订阅刷新 133/133。

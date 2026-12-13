@@ -19,6 +19,7 @@ public sealed partial class ConfigurationStore
     private readonly AppPaths _paths;
     private readonly HttpMessageHandler? _subscriptionHandler;
     private readonly ConfigurationCandidateValidation _validation;
+    private readonly ConfigurationMetadataStore _metadata;
     private readonly TimeSpan _subscriptionTimeout;
     private readonly TimeProvider _timeProvider;
     private readonly JsonSerializerOptions _jsonOptions = new(JsonSerializerDefaults.Web)
@@ -47,6 +48,7 @@ public sealed partial class ConfigurationStore
         // An injected handler is owned by the caller; the complete download has one deadline.
         _subscriptionHandler = subscriptionHandler;
         _validation = new ConfigurationCandidateValidation(paths, candidateValidator);
+        _metadata = new ConfigurationMetadataStore(_jsonOptions, ValidateConfigurationPath, MetadataPath, ValidateSubscriptionUri);
         _subscriptionTimeout = subscriptionTimeout;
         _timeProvider = timeProvider;
         _paths.EnsureDirectories();
@@ -104,7 +106,7 @@ public sealed partial class ConfigurationStore
             byte[]? bytes = await ReadExistingFileAsync(MetadataPath(id), MaxMetadataBytes, cancellationToken);
             if (bytes is null) { return null; }
 
-            ConfigurationProfile? profile = TryParseMetadata(bytes, id, out bool requiresMigration);
+            ConfigurationProfile? profile = _metadata.TryParse(bytes, id, out bool requiresMigration);
             return requiresMigration ? await ReadAndMigrateLegacyMetadataAsync(id, cancellationToken) : profile;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException)
@@ -197,7 +199,7 @@ public sealed partial class ConfigurationStore
     private async Task RecoverDeletionAsync(string path, string marker, string metadataPath, CancellationToken cancellationToken)
     {
         byte[]? staged = await ReadExistingFileAsync(marker, MaxMetadataBytes, cancellationToken);
-        if (staged is null || TryParseMetadata(staged, Path.GetFileNameWithoutExtension(path), out _) is not { } owner
+        if (staged is null || _metadata.TryParse(staged, Path.GetFileNameWithoutExtension(path), out _) is not { } owner
             || !string.Equals(owner.Path, path, StringComparison.OrdinalIgnoreCase))
         {
             return;
@@ -219,23 +221,6 @@ public sealed partial class ConfigurationStore
     public static void ValidateYaml(ReadOnlySpan<byte> content, CancellationToken cancellationToken = default) =>
         ConfigurationCandidateValidation.ValidateYaml(content, cancellationToken);
 
-    private ConfigurationProfile? TryParseMetadata(byte[] content, string fileId, out bool requiresMigration)
-    {
-        requiresMigration = false;
-        try
-        {
-            StoredConfigurationProfile? stored = JsonSerializer.Deserialize<StoredConfigurationProfile>(content, _jsonOptions);
-            if (!string.Equals(stored?.Id, fileId, StringComparison.OrdinalIgnoreCase)) { return null; }
-            ConfigurationProfile? profile = CreateProfile(stored, out requiresMigration);
-            return profile is null ? null : profile with { Path = ValidateConfigurationPath(profile.Id, profile.Path) };
-        }
-        catch (Exception exception) when (exception is JsonException or InvalidDataException)
-        {
-            requiresMigration = false;
-            return null;
-        }
-    }
-
     internal async Task<ConfigurationProfile?> ReadAndMigrateLegacyMetadataAsync(string id, CancellationToken cancellationToken)
     {
         await MetadataChanges.WaitAsync(cancellationToken);
@@ -243,10 +228,10 @@ public sealed partial class ConfigurationStore
         {
             byte[]? current = await ReadExistingFileAsync(MetadataPath(id), MaxMetadataBytes, cancellationToken);
             if (current is null) { return null; }
-            ConfigurationProfile? profile = TryParseMetadata(current, id, out bool requiresMigration);
+            ConfigurationProfile? profile = _metadata.TryParse(current, id, out bool requiresMigration);
             if (profile is not null && requiresMigration)
             {
-                await WriteMetadataAsync(profile, cancellationToken);
+                await _metadata.WriteAsync(profile, cancellationToken);
             }
             return profile;
         }
@@ -256,79 +241,8 @@ public sealed partial class ConfigurationStore
     internal async Task SaveMetadataAsync(ConfigurationProfile profile, CancellationToken cancellationToken)
     {
         await MetadataChanges.WaitAsync(cancellationToken);
-        try { await WriteMetadataAsync(profile, cancellationToken); }
+        try { await _metadata.WriteAsync(profile, cancellationToken); }
         finally { MetadataChanges.Release(); }
-    }
-
-    private async Task WriteMetadataAsync(ConfigurationProfile profile, CancellationToken cancellationToken)
-    {
-        string? protectedSubscriptionUri = profile.SubscriptionUri is null
-            ? null
-            : WindowsDataProtection.ProtectString(profile.SubscriptionUri.AbsoluteUri);
-        PersistedConfigurationProfile persisted = new PersistedConfigurationProfile(
-            profile.Id,
-            profile.Name,
-            profile.Path,
-            protectedSubscriptionUri,
-            profile.LastRefreshed,
-            profile.IsActive,
-            profile.RefreshHours);
-        await AtomicFile.WriteJsonAsync(MetadataPath(profile.Id), persisted, _jsonOptions, cancellationToken);
-    }
-
-    private static ConfigurationProfile? CreateProfile(
-        StoredConfigurationProfile? stored,
-        out bool requiresMigration)
-    {
-        requiresMigration = false;
-        if (stored is null
-            || string.IsNullOrWhiteSpace(stored.Id)
-            || string.IsNullOrWhiteSpace(stored.Name)
-            || string.IsNullOrWhiteSpace(stored.Path))
-        {
-            return null;
-        }
-
-        Uri? subscriptionUri = null;
-        if (!string.IsNullOrWhiteSpace(stored.SubscriptionUriProtected))
-        {
-            string decrypted;
-            try
-            {
-                decrypted = WindowsDataProtection.UnprotectString(stored.SubscriptionUriProtected);
-            }
-            catch (CryptographicException exception)
-            {
-                throw new InvalidDataException("订阅地址无法解密。", exception);
-            }
-
-            if (!Uri.TryCreate(decrypted, UriKind.Absolute, out subscriptionUri))
-            {
-                throw new InvalidDataException("订阅地址无效。");
-            }
-
-            ValidateSubscriptionUri(subscriptionUri);
-            requiresMigration = !string.IsNullOrWhiteSpace(stored.SubscriptionUri);
-        }
-        else if (!string.IsNullOrWhiteSpace(stored.SubscriptionUri))
-        {
-            if (!Uri.TryCreate(stored.SubscriptionUri, UriKind.Absolute, out subscriptionUri))
-            {
-                throw new InvalidDataException("订阅地址无效。");
-            }
-
-            ValidateSubscriptionUri(subscriptionUri);
-            requiresMigration = true;
-        }
-
-        return new ConfigurationProfile(
-            stored.Id,
-            stored.Name,
-            stored.Path,
-            subscriptionUri,
-            stored.LastRefreshed,
-            stored.IsActive,
-            subscriptionUri is not null && stored.RefreshHours is >= 1 and <= 168 ? stored.RefreshHours : null);
     }
 
     private Task ValidateCandidateBytesAsync(
@@ -346,7 +260,7 @@ public sealed partial class ConfigurationStore
         {
             byte[]? previousMetadata = await ReadExistingFileAsync(metadataPath, MaxMetadataBytes, cancellationToken);
             if (profile.SubscriptionUri is null && previousMetadata is not null
-                && TryParseMetadata(previousMetadata, profile.Id, out _) is { SubscriptionUri: null } existing)
+                && _metadata.TryParse(previousMetadata, profile.Id, out _) is { SubscriptionUri: null } existing)
             {
                 // A local ID is derived from its bytes. Keep its registered extension on reimport.
                 profile = profile with { Path = existing.Path };
@@ -356,7 +270,7 @@ public sealed partial class ConfigurationStore
             await AtomicFile.WriteBytesAsync(profile.Path, bytes, cancellationToken);
             try
             {
-                await WriteMetadataAsync(profile, cancellationToken);
+                await _metadata.WriteAsync(profile, cancellationToken);
             }
             catch (Exception commitException)
             {
@@ -453,32 +367,4 @@ public sealed partial class ConfigurationStore
         string sanitized = new string(name.Select(character => invalid.Contains(character) ? '_' : character).ToArray()).Trim();
         return string.IsNullOrWhiteSpace(sanitized) ? "未命名配置" : sanitized[..Math.Min(64, sanitized.Length)];
     }
-
-    private sealed class StoredConfigurationProfile
-    {
-        public string? Id { get; set; }
-
-        public string? Name { get; set; }
-
-        public string? Path { get; set; }
-
-        public string? SubscriptionUri { get; set; }
-
-        public string? SubscriptionUriProtected { get; set; }
-
-        public DateTimeOffset? LastRefreshed { get; set; }
-
-        public bool IsActive { get; set; }
-
-        public int? RefreshHours { get; set; }
-    }
-
-    private sealed record PersistedConfigurationProfile(
-        string Id,
-        string Name,
-        string Path,
-        string? SubscriptionUriProtected,
-        DateTimeOffset? LastRefreshed,
-        bool IsActive,
-        int? RefreshHours);
 }
