@@ -137,7 +137,7 @@ public static class EndpointTransportFactory
                 throw new InvalidOperationException("A custom CA certificate is required for this endpoint.");
             }
 
-            if (!IsCertificateAuthority(customCaCertificate))
+            if (!EndpointCertificateValidator.IsCertificateAuthority(customCaCertificate))
             {
                 throw new InvalidOperationException("The custom endpoint certificate must be a CA certificate.");
             }
@@ -166,12 +166,4 @@ public static class EndpointTransportFactory
         byte[] encoded = certificate.Export(X509ContentType.Cert);
         return X509CertificateLoader.LoadCertificate(encoded);
     }
-
-    private static bool IsCertificateAuthority(X509Certificate2 certificate) =>
-        certificate.Extensions
-            .OfType<X509BasicConstraintsExtension>()
-            .Any(extension => extension.CertificateAuthority)
-        && certificate.Extensions
-            .OfType<X509KeyUsageExtension>()
-            .All(extension => (extension.KeyUsages & X509KeyUsageFlags.KeyCertSign) != 0);
 }
