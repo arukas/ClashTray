@@ -28,7 +28,7 @@ internal sealed class ServiceRuntimeController : IAsyncDisposable
     private readonly SemaphoreSlim _operationGate = new(1, 1);
     private readonly BooleanSingleFlight<TunTransactionResult> _tunSingleFlight =
         new("TUN", cancelWhenNoWaiters: false);
-    private readonly object _tunLogGate = new();
+    private readonly ControllerTunTransactionBackend _tun;
     private readonly ITunNetworkHealthProbe _tunHealthProbe;
     private readonly TunTransactionCoordinator _tunTransactions;
     private readonly ILogger _logger;
@@ -39,12 +39,7 @@ internal sealed class ServiceRuntimeController : IAsyncDisposable
 
     private readonly ServiceRequestDispatcher _dispatcher;
     private int _cleanupWaiters;
-    private TunState _tunState = TunState.Off;
-    private long _tunStateRevision;
     private int _tunDesired;
-    private long _tunListenerErrorSequence;
-    private long _tunConfirmedListenerErrorSequence;
-    private string? _lastTunListenerError;
 
     public ServiceRuntimeController(AppPaths? paths = null, string? managedUserSid = null, ILoggerFactory? loggerFactory = null)
         : this(paths, managedUserSid, null, loggerFactory)
@@ -76,15 +71,16 @@ internal sealed class ServiceRuntimeController : IAsyncDisposable
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(_defaultOperationTimeout, TimeSpan.Zero);
         _core = new ServiceCoreLifecycle(runtimePaths, managedUserSid, _logger, _defaultOperationTimeout,
             beforeCoreStartForTest, afterCoreStartForTest, listenerInspectorForTest);
-        _core.TunStateObserved += SetTunState;
+        _tun = new ControllerTunTransactionBackend(_core, _jsonOptions, _logger, StartCoreAsync);
+        _core.TunStateObserved += _tun.SetTunState;
         _coreUpdates = new ServiceCoreUpdateHandler(runtimePaths, _core.ProcessManager, _coreUpdateHttpClient, managedUserSid);
         _tunHealthProbe = tunHealthProbe ?? new WindowsTunNetworkHealthProbe();
         _tunTransactions = new TunTransactionCoordinator(
-            new ControllerTunTransactionBackend(this),
+            _tun,
             _tunHealthProbe,
             shouldRetryEnable: () => Volatile.Read(ref _tunDesired) != 0,
             logger: loggerFactory?.CreateLogger<TunTransactionCoordinator>());
-        _core.ProcessManager.LogLineReceived += OnProcessLogLine;
+        _core.ProcessManager.LogLineReceived += _tun.OnProcessLogLine;
         _dispatcher = new ServiceRequestDispatcher(
             ledger, ServiceInstanceId, _logger, _jsonOptions, requestExecutionObserved,
             CreateOperationTimeout, HandleCoreAsync, IsCurrentTunTarget, Deserialize<ServiceTunPayload>, Failure, _lifetimeCts.Token);
@@ -166,7 +162,7 @@ internal sealed class ServiceRuntimeController : IAsyncDisposable
     {
         if (_core.ProcessManager.State != CoreState.Running)
         {
-            if (_tunState is not TunState.Off and not TunState.Unavailable)
+            if (_tun.State is not TunState.Off and not TunState.Unavailable)
             {
                 return Failure(request, "TUN 状态无法确认。为避免影响网络，未继续重试；请检查服务和诊断日志。", _core.ProcessManager.State);
             }
@@ -192,7 +188,7 @@ internal sealed class ServiceRuntimeController : IAsyncDisposable
                 ServiceErrorCode.ControllerOwnershipUnconfirmed);
         }
 
-        if (_tunState is TunState.Enabling or TunState.Disabling)
+        if (_tun.State is TunState.Enabling or TunState.Disabling)
         {
             return Success(request);
         }
@@ -244,9 +240,9 @@ internal sealed class ServiceRuntimeController : IAsyncDisposable
                 return Success(request);
             }
 
-            lock (_tunLogGate)
+            lock (_tun.LogGate)
             {
-                if (_tunListenerErrorSequence > _tunConfirmedListenerErrorSequence)
+                if (_tun.HasUnconfirmedListenerError)
                 {
                     return Failure(
                         request,
@@ -255,7 +251,7 @@ internal sealed class ServiceRuntimeController : IAsyncDisposable
                 }
             }
 
-            if (_tunState != TunState.On)
+            if (_tun.State != TunState.On)
             {
                 return Failure(
                     request,
@@ -299,7 +295,7 @@ internal sealed class ServiceRuntimeController : IAsyncDisposable
         using CancellationTokenSource cleanupTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         CancellationToken cleanupToken = cleanupTimeout.Token;
         bool safeToStopCore = _core.ProcessManager.State != CoreState.Running
-            && (_tunState is TunState.Off or TunState.Unavailable);
+            && (_tun.State is TunState.Off or TunState.Unavailable);
         try
         {
             if (_core.Api is not null)
@@ -310,17 +306,17 @@ internal sealed class ServiceRuntimeController : IAsyncDisposable
                         _core.Api,
                         _tunHealthProbe,
                         cleanupToken);
-                    SetTunState(tunShutdown.State);
+                    _tun.SetTunState(tunShutdown.State);
                     safeToStopCore = tunShutdown.Succeeded;
                 }
                 catch (OperationCanceledException) when (cleanupTimeout.IsCancellationRequested)
                 {
-                    SetTunState(TunState.Unknown);
+                    _tun.SetTunState(TunState.Unknown);
                     safeToStopCore = false;
                 }
             }
 
-            _core.ProcessManager.LogLineReceived -= OnProcessLogLine;
+            _core.ProcessManager.LogLineReceived -= _tun.OnProcessLogLine;
             await _core.DisposeAsync(safeToStopCore).ConfigureAwait(false);
             if (!IsDesktopProcessRunning())
             {
@@ -421,14 +417,14 @@ internal sealed class ServiceRuntimeController : IAsyncDisposable
         CreateCoreUpdateResponse(request, await _coreUpdates.RollbackAsync(cancellationToken).ConfigureAwait(false));
 
     private ServiceResponse CreateCoreUpdateResponse(ServiceRequest request, ServiceCoreUpdateResult result) => result.Succeeded
-        ? new(request.RequestId, true, _tunState, Payload: result.Path, Core: _core.ProcessManager.State, ProtocolVersion: ServiceProtocol.CurrentVersion)
+        ? new(request.RequestId, true, _tun.State, Payload: result.Path, Core: _core.ProcessManager.State, ProtocolVersion: ServiceProtocol.CurrentVersion)
         : Failure(request, result.Error!, _core.ProcessManager.State);
 
     private async Task<ServiceResponse> StopCoreAsync(ServiceRequest request, CancellationToken cancellationToken)
     {
         if (_core.ProcessManager.State == CoreState.Running && _core.Api is null)
         {
-            SetTunState(TunState.Unknown);
+            _tun.SetTunState(TunState.Unknown);
             return Failure(request, "停止核心前无法确认 TUN 状态，核心保持运行。", CoreState.Running);
         }
 
@@ -440,7 +436,7 @@ internal sealed class ServiceRuntimeController : IAsyncDisposable
                 cancellationToken);
             if (!tunShutdown.Succeeded)
             {
-                SetTunState(tunShutdown.State);
+                _tun.SetTunState(tunShutdown.State);
                 _logger.LogWarning("StopCore {RequestId} blocked by TUN shutdown guard: {Reason}", request.RequestId, tunShutdown.Error);
                 return Failure(
                     request,
@@ -448,11 +444,11 @@ internal sealed class ServiceRuntimeController : IAsyncDisposable
                     CoreState.Running);
             }
 
-            SetTunState(tunShutdown.State);
+            _tun.SetTunState(tunShutdown.State);
         }
 
         await _core.StopOwnedProcessAsync(cancellationToken).ConfigureAwait(false);
-        SetTunState(TunState.Off);
+        _tun.SetTunState(TunState.Off);
         return Success(request);
     }
 
@@ -485,7 +481,7 @@ internal sealed class ServiceRuntimeController : IAsyncDisposable
 
         if (_core.ProcessManager.State != CoreState.Running || _core.Api is null || _core.ActiveCore is null)
         {
-            SetTunState(TunState.Unavailable);
+            _tun.SetTunState(TunState.Unavailable);
             return Failure(request, "Mihomo 核心尚未运行。", _core.ProcessManager.State);
         }
         if (!IsCurrentTunTarget(payload))
@@ -506,7 +502,7 @@ internal sealed class ServiceRuntimeController : IAsyncDisposable
                 },
                 cancellationToken)
             .ConfigureAwait(false);
-        SetTunState(result.State);
+        _tun.SetTunState(result.State);
         return result.Succeeded
             ? Success(request)
             : Failure(
@@ -531,14 +527,14 @@ internal sealed class ServiceRuntimeController : IAsyncDisposable
     {
         await EnterOperationAsync(cleanup: !enabled, cancellationToken).ConfigureAwait(false);
 
-        SetTunState(enabled ? TunState.Enabling : TunState.Disabling);
+        _tun.SetTunState(enabled ? TunState.Enabling : TunState.Disabling);
         try
         {
             if (_core.ProcessManager.State != CoreState.Running
                 || _core.Api is null
                 || _core.ActiveCore is null)
             {
-                SetTunState(TunState.Unavailable);
+                _tun.SetTunState(TunState.Unavailable);
                 throw new InvalidOperationException("Mihomo 核心尚未运行。");
             }
 
@@ -548,19 +544,16 @@ internal sealed class ServiceRuntimeController : IAsyncDisposable
                 || _core.RuntimeBinding.OwnerInstanceId != payload.OwnerInstanceId
                 || !string.Equals(_core.ActiveCore.ControllerSecret, payload.ControllerSecret, StringComparison.Ordinal))
             {
-                SetTunState(TunState.Unknown);
+                _tun.SetTunState(TunState.Unknown);
                 throw new InvalidOperationException("TUN 请求与当前 Mihomo 核心不匹配。");
             }
 
             TunTransactionResult result = await _tunTransactions.ExecuteAsync(enabled, cancellationToken)
                 .ConfigureAwait(false);
-            SetTunState(result.State);
+            _tun.SetTunState(result.State);
             if (result.Succeeded)
             {
-                lock (_tunLogGate)
-                {
-                    _tunConfirmedListenerErrorSequence = _tunListenerErrorSequence;
-                }
+                _tun.ConfirmListenerErrors();
             }
             return result;
         }
@@ -595,155 +588,13 @@ internal sealed class ServiceRuntimeController : IAsyncDisposable
         _ => exception.GetType().Name
     };
 
-    /// <summary>
-    /// Monotonic revision of the service-owned TUN state. Every mutation goes
-    /// through <see cref="SetTunState"/> so the log listener, lifecycle
-    /// commands and shutdown cleanup share one write boundary.
-    /// </summary>
-    internal long TunStateRevision
-    {
-        get
-        {
-            lock (_tunLogGate)
-            {
-                return _tunStateRevision;
-            }
-        }
-    }
-
-    private void SetTunState(TunState state)
-    {
-        lock (_tunLogGate)
-        {
-            _tunState = state;
-            _tunStateRevision++;
-        }
-    }
-
-    private void OnProcessLogLine(string line, bool _)
-    {
-        if (!line.Contains("Start TUN listening error:", StringComparison.OrdinalIgnoreCase))
-        {
-            return;
-        }
-
-        lock (_tunLogGate)
-        {
-            _tunListenerErrorSequence++;
-            _lastTunListenerError = ErrorSanitizer.Sanitize(line);
-            if (_tunState == TunState.On)
-            {
-                SetTunState(TunState.Unknown);
-            }
-        }
-    }
-
-    private sealed class ControllerTunTransactionBackend : ITunTransactionBackend
-    {
-        private readonly ServiceRuntimeController _controller;
-
-        public ControllerTunTransactionBackend(ServiceRuntimeController controller)
-        {
-            _controller = controller;
-        }
-
-        public long CurrentGeneration => _controller._core.ProcessManager.Generation;
-
-        public bool IsControllerHealthy =>
-            _controller._core.ProcessManager.State == CoreState.Running
-            && _controller._core.Api is not null
-            && _controller._core.ActiveCore is not null;
-
-        public long CaptureListenerErrorMarker()
-        {
-            lock (_controller._tunLogGate)
-            {
-                return _controller._tunListenerErrorSequence;
-            }
-        }
-
-        public bool HasListenerErrorSince(long marker, out string? error)
-        {
-            lock (_controller._tunLogGate)
-            {
-                if (_controller._tunListenerErrorSequence <= marker)
-                {
-                    error = null;
-                    return false;
-                }
-
-                error = _controller._lastTunListenerError;
-                return true;
-            }
-        }
-
-        public async Task<TunObservation> ReadAsync(CancellationToken cancellationToken)
-        {
-            MihomoApiClient api = _controller._core.Api
-                ?? throw new InvalidOperationException("Mihomo 控制器尚未连接。");
-            using JsonDocument document = await api.GetConfigurationAsync(force: false, cancellationToken)
-                .ConfigureAwait(false);
-            MihomoTunConfiguration configuration = MihomoDataParser.ParseTunConfiguration(document);
-            return new TunObservation(
-                configuration.Enabled,
-                configuration,
-                CurrentGeneration,
-                IsControllerHealthy);
-        }
-
-        public async Task SetEnabledAsync(bool enabled, CancellationToken cancellationToken)
-        {
-            MihomoApiClient api = _controller._core.Api
-                ?? throw new InvalidOperationException("Mihomo 控制器尚未连接。");
-            await api.SetTunAsync(enabled, cancellationToken).ConfigureAwait(false);
-        }
-
-        [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Recovery restart is best-effort and reports success through its return value; it must not throw into the TUN shutdown guard.")]
-        public async Task<bool> RestartCoreWithTunDisabledAsync(CancellationToken cancellationToken)
-        {
-            ServiceCorePayload? payload = _controller._core.ActiveCore;
-            if (payload is null || _controller._core.ProcessManager.State != CoreState.Running)
-            {
-                return false;
-            }
-
-            try
-            {
-                // The coordinator has already confirmed controller=false and
-                // the Windows probe's disabled convergence. This direct
-                // service-owned stop is therefore the bounded, safe recovery
-                // path; it does not blind-kill an unconfirmed TUN.
-                await _controller._core.StopOwnedProcessAsync(cancellationToken).ConfigureAwait(false);
-                _controller.SetTunState(TunState.Off);
-
-                ServiceRequest request = new(
-                    Guid.NewGuid(),
-                    ServiceCommand.StartCore,
-                    JsonSerializer.Serialize(payload, _controller._jsonOptions),
-                    ProtocolVersion: ServiceProtocol.CurrentVersion);
-                ServiceResponse response = await _controller.StartCoreAsync(request, cancellationToken)
-                    .ConfigureAwait(false);
-                return response.Succeeded && _controller._core.ProcessManager.State == CoreState.Running;
-            }
-            catch (OperationCanceledException)
-            {
-                throw;
-            }
-            catch (Exception exception)
-            {
-                _controller._logger.LogWarning(
-                    "Recovery restart after TUN shutdown failed: {Error}",
-                    ErrorSanitizer.Sanitize(exception));
-                return false;
-            }
-        }
-    }
+    internal long TunStateRevision => _tun.TunStateRevision;
 
     private ServiceResponse Success(ServiceRequest request, string? error = null) =>
         new(
             request.RequestId,
             true,
-            _tunState,
+            _tun.State,
             Error: error,
             Core: CoreState,
             ProtocolVersion: ServiceProtocol.CurrentVersion,
@@ -758,7 +609,7 @@ internal sealed class ServiceRuntimeController : IAsyncDisposable
         new(
             request.RequestId,
             false,
-            _tunState,
+            _tun.State,
             Error: error,
             Core: core ?? CoreState,
             ErrorCode: errorCode,
