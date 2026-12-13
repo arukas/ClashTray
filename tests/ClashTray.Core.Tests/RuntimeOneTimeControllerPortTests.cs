@@ -159,6 +159,35 @@ public sealed class RuntimeOneTimeControllerPortTests
     }
 
     [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task ControllerPortRoundTripPreservesEachCommittedSnapshot(bool tun)
+    {
+        await using OneTimeStartContext context = await OneTimeStartContext.CreateAsync(includeCore: true);
+        await context.ImportConfigurationAsync("mixed-port: 7890\nproxies: []\n");
+        await context.Runtime.StartCoreAsync();
+        if (tun)
+        {
+            await context.Runtime.SetTunAsync(true);
+        }
+        AppSettings baseline = context.Runtime.Settings;
+        int[] ports = LoopbackPortReservations.Allocate(6).Where(port =>
+            port != baseline.ControllerPort && port != baseline.HttpPort &&
+            port != baseline.SocksPort && port != baseline.MixedPort).Take(2).ToArray();
+        int enables = tun ? 1 : 0;
+        foreach (int port in new[] { ports[0], ports[1], ports[0] })
+        {
+            await context.Runtime.UpdateSettingsAsync(new AppSettingsPatch(ControllerPort: SettingPatchValue.Set(port)));
+            enables += tun ? 1 : 0;
+            Assert.AreEqual(enables, context.Service.Commands.Count(command => command == ServiceCommand.EnableTun));
+            Assert.AreEqual(tun ? TunState.On : TunState.Off, context.Runtime.Snapshot.Tun);
+            Assert.AreEqual(port, context.Runtime.ActiveRuntimeBinding?.ControllerPort);
+            Assert.AreEqual(baseline with { ControllerPort = port }, context.Settings.Settings);
+            Assert.AreEqual(context.Settings.Settings, context.Runtime.Settings);
+        }
+    }
+
+    [TestMethod]
     public async Task OneTimeStartReportsSuccessOnlyForItsConfirmedBindingAndDoesNotSaveSettings()
     {
         await using OneTimeStartContext context = await OneTimeStartContext.CreateAsync(includeCore: true);
