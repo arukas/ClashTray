@@ -1,61 +1,8 @@
 using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
-using ClashTray.Contracts;
 
 namespace ClashTray.Core;
-
-internal sealed record MihomoListenerPlan(
-    IReadOnlyList<LocalPortBinding> Bindings,
-    bool IsComplete,
-    string? Warning)
-{
-    public IReadOnlyList<RuntimeListenerBinding> ToContractBindings() => Bindings
-        .Select(binding => new RuntimeListenerBinding(
-            binding.Name,
-            binding.Address.ToString(),
-            binding.Port,
-            binding.Transport == PortTransport.Tcp
-                ? RuntimeListenerTransport.Tcp
-                : RuntimeListenerTransport.Udp))
-        .ToArray();
-}
-
-internal sealed record MihomoEffectiveListenerPlan(
-    IReadOnlyList<LocalPortBinding> ProxyBindings,
-    MihomoListenerPlan AdditionalListenerPlan,
-    bool ProxyPlanComplete,
-    string? ProxyPlanWarning)
-{
-    public bool IsComplete => ProxyPlanComplete && AdditionalListenerPlan.IsComplete;
-
-    public string? Warning
-    {
-        get
-        {
-            string[] warnings = new[] { ProxyPlanWarning, AdditionalListenerPlan.Warning }
-                .Where(warning => !string.IsNullOrWhiteSpace(warning))
-                .Cast<string>()
-                .ToArray();
-            return warnings.Length == 0 ? null : string.Join("；", warnings);
-        }
-    }
-
-    public IReadOnlyList<LocalPortBinding> AllBindings => ProxyBindings
-        .Concat(AdditionalListenerPlan.Bindings)
-        .ToArray();
-
-    public IReadOnlyList<RuntimeListenerBinding> ToContractBindings() => AllBindings
-        .Select(binding => new RuntimeListenerBinding(
-            binding.Name,
-            binding.Address.ToString(),
-            binding.Port,
-            binding.Transport == PortTransport.Tcp
-                ? RuntimeListenerTransport.Tcp
-                : RuntimeListenerTransport.Udp,
-            binding.DualMode))
-        .ToArray();
-}
 
 /// <summary>
 /// Reads only the local listener forms that the current block-YAML converter

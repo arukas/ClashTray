@@ -1,10 +1,38 @@
 using System.Net;
+using ClashTray.Contracts;
 
 namespace ClashTray.Core.Tests;
 
 [TestClass]
 public sealed class MihomoListenerPlanAnalyzerTests
 {
+    [TestMethod]
+    [DataRow("", true)]
+    [DataRow("bind-address: '*'", true)]
+    [DataRow("bind-address: '::'", false)]
+    public void StartupProjectsDualModeOnlyForWildcardLanProxies(string bindAddress, bool dualMode)
+    {
+        MihomoEffectiveListenerPlan plan = MihomoListenerPlanAnalyzer.AnalyzeEffectiveLines(
+            ["allow-lan: true", bindAddress, "mixed-port: 18080", "dns:", "  enable: true", "  listen: '[::]:15357'"]);
+
+        Assert.IsTrue(plan.IsComplete, plan.Warning);
+        RuntimeListenerBinding[] dns =
+        [
+            new("dns-tcp", "::", 15357, RuntimeListenerTransport.Tcp),
+            new("dns-udp", "::", 15357, RuntimeListenerTransport.Udp)
+        ];
+        Assert.IsTrue(plan.AdditionalListenerPlan.Bindings.All(binding => !binding.DualMode));
+        CollectionAssert.AreEqual(dns, plan.AdditionalListenerPlan.ToContractBindings().ToArray());
+        RuntimeListenerBinding[] expected =
+        [
+            new("controller", "127.0.0.1", 9090, RuntimeListenerTransport.Tcp),
+            new("mixed-tcp", "::", 18080, RuntimeListenerTransport.Tcp, dualMode),
+            new("mixed-udp", "::", 18080, RuntimeListenerTransport.Udp, dualMode),
+            .. dns
+        ];
+        CollectionAssert.AreEqual(expected, CoreStartupReadiness.CreateListenerBindings(9090, plan));
+    }
+
     [TestMethod]
     [DataRow("\"d\\u006es\":")]
     [DataRow("\"d\\x6es\":")]
