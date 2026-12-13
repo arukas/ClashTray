@@ -103,6 +103,51 @@ public sealed class ServicePipeClientTests
     }
 
     [TestMethod]
+    public async Task RecoverySharesTheOriginalDeadlineAndNeverRedispatchesAnUncertainCommand()
+    {
+        foreach (ServiceCommand command in Enum.GetValues<ServiceCommand>())
+        {
+            foreach (int cancelAt in new[] { 0, 1, 2 })
+            {
+                using CancellationTokenSource caller = new();
+                DeadlineTransport transport = new(caller, cancelAt);
+                ServiceRequest request = new(Guid.NewGuid(), command, "{}", ServiceProtocol.CurrentVersion,
+                    ExpectedServiceInstanceId: Guid.NewGuid());
+                ServicePipeClient client = new(transport);
+                ServiceRequestUnknownException error = await Assert.ThrowsExactlyAsync<ServiceRequestUnknownException>(
+                    () => client.SendOperationAsync(request, caller.Token));
+                Assert.AreEqual(request.RequestId, error.RequestId);
+                Assert.AreEqual(ServiceDispatchState.DispatchedAwaitingResult, error.DispatchState);
+                Assert.HasCount(cancelAt == 1 ? 1 : 2, transport.Attempts);
+                Assert.AreEqual(request, transport.Attempts[0].Request);
+                CancellationToken budget = transport.Attempts[0].Token;
+                Assert.IsTrue(budget.CanBeCanceled);
+                Assert.AreNotEqual(caller.Token, budget);
+                Assert.AreEqual(cancelAt != 0, budget.IsCancellationRequested);
+                if (cancelAt != 1)
+                {
+                    Assert.AreEqual(request with { RecoveryOnly = true }, transport.Attempts[1].Request);
+                    Assert.AreEqual(budget, transport.Attempts[1].Token);
+                }
+            }
+        }
+    }
+
+    private sealed class DeadlineTransport(CancellationTokenSource caller, int cancelAt) : IServiceRequestTransport
+    {
+        internal List<(ServiceRequest Request, CancellationToken Token)> Attempts { get; } = [];
+
+        public async Task<ServiceResponse> SendAsync(ServiceRequest request, CancellationToken cancellationToken)
+        {
+            Attempts.Add((request, cancellationToken));
+            if (Attempts.Count == cancelAt) { await caller.CancelAsync(); }
+            if (request.RecoveryOnly) { cancellationToken.ThrowIfCancellationRequested(); }
+            return new ServiceResponse(request.RequestId, false, TunState.Off,
+                ProtocolVersion: ServiceProtocol.CurrentVersion, ErrorCode: ServiceErrorCode.RequestResultUnavailable);
+        }
+    }
+
+    [TestMethod]
     public void CommandTimeoutPolicyUsesBoundedBudgets()
     {
         Assert.AreEqual(TimeSpan.FromSeconds(3), ServicePipeClient.GetCommandTimeout(ServiceCommand.GetStatus));
