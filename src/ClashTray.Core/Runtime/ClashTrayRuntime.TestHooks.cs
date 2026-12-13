@@ -116,6 +116,11 @@ public sealed partial class ClashTrayRuntime
             $"mixed-port: {_settings.MixedPort}"
         ]));
 
+    internal Task<OperationGate.Lease> AcquireExclusiveOperationForTestingAsync() =>
+        _operationLock.AcquireAsync();
+
+    internal bool SharedWaitRegisteredForTesting => _operationLock.PendingSignalsForTesting.Shared;
+
     internal Task<OperationGate.Lease> AcquireSharedOperationForTestingAsync() =>
         _operationLock.AcquireSharedAsync();
 

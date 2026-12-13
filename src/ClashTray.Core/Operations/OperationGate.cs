@@ -26,6 +26,17 @@ internal sealed class OperationGate : IDisposable
 
     public bool IsQuiescing => Volatile.Read(ref _quiescing) != 0;
 
+    internal (bool Shared, bool Drain, bool Idle) PendingSignalsForTesting
+    {
+        get
+        {
+            lock (_stateGate)
+            {
+                return (_readerWaiters is not null, _readersDrained is not null, _idleCompletion is not null);
+            }
+        }
+    }
+
     public async Task WaitAsync(CancellationToken cancellationToken = default)
     {
         ThrowIfDisposed();

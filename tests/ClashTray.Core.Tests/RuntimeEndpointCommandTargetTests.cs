@@ -1,6 +1,5 @@
 using System.Collections.Concurrent;
 using System.Net;
-using System.Reflection;
 using System.Text;
 using ClashTray.Contracts;
 
@@ -44,10 +43,11 @@ public sealed class RuntimeEndpointCommandTargetTests
         await fixture.Runtime.SelectEndpointAsync(fixture.EndpointA.Id);
         using CancellationTokenSource cancellation = new();
         Task closeTask;
-        using (await AcquireExclusiveOperationAsync(fixture.Runtime))
+        using (await fixture.Runtime.AcquireExclusiveOperationForTestingAsync().WaitAsync(TimeSpan.FromSeconds(3)))
         {
+            Assert.IsFalse(fixture.Runtime.SharedWaitRegisteredForTesting);
             closeTask = fixture.Runtime.CloseAllConnectionsAsync(cancellation.Token);
-            await WaitUntilQueuedAsync(closeTask);
+            AssertQueued(fixture.Runtime, closeTask);
             await cancellation.CancelAsync();
         }
 
@@ -65,10 +65,11 @@ public sealed class RuntimeEndpointCommandTargetTests
         EndpointCommandTarget target = CaptureTarget(fixture.Runtime);
         long originalGeneration = target.Generation;
         Task closeTask;
-        using (await AcquireExclusiveOperationAsync(fixture.Runtime))
+        using (await fixture.Runtime.AcquireExclusiveOperationForTestingAsync().WaitAsync(TimeSpan.FromSeconds(3)))
         {
+            Assert.IsFalse(fixture.Runtime.SharedWaitRegisteredForTesting);
             closeTask = fixture.Runtime.CloseAllConnectionsAsync(target);
-            await WaitUntilQueuedAsync(closeTask);
+            AssertQueued(fixture.Runtime, closeTask);
             await fixture.Runtime.SelectEndpointAsync(fixture.EndpointA.Id);
             Assert.AreNotEqual(originalGeneration, fixture.Runtime.AppSnapshot.ActiveController.Generation);
         }
@@ -84,11 +85,12 @@ public sealed class RuntimeEndpointCommandTargetTests
         await using RuntimeFixture fixture = await RuntimeFixture.CreateAsync();
         await fixture.Runtime.SelectEndpointAsync(fixture.EndpointA.Id);
         Task closeTask;
-        using (await AcquireExclusiveOperationAsync(fixture.Runtime))
+        using (await fixture.Runtime.AcquireExclusiveOperationForTestingAsync().WaitAsync(TimeSpan.FromSeconds(3)))
         {
+            Assert.IsFalse(fixture.Runtime.SharedWaitRegisteredForTesting);
             EndpointCommandTarget target = CaptureTarget(fixture.Runtime);
             closeTask = CloseAsync(fixture.Runtime, closeAll, target);
-            await WaitUntilQueuedAsync(closeTask);
+            AssertQueued(fixture.Runtime, closeTask);
             await fixture.Runtime.SelectEndpointAsync(fixture.EndpointB.Id);
             Assert.AreEqual(fixture.EndpointB.Id, fixture.Runtime.AppSnapshot.ActiveController.Endpoint.Id);
         }
@@ -121,21 +123,11 @@ public sealed class RuntimeEndpointCommandTargetTests
         closeAll
             ? runtime.CloseAllConnectionsAsync(expectedTarget)
             : runtime.CloseConnectionAsync("c1", expectedTarget);
-    private static async Task WaitUntilQueuedAsync(Task operation)
-    {
-        await Task.Delay(25);
-        Assert.IsFalse(operation.IsCompleted, "The close request should still be waiting for operation admission.");
-    }
 
-    private static async Task<OperationGate.Lease> AcquireExclusiveOperationAsync(ClashTrayRuntime runtime)
+    private static void AssertQueued(ClashTrayRuntime runtime, Task operation)
     {
-        FieldInfo field = typeof(ClashTrayRuntime).GetField(
-            "_operationLock",
-            BindingFlags.Instance | BindingFlags.NonPublic)
-            ?? throw new AssertFailedException("Runtime operation gate was not found.");
-        OperationGate gate = (OperationGate)(field.GetValue(runtime)
-            ?? throw new AssertFailedException("Runtime operation gate was null."));
-        return await gate.AcquireAsync();
+        Assert.IsTrue(runtime.SharedWaitRegisteredForTesting, "Close must register its wait before the endpoint changes.");
+        Assert.IsFalse(operation.IsCompleted);
     }
 
     private sealed class RuntimeFixture : IAsyncDisposable

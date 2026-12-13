@@ -256,7 +256,6 @@ public sealed class OperationAdmissionTests
         gate.BeginQuiescing();
 
         Task cleanupOwnership = gate.WaitForCleanupOwnershipAsync();
-        await Task.Delay(TimeSpan.FromMilliseconds(20));
         Assert.IsFalse(cleanupOwnership.IsCompleted);
 
         gate.Exit();
@@ -282,7 +281,7 @@ public sealed class OperationAdmissionTests
         using OperationGate gate = new();
         OperationGate.Lease shared = await gate.AcquireSharedAsync();
         Task<OperationGate.Lease> exclusive = gate.AcquireAsync();
-        await Task.Delay(TimeSpan.FromMilliseconds(50));
+        Assert.IsTrue(gate.PendingSignalsForTesting.Drain);
         Assert.IsFalse(exclusive.IsCompleted);
 
         shared.Dispose();
@@ -295,7 +294,7 @@ public sealed class OperationAdmissionTests
         using OperationGate gate = new();
         OperationGate.Lease exclusive = await gate.AcquireAsync();
         Task<OperationGate.Lease> shared = gate.AcquireSharedAsync();
-        await Task.Delay(TimeSpan.FromMilliseconds(50));
+        Assert.IsTrue(gate.PendingSignalsForTesting.Shared);
         Assert.IsFalse(shared.IsCompleted);
 
         exclusive.Dispose();
@@ -308,16 +307,16 @@ public sealed class OperationAdmissionTests
         using OperationGate gate = new();
         OperationGate.Lease firstShared = await gate.AcquireSharedAsync();
         Task<OperationGate.Lease> exclusive = gate.AcquireAsync();
-        await Task.Delay(TimeSpan.FromMilliseconds(50));
+        Assert.IsTrue(gate.PendingSignalsForTesting.Drain);
         Assert.IsFalse(exclusive.IsCompleted);
 
         Task<OperationGate.Lease> secondShared = gate.AcquireSharedAsync();
-        await Task.Delay(TimeSpan.FromMilliseconds(50));
+        Assert.IsTrue(gate.PendingSignalsForTesting.Shared);
         Assert.IsFalse(secondShared.IsCompleted);
 
         firstShared.Dispose();
         OperationGate.Lease exclusiveLease = await exclusive.WaitAsync(TimeSpan.FromSeconds(2));
-        await Task.Delay(TimeSpan.FromMilliseconds(50));
+        Assert.IsTrue(gate.PendingSignalsForTesting.Shared);
         Assert.IsFalse(secondShared.IsCompleted);
 
         exclusiveLease.Dispose();
@@ -330,7 +329,7 @@ public sealed class OperationAdmissionTests
         using OperationGate gate = new();
         OperationGate.Lease exclusive = await gate.AcquireAsync();
         Task<OperationGate.Lease> pendingShared = gate.AcquireSharedAsync();
-        await Task.Delay(TimeSpan.FromMilliseconds(50));
+        Assert.IsTrue(gate.PendingSignalsForTesting.Shared);
         Assert.IsFalse(pendingShared.IsCompleted);
 
         gate.BeginQuiescing();
@@ -348,7 +347,7 @@ public sealed class OperationAdmissionTests
         gate.BeginQuiescing();
 
         Task<OperationGate.Lease> cleanup = gate.AcquireCleanupOwnershipAsync();
-        await Task.Delay(TimeSpan.FromMilliseconds(50));
+        Assert.IsTrue(gate.PendingSignalsForTesting.Drain);
         Assert.IsFalse(cleanup.IsCompleted);
 
         shared.Dispose();
@@ -428,7 +427,7 @@ public sealed class OperationAdmissionTests
             TimeSpan.FromSeconds(2),
             cancellation.Token);
 
-        await Task.Delay(TimeSpan.FromMilliseconds(25));
+        Assert.IsTrue(gate.PendingSignalsForTesting.Drain);
         await cancellation.CancelAsync();
         await Assert.ThrowsAsync<OperationCanceledException>(() => cleanup);
 
@@ -502,7 +501,7 @@ public sealed class OperationAdmissionTests
         using OperationGate gate = new();
         OperationGate.Lease shared = await gate.AcquireSharedAsync();
         Task idle = gate.WaitForIdleAsync(TimeSpan.FromSeconds(2));
-        await Task.Delay(TimeSpan.FromMilliseconds(50));
+        Assert.IsTrue(gate.PendingSignalsForTesting.Idle);
         Assert.IsFalse(idle.IsCompleted);
 
         shared.Dispose();
