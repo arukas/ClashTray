@@ -177,7 +177,11 @@ public sealed class RuntimeConcurrencyTests
                 }
             }
             Assert.AreEqual(1, handler.MaxInFlight);
-            Assert.AreEqual(10, await runtime.TestProxyDelayAsync("node"));
+            Assert.AreEqual(1, handler.RequestCount);
+            Assert.AreEqual(0, replacement.RequestCount);
+            Assert.AreEqual(10, await runtime.TestProxyDelayAsync("node").WaitAsync(TimeSpan.FromSeconds(3)));
+            Assert.AreEqual(replace ? 1 : 2, handler.RequestCount);
+            Assert.AreEqual(replace ? 1 : 0, replacement.RequestCount);
         }
     }
 

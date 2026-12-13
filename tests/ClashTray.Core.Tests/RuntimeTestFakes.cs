@@ -529,6 +529,8 @@ internal sealed class DelayControllerHandler : HttpMessageHandler
         set => _beforeFirstRequest = value;
     }
 
+    public int RequestCount => Volatile.Read(ref _requestCount);
+
     public int MaxInFlight => Volatile.Read(ref _maxInFlight);
 
     public void ReleaseFirstRequest() => _releaseFirstRequest.TrySetResult(true);
