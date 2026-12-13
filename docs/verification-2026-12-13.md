@@ -89,3 +89,4 @@
 - 主窗口保留窗口生命周期，分离启动更新检查、桌面操作与导航｜Debug x64 全方案构建通过，隔离 WinUI 回放退出 0，顶层 23 个 JSON 均可解析，无 failure.log。
 - 按代理节点、规则列表与配置对话框拆分回放｜Debug x64 全方案构建通过，隔离 WinUI 回放退出 0，顶层 23 个 JSON 均可解析，无 failure.log。
 - 连接与日志独立执行回放，共用时间基准并保留原汇总报告｜Debug x64 全方案构建通过，隔离 WinUI 回放退出 0，顶层 23 个 JSON 均可解析，无 failure.log。
+- 连接和日志纯行模型归入 Presentation，保留原绑定命名空间｜Debug x64 全方案构建通过，隔离 WinUI 回放退出 0，顶层 23 个 JSON 均可解析，无 failure.log。
