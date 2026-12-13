@@ -151,12 +151,7 @@ internal static class WindowsListenerOwnerTable
     internal static bool IsCurrentProcessIdentity(LocalCoreProcessIdentity identity)
     {
         ArgumentNullException.ThrowIfNull(identity);
-        if (!OperatingSystem.IsWindows()
-            || identity.ProcessId <= 0
-            || identity.StartTimeUtcTicks <= DateTime.MinValue.Ticks
-            || identity.StartTimeUtcTicks >= DateTime.MaxValue.Ticks
-            || string.IsNullOrWhiteSpace(identity.ExecutablePath)
-            || !Path.IsPathFullyQualified(identity.ExecutablePath))
+        if (!OperatingSystem.IsWindows() || !identity.HasValidFields())
         {
             return false;
         }

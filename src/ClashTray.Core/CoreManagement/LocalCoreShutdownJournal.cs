@@ -3,11 +3,6 @@ using System.Text.Json;
 
 namespace ClashTray.Core;
 
-internal sealed record LocalCoreProcessIdentity(
-    int ProcessId,
-    long StartTimeUtcTicks,
-    string ExecutablePath);
-
 internal sealed record LocalCoreShutdownJournalResult(
     bool Succeeded,
     bool RecordFound,
@@ -278,11 +273,7 @@ internal sealed class LocalCoreShutdownJournal
 
     private bool IsValidIdentity(LocalCoreProcessIdentity identity)
     {
-        if (identity.ProcessId <= 0
-            || identity.StartTimeUtcTicks <= DateTime.MinValue.Ticks
-            || identity.StartTimeUtcTicks >= DateTime.MaxValue.Ticks
-            || string.IsNullOrWhiteSpace(identity.ExecutablePath)
-            || !Path.IsPathFullyQualified(identity.ExecutablePath))
+        if (!identity.HasValidFields())
         {
             return false;
         }

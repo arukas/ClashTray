@@ -80,3 +80,4 @@
 - 证书校验｜存储与传输共用 CA 约束和签名用途判断，保留各自异常。Release x64 定向 Core 102/102、Integration 6/6，宽 6 重复 128→121。
 - 控制器写入｜共用 JSON 发送、写时限和请求释放，新增实测 POST 空体与有值序列化、PUT/PATCH 误传空值仍发送 JSON null。Release x64 定向 Core 33/33、Integration 6/6，宽 6 重复 121→115。
 - 配置重载｜共用路径检查、限量读取和候选校验，重载方法持有源文件流直至元数据保存结束。Release x64 定向 Core 71/71、Integration 1/1，宽 6 重复 115→108。
+- 进程身份｜独立类型共检正 ID、启动 ticks 开区间和完整路径，保留日志受管路径、Windows 实进程比对及各自异常处理。Release x64 定向 Core 30/30、Integration 2/2，宽 6 重复 108→102。
