@@ -6,6 +6,16 @@ namespace ClashTray.App;
 
 public sealed partial class MainWindow
 {
+    private void ProxyPageButton_Click(object sender, RoutedEventArgs e) => NavigateTo(ControllerPanelPage.Proxy);
+
+    private void RulesPageButton_Click(object sender, RoutedEventArgs e) => NavigateTo(ControllerPanelPage.Rules);
+
+    private void ConnectionsPageButton_Click(object sender, RoutedEventArgs e) => NavigateTo(ControllerPanelPage.Connections);
+
+    private void LogsPageButton_Click(object sender, RoutedEventArgs e) => NavigateTo(ControllerPanelPage.Logs);
+
+    private void SettingsPageButton_Click(object sender, RoutedEventArgs e) => NavigateTo(ControllerPanelPage.Settings);
+
     private void NavigateTo(ControllerPanelPage target)
     {
         if (_runtime is null) { return; }
