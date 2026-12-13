@@ -78,7 +78,6 @@ public sealed class MihomoApiClient
     public static readonly TimeSpan DefaultWriteTimeout = EndpointTransportPolicy.DefaultWriteTimeout;
     public static readonly TimeSpan DefaultWebSocketHandshakeTimeout = EndpointTransportPolicy.DefaultWebSocketHandshakeTimeout;
     public const int DefaultMaxJsonResponseBytes = EndpointTransportPolicy.MaxJsonResponseBytes;
-    private const int StreamingReadBufferBytes = 512;
     public const int DefaultMaxStreamingRecordBytes = 256 * 1024;
     public static readonly TimeSpan DefaultStreamingFirstRecordTimeout = TimeSpan.FromSeconds(3);
 
@@ -468,7 +467,7 @@ public sealed class MihomoApiClient
                 HttpCompletionOption.ResponseHeadersRead,
                 firstRecordTimeout.Token);
             EnsureSuccess(response);
-            return await ReadFirstJsonLineAsync(response.Content, path, firstRecordTimeout.Token).ConfigureAwait(false);
+            return await MetricRecordReader.ReadAsync(response.Content, path, _maxStreamingRecordBytes, firstRecordTimeout.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException exception)
             when (!cancellationToken.IsCancellationRequested
@@ -500,100 +499,5 @@ public sealed class MihomoApiClient
         }
 
         throw new ManagedCoreOwnershipException();
-    }
-
-    private async Task<JsonDocument> ReadFirstJsonLineAsync(
-        HttpContent content,
-        string path,
-        CancellationToken cancellationToken)
-    {
-        await using Stream input = await content.ReadAsStreamAsync(cancellationToken);
-        byte[] readBuffer = new byte[StreamingReadBufferBytes];
-        using MemoryStream line = new MemoryStream(Math.Min(_maxStreamingRecordBytes, StreamingReadBufferBytes));
-        bool receivedAnyBytes = false;
-
-        while (true)
-        {
-            int count = await input.ReadAsync(readBuffer.AsMemory(), cancellationToken);
-            if (count == 0)
-            {
-                throw new MihomoStreamException(
-                    path,
-                    line.Length == 0 && !receivedAnyBytes
-                        ? MihomoStreamFailureKind.EmptyResponse
-                        : MihomoStreamFailureKind.DisconnectedBeforeRecord,
-                    line.Length == 0 && !receivedAnyBytes
-                        ? $"Mihomo {path} 返回空响应。"
-                        : $"Mihomo {path} 在首条完整 JSON 行之前断开连接。");
-            }
-
-            receivedAnyBytes = true;
-            for (int index = 0; index < count; index++)
-            {
-                byte value = readBuffer[index];
-                if (value == (byte)'\n')
-                {
-                    JsonDocument? document = TryParseJsonLine(line, path);
-                    line.SetLength(0);
-                    if (document is not null)
-                    {
-                        return document;
-                    }
-
-                    continue;
-                }
-
-                if (line.Length >= _maxStreamingRecordBytes)
-                {
-                    throw new MihomoStreamException(
-                        path,
-                        MihomoStreamFailureKind.RecordTooLarge,
-                        $"Mihomo {path} 单条指标记录超过 {_maxStreamingRecordBytes} 字节限制。");
-                }
-
-                line.WriteByte(value);
-            }
-        }
-    }
-
-    private static JsonDocument? TryParseJsonLine(MemoryStream line, string path)
-    {
-        byte[] bytes = line.ToArray();
-        int length = bytes.Length;
-        if (length > 0 && bytes[length - 1] == (byte)'\r')
-        {
-            length--;
-        }
-
-        if (length == 0 || IsWhitespace(bytes.AsSpan(0, length)))
-        {
-            return null;
-        }
-
-        try
-        {
-            return JsonDocument.Parse(bytes.AsMemory(0, length));
-        }
-        catch (JsonException exception)
-        {
-            throw new MihomoStreamException(
-                path,
-                MihomoStreamFailureKind.InvalidJson,
-                $"Mihomo {path} 首条指标记录不是有效 JSON。",
-                exception);
-        }
-    }
-
-    private static bool IsWhitespace(ReadOnlySpan<byte> bytes)
-    {
-        foreach (byte value in bytes)
-        {
-            if (value is not ((byte)' ' or (byte)'\t' or (byte)'\r'))
-            {
-                return false;
-            }
-        }
-
-        return true;
     }
 }
