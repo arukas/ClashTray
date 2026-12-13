@@ -43,10 +43,23 @@ $mutations += @(
     @{ Name='duplicate incremental fix'; Target=$newRow; Row="$newRow`n$newRow"; Incremental=$true; Error='Duplicate commit row' }
     @{ Name='unrelated regression'; Target=$newRow; Row=$newRow.Replace(($newChecks | Where-Object Commit -eq '93a712c').Check, $method); Incremental=$true; Error='Missing added method' }
     @{ Name='missing release check'; Target=$releaseRow; Row=''; Incremental=$true; Error='Missing incremental fix rows: d78b960' }
-    @{ Name='old TRX as incremental'; Target=$newRow; Row=$newRow; Incremental=$true; Trx=$ResultsDirectory; Error='Missing passed method' }
 )
-$temporary = Join-Path $PSScriptRoot ([IO.Path]::GetRandomFileName())
+$fixture = Join-Path $PSScriptRoot ([IO.Path]::GetRandomFileName())
+$temporary = Join-Path $fixture 'index.md'
+$absent = ($newChecks | Where-Object Commit -eq '93a712c').Check
+$mutations += @{ Name='old TRX as incremental'; Target=$newRow; Row=$newRow; Incremental=$true; Trx=$fixture; Error="Missing passed method $absent for 93a712c" }
+$null = New-Item -Path $fixture -ItemType Directory
 try {
+    # The input can be a current run. Simulate the old run missing this exact method.
+    foreach ($name in 'core.trx', 'integration.trx') {
+        [xml]$report = Get-Content -Raw -LiteralPath (Join-Path $ResultsDirectory $name)
+        $run = $report.TestRun
+        $ids = @($run.TestDefinitions.UnitTest | Where-Object { $_.TestMethod.name -ceq $absent } | ForEach-Object id)
+        foreach ($test in @($run.Results.UnitTestResult)) {
+            if ($test.testId -in $ids) { $null = $run.Results.RemoveChild($test) }
+        }
+        $report.Save((Join-Path $fixture $name))
+    }
     foreach ($mutation in $mutations) {
         $target = if ($mutation.Target) { $mutation.Target } else { $row }
         $changed = foreach ($line in $source) { if ($line -ceq $target) { $mutation.Row } else { $line } }
@@ -63,4 +76,4 @@ try {
         [pscustomobject]@{ Case=$mutation.Name; Diagnostic=$observed }
     }
 }
-finally { [IO.File]::Delete($temporary) }
+finally { Remove-Item -LiteralPath $fixture -Recurse -Force }
