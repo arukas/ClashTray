@@ -53,3 +53,4 @@
 - 配置元数据｜单独解析、保护订阅地址并写入元数据，保留路径校验、旧格式迁移及 YAML 共同提交锁。Release x64 配置存储、切换和订阅刷新 133/133。
 - 管道异常｜集中派发前不可用与派发后结果未知的异常构造，保留请求 ID 和恢复语义。Release x64 管道、消息读取、服务对账及网络关闭恢复 34/34，八行重复数仍为 26。
 - 管道协议｜集中 JSON 编解码、请求长度、身份和版本校验，保留真实管道与注入传输的异常处理时机。Release x64 ServicePipeClient、ServiceMessageReader、RuntimeBindingCompatibility 16/16。
+- 管道 IPC｜由独立传输类负责连接、限时读写及流释放，客户端保留原请求恢复与总期限。Release x64 管道、消息读取、绑定兼容及服务对账 24/24，Measure-SourceDuplication 宽度 8 为 26/25967，基线 26/25899。
