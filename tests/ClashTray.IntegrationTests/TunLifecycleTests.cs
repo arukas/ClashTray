@@ -29,6 +29,33 @@ public sealed class TunLifecycleTests
     }
 
     [TestMethod]
+    public void AdapterHealthTruthTableRequiresPositiveEvidenceForShutdown()
+    {
+        foreach (OperationalStatus status in Enum.GetValues<OperationalStatus>())
+        {
+            bool disconnected = status is OperationalStatus.Down or OperationalStatus.NotPresent or OperationalStatus.LowerLayerDown;
+            for (int flags = 0; flags < 256; flags++)
+            {
+                // Bits 0..3 are the four enable prerequisites, 4..5 active route/DNS,
+                // 6..7 successful probe and known route table.
+                TunNetworkHealth health = new((flags & 1) != 0, (flags & 2) != 0,
+                    (flags & 4) != 0, (flags & 8) != 0, null, null,
+                    HasActiveRoute: (flags & 16) != 0, HasActiveDns: (flags & 32) != 0,
+                    ProbeSucceeded: (flags & 64) != 0, RouteStateKnown: (flags & 128) != 0, Status: status);
+                string input = $"{status}, flags={flags}";
+                bool blocked = !health.ProbeSucceeded || !health.RouteStateKnown || health.HasActiveRoute;
+                if (!disconnected)
+                {
+                    blocked |= health.HasValidAddress || health.HasActiveDns;
+                }
+                Assert.AreEqual(!blocked, health.MeetsDisabled, input);
+                Assert.AreEqual(!disconnected && (flags & 79) == 79, health.MeetsEnabled, input);
+                Assert.IsFalse(health.MeetsEnabled && health.MeetsDisabled, input);
+            }
+        }
+    }
+
+    [TestMethod]
     public async Task ShutdownGuardDoesNotWriteWhenTunIsAlreadyOff()
     {
         using TunControllerHandler handler = new(initialTunEnabled: false);
