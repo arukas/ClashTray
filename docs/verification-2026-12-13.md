@@ -20,3 +20,4 @@
 - 首次拆分因小写规范化触发 CA1308，改由构建器按原规则解析栈值，TUN 重写器共用新块、根边界与文件末尾的收尾。RuntimeConfig|Yaml|Tun 通过 98 项，8 行窗口重复 82 行。
 - 分离设置事务与程序设置应用，共用网络错误处理和会话校验，保留更新抛错、初始化发布。首次命令行误解析筛选符，Git Bash 重跑 Release x64 Settings|Runtime|Controller 通过 529 项，8 行窗口重复 65 行。
 - 测试绑定共用构造，关闭模拟保持全就绪，控制器绑定按端口判断。Release x64 RuntimeDispose|RuntimeStateCore|RuntimeEndpoint|Shutdown|Binding|RuntimeRecovery 通过 175 项，8 行窗口重复 56 行。
+- 拆出订阅导入与刷新，共用订阅锁、关联取消、前置恢复、失败事件和调度通知，下载仍在全局操作锁外。Release x64 Subscription|ConfigurationSwitch|ConfigurationRecovery 通过 150 项，8 行窗口重复 47 行。
