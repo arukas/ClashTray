@@ -32,3 +32,4 @@
 - 9f76d4d｜防缓存误判和未知路由误放行，全部 7 种适配器状态 × 256 组标志，核关闭阻断、启用条件和互斥。Release x64 集成 TunLifecycleTests 14/14。
 - 5b92efc｜连续拒停 3 次或 2 次且每次首探失败，防误用旧健康状态，每次核新版本探测、仅一次停止、无启动、原绑定与配置不变且无残留事务。Release x64 RuntimeRecoveryTests 18/18。
 - 459b0f8｜防未恢复先下载，刷新/重导两种先后顺序 × 两种补备份后入口，缺备份两次均无下载并保留事务，修复后下载前核旧内容及清理，完成核 ID 和新内容。首编 IDE0008，改显式类型后 Release x64 RuntimeSubscriptionRefreshTests 18/18。
+- 5cfd27c｜防 TLS 误分类与外层消息泄露，全部 HttpRequestError × 两个不同主机、路径、查询的地址，核类别、仅 TLS 给出一致握手与证书提示、无敏感标记且无配置落库。Release x64 ConfigurationStoreTests 订阅 14/14。

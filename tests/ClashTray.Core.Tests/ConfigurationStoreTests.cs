@@ -476,8 +476,43 @@ public sealed class ConfigurationStoreTests
         Assert.IsFalse(failure.Message.Contains("private-token", StringComparison.Ordinal));
     }
 
+    [TestMethod]
+    public async Task SubscriptionHandshakeMessageIsIndependentOfUrlAndSpecificToTls()
+    {
+        await using TestFixtureDirectory fixture = new();
+        AppPaths paths = new(Path.Combine(fixture.Root, "local"), Path.Combine(fixture.Root, "program"));
+        string? handshake = null;
+        foreach (HttpRequestError category in Enum.GetValues<HttpRequestError>())
+        {
+            using SubscriptionHandler handler = new() { Failure = category };
+            ConfigurationStore store = new(paths, handler);
+            foreach (string address in new[] { "https://alpha.invalid/hiddenA?token=secretA", "https://beta.invalid:8443/hiddenB%2Fkey?auth=secretB" })
+            {
+                HttpRequestException error = await Assert.ThrowsExactlyAsync<HttpRequestException>(
+                    () => store.ImportSubscriptionAsync(new Uri(address)));
+                Assert.AreEqual(category, error.HttpRequestError);
+                if (category != HttpRequestError.SecureConnectionError)
+                {
+                    Assert.IsFalse(error.Message.Contains("TLS 握手", StringComparison.Ordinal));
+                    continue;
+                }
+                handshake ??= error.Message;
+                Assert.AreEqual(handshake, error.Message);
+                StringAssert.Contains(error.Message, "TLS 握手", StringComparison.Ordinal);
+                StringAssert.Contains(error.Message, "证书", StringComparison.Ordinal);
+                foreach (string marker in new[] { "invalid", "hidden", "secret", "8443", "inner-detail" })
+                {
+                    Assert.IsFalse(error.Message.Contains(marker, StringComparison.OrdinalIgnoreCase));
+                }
+            }
+        }
+        Assert.IsNotNull(handshake);
+        Assert.AreEqual(0, (await new ConfigurationStore(paths).ListAsync()).Count);
+    }
+
     private sealed class SubscriptionHandler : HttpMessageHandler
     {
+        public HttpRequestError? Failure { get; init; }
         public bool FailTls { get; init; }
         public List<string> UserAgents { get; } = [];
         public string ResponseBody { get; set; } = "mixed-port: 7890\n";
@@ -485,6 +520,10 @@ public sealed class ConfigurationStoreTests
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (Failure is HttpRequestError category)
+            {
+                throw new HttpRequestException(category, request.RequestUri!.AbsoluteUri, new IOException("inner-detail"));
+            }
             if (FailTls) { throw new HttpRequestException(HttpRequestError.SecureConnectionError, request.RequestUri!.AbsoluteUri); }
             string userAgent = request.Headers.UserAgent.ToString();
             UserAgents.Add(userAgent);
