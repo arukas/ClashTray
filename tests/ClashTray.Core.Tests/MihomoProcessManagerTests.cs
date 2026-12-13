@@ -9,6 +9,71 @@ namespace ClashTray.Core.Tests;
 public sealed class MihomoProcessManagerTests
 {
     [TestMethod]
+    public async Task QueuedLifecycleCancellationAndFactoryFailuresNeverPublishAProcessIdentity()
+    {
+        await using TestFixtureDirectory fixture = new();
+        MihomoProcessOptions options = new("unused.exe", "unused.yaml", fixture.Root, fixture.Root);
+        TimeSpan limit = TimeSpan.FromSeconds(3);
+        for (int mask = 0; mask < 16; mask++)
+        {
+            using ManualResetEventSlim release = new();
+            TaskCompletionSource entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            int validations = 0;
+            int launches = 0;
+            await using MihomoProcessManager manager = new(limit, limit, _ =>
+            {
+                Interlocked.Increment(ref launches);
+                throw new InvalidOperationException("launch preparation");
+            }, _ =>
+            {
+                if (Interlocked.Increment(ref validations) == 1)
+                {
+                    entered.SetResult();
+                    if (!release.Wait(TimeSpan.FromSeconds(10))) { throw new TimeoutException("Fixture gate"); }
+                }
+                throw new InvalidDataException("validation preparation");
+            });
+            Task first = Task.Run(() => manager.ValidateAsync(options));
+            using CancellationTokenSource cancel = new();
+            CancellationToken Token(int bit) => (mask & bit) == 0 ? CancellationToken.None : cancel.Token;
+            Task[] queued;
+            try
+            {
+                await entered.Task.WaitAsync(limit);
+                queued = [manager.StartAsync(options, Token(1)), manager.RestartAsync(options, Token(2)),
+                    manager.StopAsync(Token(4)), manager.ValidateAsync(options, Token(8))];
+                await cancel.CancelAsync();
+                for (int i = 0; i < queued.Length; i++)
+                {
+                    if ((mask & (1 << i)) != 0)
+                    {
+                        await Assert.ThrowsAsync<OperationCanceledException>(() => queued[i].WaitAsync(limit));
+                    }
+                    else { Assert.IsFalse(queued[i].IsCompleted); }
+                }
+                Assert.AreEqual(CoreState.Validating, manager.State);
+            }
+            finally { release.Set(); }
+            await Assert.ThrowsExactlyAsync<InvalidDataException>(() => first.WaitAsync(limit));
+            for (int i = 0; i < queued.Length; i++)
+            {
+                if ((mask & (1 << i)) != 0) { continue; }
+                Task call = queued[i].WaitAsync(limit);
+                if (i < 2) { await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => call); }
+                else if (i == 2) { await call; }
+                else { await Assert.ThrowsExactlyAsync<InvalidDataException>(() => call); }
+            }
+            Assert.AreEqual(((mask & 1) == 0 ? 1 : 0) + ((mask & 2) == 0 ? 1 : 0), launches);
+            Assert.AreEqual((mask & 8) == 0 ? 2 : 1, validations);
+            Assert.AreEqual(0L, manager.Generation);
+            Assert.AreEqual(Guid.Empty, manager.InstanceId);
+            Assert.IsNull(manager.CaptureRunningProcessIdentity());
+            await manager.StopAsync().WaitAsync(limit);
+            Assert.AreEqual(CoreState.Stopped, manager.State);
+        }
+    }
+
+    [TestMethod]
     public void ValidationAndLaunchUseTheSameDirectoriesAndConfigArgument()
     {
         MihomoProcessOptions options = new("mihomo.exe", @"D:\profiles\my config.yml", @"D:\core data", @"D:\managed UI");

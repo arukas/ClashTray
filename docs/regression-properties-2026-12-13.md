@@ -77,7 +77,7 @@
 | `a11be59` | 性质 | `RepeatedRedactionPreservesEveryMaskedUrlAndItsSentencePunctuation` | URL 协议、凭据、查询或片段及标点组合，多层脱敏保持掩码与标点 |
 | `50955e1` | 本轮性质 | `SubscriptionTransactionsPreserveProtectedMetadataAndTheLastAcceptedPair` | 三步事务全组合，重开后地址往返，元数据必须有非空保护字段且无明文标记。旧格式迁移另有例测 |
 | `0c720e1` | 本轮性质 | `RecoverySharesTheOriginalDeadlineAndNeverRedispatchesAnUncertainCommand` | 八命令与两阶段取消或不取消，恢复共用原期限令牌。具体秒数由原策略例测检查 |
-| `83892d5` | 矩阵 | `CandidateValidationCannotReplaceTheOwnedCoresState` | 持有核心的就绪状态与候选校验结果，验证不得覆盖进程状态。继承输出管道超时仍为独立例测 |
+| `83892d5` | 本轮性质 | `QueuedLifecycleCancellationAndFactoryFailuresNeverPublishAProcessIdentity` | 验证阻塞时四种排队命令取消子集，取消等待有界，故障后操作锁可再用。限排队等待，真实进程和继承管道超时沿用例测 |
 | `20bcadc` | 性质 | `AllNonObjectJsonRootsAllowStartupAndPreserveTheOriginalForRecovery` | 非对象 JSON 根节点，启动恢复默认且保留原始文件 |
 | `8e2a37f` | 本轮性质 | `SharedDelayWaitersObserveOnlyTheirOriginalControllerGeneration` | 两等待者取消子集交叉同地址换代，旧结果被拒绝，存活同代调用共享，之后可再测 |
 | `627244d` | 性质 | `EveryInterruptedFileChangeCanBeRecoveredTwice` | 安装或回滚写入进度交叉恢复进度，两次恢复均保留一致代次 |
@@ -118,7 +118,7 @@
 | `22dc989` | 本轮性质 | `OnlyManagedYamlAndWorkingDirectoryPairsReachCoreVerification` | 配置与工作目录各四种位置交叉三扩展名，仅受管 YAML 对进入核心校验，均不产生绑定 |
 | `204ebce` | 本轮性质 | `RootPortReplacementLeavesImportedNodesAndGroupMembershipIntact` | 行内与块节点、端口边界、类似键的名称与根键位置，替换唯一根端口，嵌套文本不变 |
 | `8e7bfb1` | 性质 | `BothPipeDirectionsMeasureTheFirstFrameInUtf16Characters` | 请求响应长度邻域及不同换行，按 UTF-16 首帧字符计限 |
-| `2a6450c` | 矩阵 | `FailedLaunchPreparationHasNoLiveIdentityAndCanRetry` | 启动与重启交叉三种准备故障，无残留活动身份且可重试 |
+| `2a6450c` | 本轮性质 | `QueuedLifecycleCancellationAndFactoryFailuresNeverPublishAProcessIdentity` | 启动、重启、停止、验证交叉取消与工厂失败，未取消的启动各执行一次，失败不生成进程身份或代次 |
 | `b2add4f` | 性质 | `OnlyCompleteX64ExecutableImagesPassArchitectureValidation` | 本机映像截断位置与 DLL 对照，架构校验只接受完整 x64 可执行映像 |
 | `9863b49` | 性质 | `BothRuleRepresentationsPreserveUnicodeAtEveryDisplayBoundary` | 两种规则格式与 Unicode 显示长度邻域，截断保持字符完整。真实核心互通沿用基线 |
 | `c6df142` | 性质 | `NonzeroFractionalDigitsCannotRoundIntoAValidIntegerSetting` | 数字设置字段、区域与小数输入，非零小数不可舍入成有效整数 |
