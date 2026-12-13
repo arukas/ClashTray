@@ -203,33 +203,36 @@ public sealed class RuntimeDataRefreshCoordinatorTests
     [TestMethod]
     public async Task DemandRefreshDiscardsResponseAfterBindingChangesDuringRequest()
     {
-        TaskCompletionSource entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource release = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        bool current = true;
-        using AsyncDelegateHandler handler = new(async (request, cancellation) =>
+        for (ControllerDataDemand demand = (ControllerDataDemand)1; demand <= ControllerDataDemand.All; demand++)
         {
-            entered.TrySetResult();
-            await release.Task.WaitAsync(cancellation);
-            return OptionalResponse(request.RequestUri!.AbsolutePath);
-        });
-        using HttpClient client = new(handler);
-        MihomoApiClient api = new(client, new Uri("http://127.0.0.1:9090/"), string.Empty);
-        RuntimeStateStore store = new(CreateSnapshot(CoreState.Running));
-        RuntimeDataRefreshCoordinator coordinator = CreateCoordinator(store, (_, _, _, _) => current,
-            static (_, _, _, _, _) => { }, static () => { }, static () => { });
-        RuntimeSnapshot before = store.Snapshot;
-        Task refresh = coordinator.RefreshOptionalDataAsync(api, CancellationToken.None, demand: ControllerDataDemand.Connections);
-        try
-        {
-            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            current = false;
-            release.TrySetResult();
-            await refresh.WaitAsync(TimeSpan.FromSeconds(5));
-            Assert.AreSame(before, store.Snapshot);
-        }
-        finally
-        {
-            release.TrySetResult();
+            TaskCompletionSource entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            TaskCompletionSource release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            bool current = true;
+            using AsyncDelegateHandler handler = new(async (request, cancellation) =>
+            {
+                entered.TrySetResult();
+                await release.Task.WaitAsync(cancellation);
+                return OptionalResponse(request.RequestUri!.AbsolutePath);
+            });
+            using HttpClient client = new(handler);
+            MihomoApiClient api = new(client, new Uri("http://127.0.0.1:9090/"), string.Empty);
+            RuntimeStateStore store = new(CreateSnapshot(CoreState.Running));
+            RuntimeDataRefreshCoordinator coordinator = CreateCoordinator(store, (_, _, _, _) => current,
+                static (_, _, _, _, _) => { }, static () => { }, static () => { });
+            RuntimeSnapshot before = store.Snapshot;
+            Task refresh = coordinator.RefreshOptionalDataAsync(api, CancellationToken.None, demand: demand);
+            try
+            {
+                await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                current = false;
+                release.TrySetResult();
+                await refresh.WaitAsync(TimeSpan.FromSeconds(5));
+                Assert.AreSame(before, store.Snapshot);
+            }
+            finally
+            {
+                release.TrySetResult();
+            }
         }
     }
 

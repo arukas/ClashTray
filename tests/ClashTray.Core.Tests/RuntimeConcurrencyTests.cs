@@ -93,30 +93,92 @@ public sealed class RuntimeConcurrencyTests
     [TestMethod]
     public async Task ManualRefreshDoesNotHoldMutationLane()
     {
-        await using TestFixtureDirectory fixtureDirectory = new();
-        string root = fixtureDirectory.Root;
-        AppPaths paths = new AppPaths(Path.Combine(root, "local"), Path.Combine(root, "program"));
-        using RuntimeControllerHandler handler = new RuntimeControllerHandler
+        foreach (ProxyMode target in Enum.GetValues<ProxyMode>())
         {
-            HoldFirstVersionRequest = true
-        };
-        using HttpClient httpClient = new HttpClient(handler);
-        MihomoApiClient api = new MihomoApiClient(httpClient, new Uri("http://127.0.0.1:9090/"), string.Empty);
-        await using ClashTrayRuntime runtime = RuntimeTestBuilder.Create(paths);
+            await using TestFixtureDirectory fixtureDirectory = new();
+            string root = fixtureDirectory.Root;
+            AppPaths paths = new AppPaths(Path.Combine(root, "local"), Path.Combine(root, "program"));
+            using RuntimeControllerHandler handler = new RuntimeControllerHandler
+            {
+                HoldFirstVersionRequest = true
+            };
+            using HttpClient httpClient = new HttpClient(handler);
+            MihomoApiClient api = new MihomoApiClient(httpClient, new Uri("http://127.0.0.1:9090/"), string.Empty);
+            await using ClashTrayRuntime runtime = RuntimeTestBuilder.Create(paths);
 
-        runtime.AttachControllerForTesting(api, usingServiceCore: false);
-        Task refresh = runtime.RefreshDataAsync();
-        await handler.FirstVersionRequestEntered.Task.WaitAsync(TimeSpan.FromSeconds(2));
+            runtime.AttachControllerForTesting(api, usingServiceCore: false);
+            Task refresh = runtime.RefreshDataAsync();
+            await handler.FirstVersionRequestEntered.Task.WaitAsync(TimeSpan.FromSeconds(2));
 
-        Task modeChange = runtime.SetModeAsync(ProxyMode.Direct);
-        await handler.ModePatchEntered.Task.WaitAsync(TimeSpan.FromSeconds(2));
-        Assert.AreEqual(1, handler.ModePatchCount);
-        handler.ReleaseFirstVersionRequest();
-        await Task.WhenAll(refresh, modeChange);
+            Task modeChange = runtime.SetModeAsync(target);
+            try
+            {
+                await handler.ModePatchEntered.Task.WaitAsync(TimeSpan.FromSeconds(2));
+                Assert.IsFalse(refresh.IsCompleted);
+            }
+            finally
+            {
+                handler.ReleaseFirstVersionRequest();
+            }
+            await Task.WhenAll(refresh, modeChange);
 
-        Assert.AreEqual(1, handler.ModePatchCount);
-        Assert.AreEqual(ProxyMode.Direct, handler.Mode);
-        Assert.AreEqual(ProxyMode.Direct, runtime.Snapshot.Core.Mode);
+            Assert.AreEqual(1, handler.ModePatchCount);
+            Assert.AreEqual(target, handler.Mode);
+            Assert.AreEqual(target, runtime.Snapshot.Core.Mode);
+        }
+    }
+
+    [TestMethod]
+    public async Task SharedDelayWaitersObserveOnlyTheirOriginalControllerGeneration()
+    {
+        for (int scenario = 0; scenario < 8; scenario++)
+        {
+            bool replace = (scenario & 4) != 0;
+            await using TestFixtureDirectory fixture = new();
+            AppPaths paths = new(Path.Combine(fixture.Root, "local"), Path.Combine(fixture.Root, "program"));
+            using DelayControllerHandler handler = new(true);
+            using HttpClient client = new(handler);
+            using DelayControllerHandler replacement = new(false);
+            using HttpClient next = new(replacement);
+            Uri origin = new("http://127.0.0.1:9090/");
+            await using ClashTrayRuntime runtime = RuntimeTestBuilder.Create(paths);
+            runtime.AttachControllerForTesting(new(client, origin, ""), false);
+            Task<int?> first = runtime.TestProxyDelayAsync("node");
+            using CancellationTokenSource left = new();
+            using CancellationTokenSource right = new();
+            Task<int?>[] followers;
+            try
+            {
+                await handler.FirstRequestEntered.Task.WaitAsync(TimeSpan.FromSeconds(3));
+                followers = [runtime.TestProxyDelayAsync("node", left.Token), runtime.TestProxyDelayAsync("node", right.Token)];
+                if ((scenario & 1) != 0) { await left.CancelAsync(); }
+                if ((scenario & 2) != 0) { await right.CancelAsync(); }
+                if (replace) { runtime.AttachControllerForTesting(new(next, origin, ""), false); }
+            }
+            finally
+            {
+                handler.ReleaseFirstRequest();
+            }
+            Task<int?>[] calls = [.. followers, first];
+            for (int i = 0; i < calls.Length; i++)
+            {
+                Task<int?> result = calls[i].WaitAsync(TimeSpan.FromSeconds(3));
+                if (i < 2 && (scenario & (1 << i)) != 0)
+                {
+                    await Assert.ThrowsAsync<OperationCanceledException>(() => result);
+                }
+                else if (replace)
+                {
+                    await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => result);
+                }
+                else
+                {
+                    Assert.AreEqual(10, await result);
+                }
+            }
+            Assert.AreEqual(1, handler.MaxInFlight);
+            Assert.AreEqual(10, await runtime.TestProxyDelayAsync("node"));
+        }
     }
 
     [TestMethod]
