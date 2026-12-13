@@ -158,6 +158,40 @@ public sealed class RuntimeSystemProxyTests
     }
 
     [TestMethod]
+    public async Task UnhealthyCoreNeverReappliesProxyAcrossPreferenceAndRevocationSequences()
+    {
+        for (int sequence = 0; sequence < 27; sequence++)
+        {
+            await using TestFixtureDirectory fixture = new();
+            AppPaths paths = new(Path.Combine(fixture.Root, "local"), Path.Combine(fixture.Root, "program"));
+            TestSettingsStore settings = new(new AppSettings(SystemProxyEnabled: true));
+            FakeSystemProxyController proxy = new(SystemProxyState.On);
+            await using ClashTrayRuntime runtime = RuntimeTestBuilder.Create(paths, null, null, settings, proxy);
+            await runtime.InitializeAsync();
+            bool preference = true;
+            for (int step = 0, remaining = sequence; step < 3; step++, remaining /= 3)
+            {
+                int action = remaining % 3;
+                if (action == 2)
+                {
+                    proxy.SetState(SystemProxyState.On);
+                    await runtime.RevokeSystemProxyForTestingAsync();
+                }
+                else
+                {
+                    preference = action == 1;
+                    await runtime.SetSystemProxyAsync(preference);
+                }
+                Assert.AreEqual(preference, settings.Settings.SystemProxyEnabled);
+                Assert.AreEqual(preference, runtime.Settings.SystemProxyEnabled);
+                Assert.AreEqual(0, proxy.EnableCount);
+                Assert.AreEqual(SystemProxyState.Off, proxy.State);
+                Assert.AreEqual(SystemProxyState.Off, runtime.Snapshot.SystemProxy);
+            }
+        }
+    }
+
+    [TestMethod]
     public async Task CoreUnavailableRestoresActualProxyButPreservesPreference()
     {
         await using TestFixtureDirectory fixtureDirectory = new();
