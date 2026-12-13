@@ -23,7 +23,7 @@ public sealed class ServicePipeClient : IServicePipeClient
     private static readonly TimeSpan LifecycleCommandTimeout = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan CoreUpdateCommandTimeout = TimeSpan.FromMinutes(6);
     private const int ConnectTimeoutMilliseconds = 2000;
-    private readonly JsonSerializerOptions _options = new(JsonSerializerDefaults.Web);
+    private readonly ServicePipeProtocol _protocol = new();
     private readonly IServiceRequestTransport? _transport;
 
     public ServicePipeClient() { }
@@ -35,9 +35,7 @@ public sealed class ServicePipeClient : IServicePipeClient
 
     internal async Task<ServiceResponse> SendOperationAsync(ServiceRequest request, CancellationToken cancellationToken = default)
     {
-        ArgumentNullException.ThrowIfNull(request);
-        if (request.RequestId == Guid.Empty || request.ProtocolVersion != ServiceProtocol.CurrentVersion)
-        { throw new ArgumentException("Service operations require an identity and the current protocol.", nameof(request)); }
+        ServicePipeProtocol.ValidateRequest(request);
         using CancellationTokenSource deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(GetCommandTimeout(request.Command));
         ServiceRequestUnknownException firstFailure;
@@ -61,19 +59,8 @@ public sealed class ServicePipeClient : IServicePipeClient
     private async Task<ServiceResponse> SendValidatedAttemptAsync(ServiceRequest request, CancellationToken cancellationToken)
     {
         ServiceResponse response = await (_transport?.SendAsync(request, cancellationToken) ?? SendAttemptAsync(request, cancellationToken)).ConfigureAwait(false);
-        ValidateResponse(request, response);
+        ServicePipeProtocol.ValidateResponse(request, response);
         return response;
-    }
-
-    private static void ValidateResponse(ServiceRequest request, ServiceResponse response)
-    {
-        if (response.RequestId != request.RequestId) { throw ServiceRequestUnknownException.AfterDispatch(request, "ClashTray service returned a mismatched response."); }
-        if (response.ProtocolVersion != ServiceProtocol.CurrentVersion)
-        {
-            throw new ServiceProtocolVersionMismatchException($"ClashTray 服务协议版本不兼容：期望 {ServiceProtocol.CurrentVersion}，实际 {response.ProtocolVersion}。请同步升级桌面程序与服务。", request.RequestId, response.ProtocolVersion);
-        }
-        if (response.DispatchState != ServiceDispatchState.Completed || response.ErrorCode == ServiceErrorCode.RequestResultUnavailable)
-        { throw ServiceRequestUnknownException.AfterDispatch(request, response.Error ?? "原请求结果已过期或服务实例已更换。"); }
     }
 
     private async Task<ServiceResponse> SendAttemptAsync(ServiceRequest request, CancellationToken cancellationToken)
@@ -110,8 +97,7 @@ public sealed class ServicePipeClient : IServicePipeClient
         bool dispatched = false;
         try
         {
-            string requestJson = JsonSerializer.Serialize(request, _options);
-            if (requestJson.Length > ServiceProtocol.MaximumRequestCharacters) { throw new InvalidDataException("Service request exceeded the size limit."); }
+            string requestJson = _protocol.SerializeRequest(request);
             writeStarted = true;
             await writer.WriteLineAsync(requestJson)
                 .WaitAsync(commandTimeout.Token)
@@ -119,32 +105,7 @@ public sealed class ServicePipeClient : IServicePipeClient
             dispatched = true;
 
             string? line = await ServiceMessageReader.ReadLineAsync(reader, ServiceProtocol.MaximumResponseCharacters, commandTimeout.Token).ConfigureAwait(false);
-            if (string.IsNullOrWhiteSpace(line))
-            {
-                throw ServiceRequestUnknownException.AfterDispatch(request, "ClashTray service returned no response.");
-            }
-
-            ServiceResponse response = JsonSerializer.Deserialize<ServiceResponse>(line, _options)
-                ?? throw ServiceRequestUnknownException.AfterDispatch(request, "ClashTray service returned an invalid response.");
-            if (response.RequestId != request.RequestId)
-            {
-                throw ServiceRequestUnknownException.AfterDispatch(request, "ClashTray service returned a mismatched response.");
-            }
-
-            if (response.ProtocolVersion != ServiceProtocol.CurrentVersion)
-            {
-                throw new ServiceProtocolVersionMismatchException(
-                    $"ClashTray 服务协议版本不兼容：期望 {ServiceProtocol.CurrentVersion}，实际 {response.ProtocolVersion}。请同步升级或重装 ClashTray 服务。",
-                    request.RequestId,
-                    response.ProtocolVersion);
-            }
-
-            if (response.DispatchState != ServiceDispatchState.Completed)
-            {
-                throw ServiceRequestUnknownException.AfterDispatch(request, "ClashTray service returned an incomplete dispatch state.");
-            }
-
-            return response;
+            return _protocol.DeserializeResponse(request, line);
         }
         catch (OperationCanceledException) when (dispatched || writeStarted)
         {
