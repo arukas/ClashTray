@@ -1,21 +1,21 @@
 # 历史修复的生成性质与验证边界（2026-12-13）
 
-范围为[原索引](regression-history-2026-12-09.md)的 111 条 fix，按原顺序列出。附表与基线后增量不在此表。每行只说明对应修复的一项可核验行为，多问题提交其余部分仍需参照原索引。
+[原索引](regression-history-2026-12-09.md)中 111 条旧修复按原顺序列出，基线后 8 条另列于末尾。16 条补充历史沿用原索引。每行只说明对应修复的一项可核验行为，多问题提交其余部分仍需参照原索引。
 
-97 条修复各有至少一项业务行为关联生成或枚举检查，合计 73 个不同的性质方法。其中 59 行沿用已有性质，38 行选用本轮新增的 17 个方法及扩展的 6 个方法。部分提交只覆盖其中一项行为，具体限制见每行末尾。
+旧表中 97 条修复各有至少一项业务行为关联生成或枚举检查，合计 73 个不同的性质方法。其中 59 行沿用已有性质，38 行选用本轮新增的 17 个方法及扩展的 6 个方法。部分提交只覆盖其中一项行为，具体限制见每行末尾。
 
 - 性质按输入集合、组合或事件序列核对同一业务约束。一个方法可以服务多条修复。DataRow 数量、重复运行次数和 TRX 用例数均不计作性质数。
 - “本轮性质”表示本轮直接运行并核对的变更。最终定向结果为 Core 29/29、Integration 2/2，按方法和类去重为 23 个。
-- 缺口两行只有安装脚本静态检查。Windows 拒绝启动模拟服务事务 EXE，六项均未执行。外部十二行沿用交接结果，WinUI 和构建留待统一验收。
-- 未更改的方法以 before 下的 core.trx、integration.trx 为通过依据，新增或扩展方法见[定向验证记录](verification-2026-12-13.md)。本轮未重跑全套或实际机器操作。
+- 两条安装修复有静态顺序检查和 [511 组保护条件变异](../tests/packaging/Test-InstallerVerificationGuards.ps1)。Windows 拒绝启动模拟服务事务 EXE，六项未执行，保留缺口。外部十二行由 WinUI、构建与 Inno 单独核验。
+- 最终用本轮 Release 全量结果核对，单元 1460、集成 91，均零失败零跳过。见[逐次验证记录](verification-2026-12-13.md)。
 
-使用 PowerShell 7 从仓库根目录运行 `./tests/Test-HistoricalRegressionProperties.ps1 -ResultsDirectory <完整结果目录>`。完整目录需含 core.trx 和 integration.trx。若使用旧基线，另传 `-TargetedDirectory <本轮定向结果目录>`，两份同名 TRX 必须覆盖标为“本轮性质”的方法。校验沿用旧脚本的提交与通过方法解析，检查缺行、重复、外部分类及方法名，不自动判断断言语义。
+使用 PowerShell 7 从仓库根目录运行 `./tests/Test-HistoricalRegressionProperties.ps1 -ResultsDirectory <完整结果目录> -IncludeIncremental`，仅查旧表时可省略末尾开关。完整目录需含 core.trx 和 integration.trx。若使用旧基线，另传 `-TargetedDirectory <本轮定向结果目录>`，两份同名 TRX 必须覆盖标为“本轮性质”的方法。校验沿用旧脚本的提交与通过方法解析，检查缺行、重复、外部分类及方法名，不自动判断断言语义。
 
 | 提交 | 类型 | 方法 | 输入域、断言与边界 |
 |---|---|---|---|
 | `f046435` | 性质 | `GeneratedRulesOnlyMappingsKeepEveryRuleAndOneManagedController` | 规则缩进、键引号与文档标记组合，逐条保留规则且受管控制器唯一。限导入部分，面板生命周期另验 |
 | `710c3ff` | 性质 | `MalformedReleaseMetadataIsNeverInterpretedAsAStableUncheckedUpdate` | 畸形发行元数据，不能误认作可免校验的稳定更新 |
-| `0b6b3d3` | 缺口 | `UpgradePreservesRegistrationAndFilesUntilNewServiceIsVerified` | 仅有脚本顺序断言，服务验证失败须保留卸载信息。模拟事务 EXE 被拒，未验证运行时回滚 |
+| `0b6b3d3` | 缺口 | `UpgradePreservesRegistrationAndFilesUntilNewServiceIsVerified` | 脚本顺序和 511 组保护条件变异通过，服务验证失败须保留卸载信息。模拟事务 EXE 被拒，未验证运行时回滚 |
 | `15eef0a` | 缺口 | `UpgradePreservesRegistrationAndFilesUntilNewServiceIsVerified` | 同补丁另一提交，注册及文件提交须晚于服务确认。六项模拟事务均未执行 |
 | `0dc6ca2` | 本轮性质 | `OnlyAuthoritativeCatalogRemovalCanForgetSubscriptionAttempts` | 三订阅成功与保留子集，查看部分目录不丢调度记录，只有实际移除再加入才立即重试。限该提交调度变更，延迟服务恢复沿用例测，安装事务未执行 |
 | `43dd2f5` | 性质 | `EveryPersistableRefreshTimestampProducesARepresentableDeadline` | 极端上次刷新时间与间隔，截止时间饱和且可表示。安装事务仍缺执行证据 |
@@ -40,7 +40,7 @@
 | `c201a09` | 性质 | `InitialHistoryPreservesLiveIdentityAcrossEveryBoundedOverlap` | 有界历史与实时日志重叠量，合并保留实时条目身份 |
 | `f064f5f` | 本轮性质 | `BackgroundFailurePublishesTheWarningToBothSnapshotConsumers` | 四类故障、四种敏感文本和三个前缀长度，两套快照包含同一告警且不泄露标记 |
 | `9ea0265` | 性质 | `EveryCanceledSubsetOfQueuedRuleResumeAndSelectionCommandsPreservesConfirmedState` | 排队的规则、恢复与选择命令取消子集，确认状态仅受有效命令影响 |
-| `a77023b` | 外部 | — | WinUI 待验，分批派发快照后核对最终面板版本及托盘状态 |
+| `a77023b` | 外部 | — | WinUI 隔离回放通过，分批派发快照后核对最终面板版本及托盘状态 |
 | `439ab8f` | 性质 | `PublishingDuringDebounceNeverPairsANewContextWithAnOlderDecision` | 连续发布网络版本，含订阅重入，已发布的决策版本须与上下文匹配且不倒退 |
 | `10a24b6` | 性质 | `EveryCanceledSubsetOfQueuedRuleResumeAndSelectionCommandsPreservesConfirmedState` | 排队取消子集，规则保存与恢复不能绕过设置写入 |
 | `f3e3e47` | 性质 | `ReimportingActiveConfigurationRefreshesSnapshotAfterNoOpSelection` | 三次导入或重选的全部序列，磁盘、活动行和桌面所见名称一致 |
@@ -72,8 +72,8 @@
 | `4d2332b` | 本轮性质 | `BothProtocolsStayOnTheValidatedOriginBeforeDispatch` | 两种协议交叉全部传输安全枚举，明文须明确确认，HTTPS 仅接受匹配信任模式 |
 | `59017a6` | 性质 | `RouteObservationAgreesWithEveryPossibleIdentityOfTheAdapter` | 适配器身份集合与路由掩码组合，路由归属符合适配器身份。限关闭探测层 |
 | `f20327d` | 本轮性质 | `SubscriptionTransactionsPreserveProtectedMetadataAndTheLastAcceptedPair` | 三步接受、拒绝或持久回滚，重开存储后恢复最近接受的内容和元数据 |
-| `9ce1721` | 外部 | — | WinUI 待验，重载图标与八种核心状态的图标、提示和读屏名称 |
-| `e3fb237` | 外部 | — | WinUI 待验，五档 DPI、两种主题与七状态下的 HICON 位图尺寸 |
+| `9ce1721` | 外部 | — | WinUI 隔离回放通过，重载图标与八种核心状态的图标、提示和读屏名称 |
+| `e3fb237` | 外部 | — | WinUI 隔离回放通过，五档 DPI、两种主题与七状态下的 HICON 位图尺寸 |
 | `d8c6316` | 外部 | — | Inno 正式与 RC 交叉 Full 与 NoCET 四组合编译通过，权限语法通过，未验证事务执行 |
 | `d001105` | 性质 | `ShutdownDuringCallbackCancelsEveryReentrantWaiter` | 重入排队与等待组合，非关闭时合并为一次后续发布，关闭时不再发布 |
 | `a11be59` | 性质 | `RepeatedRedactionPreservesEveryMaskedUrlAndItsSentencePunctuation` | URL 协议、凭据、查询或片段及标点组合，多层脱敏保持掩码与标点 |
@@ -86,23 +86,23 @@
 | `67fb0e1` | 本轮性质 | `SubscriptionTransactionsPreserveProtectedMetadataAndTheLastAcceptedPair` | 三步候选接受、拒绝与回滚，每次校验后清理候选，拒绝不改变任何已接受文件 |
 | `90896a7` | 本轮性质 | `UnhealthyCoreNeverReappliesProxyAcrossPreferenceAndRevocationSequences` | 开关及撤销三步穷举，偏好随请求保存，实际代理与快照关闭，无启用调用 |
 | `37e048e` | 外部 | — | 退役 Mini 父版和修复版各 96 项已回放，父版 34 项违反前置要求，修复版 0 项 |
-| `b9184ef` | 外部 | — | WinUI 待验，200 节点列表末组可达及搜索，物理滚轮另验 |
-| `f3982b2` | 外部 | — | 构建待验，应用发布分析器门禁 |
-| `7d05b73` | 外部 | — | 构建待验，Debug 与 Release 应用分析器边界 |
-| `d119960` | 外部 | — | 构建待验，严格可空编译 |
+| `b9184ef` | 外部 | — | WinUI 隔离回放通过，200 节点列表末组可达及搜索，物理滚轮另验 |
+| `f3982b2` | 外部 | — | 构建零警告零错误，应用发布分析器门禁 |
+| `7d05b73` | 外部 | — | 构建零警告零错误，Debug 与 Release 应用分析器边界 |
+| `d119960` | 外部 | — | 构建零警告零错误，严格可空编译 |
 | `1bb9164` | 性质 | `OwnedStartupEntryRequiresTheExactCommandAndRegistryType` | 启动命令文本和注册表类型组合，仅精确匹配才认领 |
 | `c95bcbc` | 性质 | `EverySubsetOfSubsequentSettingsEditsSurvivesSaveCompletion` | 保存期间字段编辑子集与完成结果，未提交的新编辑不被覆盖 |
 | `cf69b61` | 性质 | `GroupAndSingleMeasurementsAgreeForEveryDelayToken` | 各种延迟令牌，整组与单节点的解析一致。活动项另有名称枚举 |
 | `313b66f` | 本轮性质 | `RootPortReplacementLeavesImportedNodesAndGroupMembershipIntact` | 节点名、端口、根键位置与组布局交叉，保留组成员且不注入过滤条件 |
 | `e1f7fe6` | 性质 | `ReleaseRefsVersionsChecksumsAndInstallerMetadataAgree` | 正式及预发行与显式版本覆盖，安装器文件版本为纯数字。四种 Inno 编译已通过 |
 | `d5b54ac` | 性质 | `ReleaseRefsVersionsChecksumsAndInstallerMetadataAgree` | 分支与标签引用组合，手动发布参数指定版本标签与目标提交 |
-| `02b8fb4` | 外部 | — | WinUI 待验，删除确认四种交互组合 |
+| `02b8fb4` | 外部 | — | WinUI 隔离回放通过，删除确认四种交互组合 |
 | `29140a1` | 本轮性质 | `RecoverySharesTheOriginalDeadlineAndNeverRedispatchesAnUncertainCommand` | 各命令结果未知与取消时机，最多一次仅恢复请求，保留原标识与已派发状态。运行时回退另有例测 |
 | `cbe488a` | 性质 | `MenuResourceAndCommandAgreeForEveryConfirmedState` | 已确认状态组合，菜单资源和可执行命令一致。实际重复点击另验 |
 | `a2d64af` | 性质 | `GeneratedChunkPartitionsPreserveTheBoundedLineSequence` | 输入分块组合，有限长度日志行序列不受分块影响 |
 | `d35864c` | 性质 | `ProviderCountsAreNonnegativeAndSaturateWithoutDiscardingTheProvider` | 计数字段边界组合，负值归零、溢出饱和且不丢提供方。列表长度另有例测 |
 | `f81d7ba` | 性质 | `SavingUnknownFieldsEitherRoundTripsOrLeavesTheReadableOriginalIntact` | 扩展字段大小邻域，可读往返或拒绝且保留旧文件 |
-| `542585b` | 外部 | — | WinUI 待验，核心停止时三个本机模式命令均显示错误提示 |
+| `542585b` | 外部 | — | WinUI 隔离回放通过，核心停止时三个本机模式命令均显示错误提示 |
 | `95126f4` | 性质 | `FirstRepresentableMetricWinsIncludingZero` | 指标别名与取值组合，首个可表示值胜出，包括零 |
 | `4b3ffc3` | 本轮性质 | `FailureAfterStagingPreservesTheOriginalAndRemovesOnlyItsOwnTemporaryFile` | 三种配置路径交叉取消或提交失败及普通、GUID 暂存文件的四种子集，只删除自身暂存，原件及其他暂存内容不变 |
 | `67c7aaa` | 性质 | `CopiedOrMismatchedProfileMetadataCannotReplaceAnotherProfile` | 复制或错配的元数据标识，不能替换其他配置 |
@@ -116,7 +116,7 @@
 | `bf6bc3f` | 性质 | `OnlyStatesReachableByOrderedRegistryWritesCanBeRecovered` | 应用、恢复及释放阶段交叉写入进度与注册表值掩码，只有有序写入可达状态才能恢复 |
 | `7926557` | 本轮性质 | `LockedDeleteMarkerCannotDelayOrChangeAnotherProfilesRecovery` | 两份 YAML 存亡与锁定目标组合，可读记录先独立恢复，解锁重开后按 YAML 存亡核对目录和元数据字节 |
 | `c9d2570` | 性质 | `LegacySelectionSurvivesRefreshAndDeletionCannotSelectADifferentProfileOnRestart` | 七种旧活动标记组合及多次启动，刷新和删除不误选其他配置 |
-| `6cca46e` | 外部 | — | WinUI 待验，七状态托盘重建与窗口过程保留，未重启 Explorer |
+| `6cca46e` | 外部 | — | WinUI 隔离回放通过，七状态托盘重建与窗口过程保留，未重启 Explorer |
 | `22dc989` | 本轮性质 | `OnlyManagedYamlAndWorkingDirectoryPairsReachCoreVerification` | 配置与工作目录各四种位置交叉三扩展名，仅受管 YAML 对进入核心校验，均不产生绑定 |
 | `204ebce` | 本轮性质 | `RootPortReplacementLeavesImportedNodesAndGroupMembershipIntact` | 行内与块节点、端口边界、类似键的名称与根键位置，替换唯一根端口，嵌套文本不变 |
 | `8e7bfb1` | 性质 | `BothPipeDirectionsMeasureTheFirstFrameInUtf16Characters` | 请求响应长度邻域及不同换行，按 UTF-16 首帧字符计限 |
@@ -124,3 +124,18 @@
 | `b2add4f` | 性质 | `OnlyCompleteX64ExecutableImagesPassArchitectureValidation` | 本机映像截断位置与 DLL 对照，架构校验只接受完整 x64 可执行映像 |
 | `9863b49` | 性质 | `BothRuleRepresentationsPreserveUnicodeAtEveryDisplayBoundary` | 两种规则格式与 Unicode 显示长度邻域，截断保持字符完整。真实核心互通沿用基线 |
 | `c6df142` | 性质 | `NonzeroFractionalDigitsCannotRoundIntoAValidIntegerSetting` | 数字设置字段、区域与小数输入，非零小数不可舍入成有效整数 |
+
+## 基线后修复
+
+增量的 7 个方法在完整 TRX 中共 20 个用例。× 后为最少不同命名用例数。工作流静态检查使用 10 种错误写法，不执行发布。
+
+| 提交 | 类型 | 方法 | 输入域、断言与边界 |
+|---|---|---|---|
+| `93a712c` | 增量性质 | `DelayFlightsAreIndependentAcrossRepeatedReturns` × 4 | 节点或组在 2 与 5 代会话间交替，只有同代请求共享。 |
+| `28bfc2c` | 增量性质 | `ControllerPortRoundTripPreservesEachCommittedSnapshot` × 2 | 两种 TUN 初态走端口 A→B→A，每步核对设置和实际绑定。 |
+| `9f76d4d` | 增量性质 | `AdapterHealthTruthTableRequiresPositiveEvidenceForShutdown` × 1 | 7 种状态与 256 组标志，未知路由不能确认关闭。 |
+| `5b92efc` | 增量性质 | `RepeatedRefusalsRequireFreshHealthChecks` × 2 | 连续拒停含探测失败，每次都重查，禁止重复停止。 |
+| `459b0f8` | 增量性质 | `MissingBackupBlocksBothEntriesUntilRepair` × 4 | 刷新和重导交替，修复备份前不得下载，恢复后再提交。 |
+| `5cfd27c` | 增量性质 | `SubscriptionHandshakeMessageIsIndependentOfUrlAndSpecificToTls` × 1 | 全部 HTTP 错误类型与两个地址，外层提示不暴露地址，只有 TLS 分类提示握手失败。 |
+| `d78b960` | 静态 | `Test-ReleaseSentryDsn.ps1` | 仅使用根环境中的仓库变量，十种变异均拒绝。 |
+| `88c4f8f` | 增量性质 | `ProxyCommitTracksLossAfterObservationAcrossEntries` × 6 | 三个代理入口与两种健康状态转换，核对代理实态、偏好及解绑。 |

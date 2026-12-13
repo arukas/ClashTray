@@ -100,6 +100,8 @@
 - 模块地图｜更新服务分工，按操作列出入口和实际读写位置，检查 32 个源码链接均指向现有文件，git diff --check 通过。
 - 基准复测｜新增 [三版交错对照](../tests/ClashTray.PerformanceHarness/Compare-RefreshVersions.ps1)，避免顺序偏差。默认 36 进程全部通过，另以 `-Rounds 1` 重跑 18 进程，24 组输出完整且环境已恢复。成功构建的本地化输出不再混进表格。
 
+- 最终历史对照｜`Test-HistoricalRegressionProperties.ps1 -IncludeIncremental` 绑定新增 7 个方法和静态来源检查，核对旧表 111 行、合表 119 行，原版 TRX 缺新增方法而被拒。最终 104 行有行为性质，另有 12 行外部检查、1 行工作流静态验证、2 行安装事务缺口。
+
 ## 可重跑的交错对照
 
 在保留本地提交历史的仓库根目录运行 `pwsh -NoProfile -File tests/ClashTray.PerformanceHarness/Compare-RefreshVersions.ps1`。脚本从 Git 提取并锁定构建各版，禁用分层编译，轮换原版、A、B 的执行顺序。每组 6 个独立进程，进程内预热 3 批、采样 11 批。以下是各列进程中位数。时间为纳秒/次，分配为字节/次，p95 是各进程批次 p95 的中位数。控制器使用固定响应，状态提交使用真实锁和版本检查，均不含网络或界面绘制时间。
