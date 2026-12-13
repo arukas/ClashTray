@@ -96,3 +96,4 @@
 - EndpointProvisioningRecoveryTests｜分开端点配置事务回滚与证书、密钥文件读取恢复，Release x64 33/33，Core 发现 1460 项逐项匹配。
 - RuntimeSubscriptionSwitchTests｜订阅提交回滚、代理节点选择、配置选择与启动恢复分别归档，Release x64 40/40，Core 发现 1460 项逐项匹配。
 - MihomoApiCompatibilityTests｜分开请求合同、流式读取和响应解析，Release x64 33/33，Core 发现 1460 项逐项匹配；原历史增量检查读取 after 基线，7 项通过、1 项配置核验通过。
+- 0b6b3d3、15eef0a｜两条修复的安装脚本对象相同。运行 `./tests/packaging/Test-InstallerVerificationGuards.ps1 -IncludeHistory`，从正式脚本九个保护条件中删除任意非空子集，511 种均拒绝，完整脚本通过。两个父版均失败、两修复版均通过。静态结果只证明保护条件在场，无法证明 Windows 回滚已执行。
