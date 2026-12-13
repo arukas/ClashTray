@@ -112,7 +112,7 @@
 | `d7d1655` | 性质 | `EveryInvalidFieldIsRejectedBeforeRuntimeOrStorageChangesAndRecoveredFromDisk` | 逐字段非法补丁，在改变运行时或持久化前拒绝 |
 | `a36213c` | 性质 | `UnstructuredScalarLogFramesProduceNoEntries` | 标量 JSON 日志帧枚举，解析不抛出也不生成条目 |
 | `bf6bc3f` | 性质 | `OnlyStatesReachableByOrderedRegistryWritesCanBeRecovered` | 应用、恢复及释放阶段交叉写入进度与注册表值掩码，只有有序写入可达状态才能恢复 |
-| `7926557` | 矩阵 | `InterruptedDeleteReconcilesOnlyItsStagedMetadata` | 扩展名、YAML 是否保留及元数据替换组合，两次恢复只处理匹配暂存，不覆盖新元数据 |
+| `7926557` | 本轮性质 | `LockedDeleteMarkerCannotDelayOrChangeAnotherProfilesRecovery` | 两份 YAML 存亡与锁定目标组合，可读记录先独立恢复，解锁重开后按 YAML 存亡核对目录和元数据字节 |
 | `c9d2570` | 性质 | `LegacySelectionSurvivesRefreshAndDeletionCannotSelectADifferentProfileOnRestart` | 七种旧活动标记组合及多次启动，刷新和删除不误选其他配置 |
 | `6cca46e` | 外部 | — | WinUI 待验，七状态托盘重建与窗口过程保留，未重启 Explorer |
 | `22dc989` | 本轮性质 | `OnlyManagedYamlAndWorkingDirectoryPairsReachCoreVerification` | 配置与工作目录各四种位置交叉三扩展名，仅受管 YAML 对进入核心校验，均不产生绑定 |

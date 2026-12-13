@@ -320,6 +320,53 @@ public sealed class ConfigurationStoreTests
     }
 
     [TestMethod]
+    public async Task LockedDeleteMarkerCannotDelayOrChangeAnotherProfilesRecovery()
+    {
+        for (int mask = 0; mask < 8; mask++)
+        {
+            await using TestFixtureDirectory fixture = new();
+            AppPaths paths = new(Path.Combine(fixture.Root, "local"), Path.Combine(fixture.Root, "service"));
+            ConfigurationStore store = new(paths);
+            List<ConfigurationProfile> profiles = [];
+            for (int i = 0; i < 2; i++)
+            {
+                string source = Path.Combine(fixture.Root, i == 0 ? "first.yml" : "second.yaml");
+                await File.WriteAllTextAsync(source, $"mixed-port: {8100 + i}\n");
+                profiles.Add(await store.ImportLocalAsync(source));
+            }
+            string[] metadata = profiles.Select(p => Path.Combine(paths.ConfigurationsRoot, p.Id + ".json")).ToArray();
+            string[] markers = profiles.Select(p => p.Path + ".delete-pending").ToArray();
+            byte[][] original = [await File.ReadAllBytesAsync(metadata[0]), await File.ReadAllBytesAsync(metadata[1])];
+            for (int i = 0; i < 2; i++)
+            {
+                File.Move(metadata[i], markers[i]);
+                if ((mask & (1 << i)) == 0) { File.Delete(profiles[i].Path); }
+            }
+            int locked = mask >> 2;
+            await using (FileStream held = File.Open(markers[locked], FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                await VerifyCatalogAsync(locked);
+            }
+            await VerifyCatalogAsync(-1);
+
+            async Task VerifyCatalogAsync(int blocked)
+            {
+                IReadOnlyList<ConfigurationProfile> catalog = await new ConfigurationStore(paths).ListAsync();
+                for (int i = 0; i < 2; i++)
+                {
+                    bool survives = (mask & (1 << i)) != 0;
+                    bool visible = survives && i != blocked;
+                    Assert.AreEqual(i == blocked, File.Exists(markers[i]));
+                    Assert.AreEqual(survives, File.Exists(profiles[i].Path));
+                    Assert.AreEqual(visible, catalog.Any(item => item.Id == profiles[i].Id));
+                    Assert.AreEqual(visible, File.Exists(metadata[i]));
+                    if (visible) { CollectionAssert.AreEqual(original[i], await File.ReadAllBytesAsync(metadata[i])); }
+                }
+            }
+        }
+    }
+
+    [TestMethod]
     [DataRow(true)]
     [DataRow(false)]
     public async Task FailedDeletePreservesBothConfigurationFilesForRetry(bool lockMetadata)
