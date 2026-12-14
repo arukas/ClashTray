@@ -126,6 +126,8 @@ public sealed record EndpointDescriptor(
     EndpointTransportSecurity Security,
     bool IsEnabled = true);
 
+public sealed record ReadyControllerSnapshot(int Port, bool HasDashboard);
+
 public sealed record LocalDeviceSnapshot(
     CoreState CoreState,
     string? CoreVersion,
@@ -139,7 +141,8 @@ public sealed record LocalDeviceSnapshot(
     bool DesiredTunEnabled,
     string? ErrorMessage,
     NetworkSwitchStatus? NetworkSwitch = null,
-    IReadOnlyList<SubscriptionScheduleInfo>? SubscriptionSchedules = null);
+    IReadOnlyList<SubscriptionScheduleInfo>? SubscriptionSchedules = null,
+    ReadyControllerSnapshot? ReadyController = null);
 
 /// <summary>Identifies the endpoint session a UI command was created for.</summary>
 public readonly record struct EndpointCommandTarget(EndpointId EndpointId, long Generation);

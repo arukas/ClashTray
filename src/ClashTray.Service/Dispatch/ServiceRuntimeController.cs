@@ -127,6 +127,11 @@ internal sealed class ServiceRuntimeController : IAsyncDisposable
                     request,
                     token => RestartCoreAsync(request, token),
                     cancellationToken),
+                ServiceCommand.PrepareCoreUpdate => await RunExclusiveAsync(
+                    request,
+                    async token => CreateCoreUpdateResponse(request, await _coreUpdates.PrepareAsync(
+                        Deserialize<ServiceCoreUpdatePayload>(request.Payload), token)),
+                    cancellationToken),
                 ServiceCommand.InstallCore => await RunExclusiveAsync(
                     request,
                     token => InstallCoreAsync(request, token),
@@ -154,7 +159,7 @@ internal sealed class ServiceRuntimeController : IAsyncDisposable
     {
         ServiceCommand.GetStatus => ServiceStatusQuery.StatusQueryTimeout,
         ServiceCommand.EnableTun or ServiceCommand.DisableTun => TunOperationTimeout,
-        ServiceCommand.InstallCore or ServiceCommand.RollbackCore => CoreUpdateOperationTimeout,
+        ServiceCommand.PrepareCoreUpdate or ServiceCommand.InstallCore or ServiceCommand.RollbackCore => CoreUpdateOperationTimeout,
         _ => _defaultOperationTimeout
     };
 
@@ -197,7 +202,7 @@ internal sealed class ServiceRuntimeController : IAsyncDisposable
         finally
         {
             _operationGate.Dispose();
-            _coreUpdates.Dispose();
+            await _coreUpdates.DisposeAsync().ConfigureAwait(false);
             _core.DisposeTransport();
             _coreUpdateHttpClient.Dispose();
             _lifetimeCts.Dispose();
@@ -270,6 +275,7 @@ internal sealed class ServiceRuntimeController : IAsyncDisposable
         if (_core.ProcessManager.State == CoreState.Running)
         { return await _status.GetStatusAsync(request, cancellationToken).ConfigureAwait(false); }
 
+        await _coreUpdates.DiscardAsync().ConfigureAwait(false);
         ServiceCoreStartResult result = await _core.StartAsync(payload, cancellationToken).ConfigureAwait(false);
         return result.Succeeded ? Success(request) : Failure(request, result.Error!, result.Core, result.ErrorCode);
     }
@@ -280,7 +286,7 @@ internal sealed class ServiceRuntimeController : IAsyncDisposable
     {
         if (_core.ProcessManager.State == CoreState.Running)
         { return Failure(request, "请先停止 Mihomo 核心再安装更新。", CoreState.Running); }
-        ServiceCoreUpdateResult result = await _coreUpdates.InstallAsync(Deserialize<ServiceCoreUpdatePayload>(request.Payload), cancellationToken).ConfigureAwait(false);
+        ServiceCoreUpdateResult result = await _coreUpdates.InstallAsync(Deserialize<ServiceCoreInstallPayload>(request.Payload).PreparationId, cancellationToken).ConfigureAwait(false);
         return CreateCoreUpdateResponse(request, result);
     }
 

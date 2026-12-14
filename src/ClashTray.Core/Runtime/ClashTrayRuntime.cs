@@ -344,7 +344,17 @@ public sealed partial class ClashTrayRuntime : IAsyncDisposable
     private AppSnapshot ComposeAppSnapshot(RuntimeSnapshot snapshot)
     {
         (SnapshotEndpointCatalog catalog, EndpointSessionStatusEventArgs status, EndpointSession? session) = _endpointCatalog.CaptureSelection();
-        AppSnapshot local = RuntimeSnapshotAdapter.ProjectCatalog(snapshot, _settings, catalog, ControllerGeneration);
+        long generation = ControllerGeneration;
+        AppSnapshot local = RuntimeSnapshotAdapter.ProjectCatalog(snapshot, _settings, catalog, generation);
+        // Running is also published while health is pending. Never advertise the preferred port as ready.
+        if (snapshot.Core.State == CoreState.Running
+            && ActiveRuntimeBinding is { ControllerReady: true, ControllerPort: >= 1 and <= 65535 } binding
+            && binding.ControllerPort == catalog.Local.BaseUri.Port
+            && CoreHealthConfirmed && generation == ControllerGeneration && ReferenceEquals(binding, ActiveRuntimeBinding))
+        {
+            ReadyControllerSnapshot ready = new(binding.ControllerPort, DashboardAvailable);
+            local = local with { LocalDevice = local.LocalDevice with { ReadyController = ready } };
+        }
         return AppSnapshotComposer.WithActiveController(local, _remoteRefresh.BuildActiveControllerSnapshot(status, session));
     }
 

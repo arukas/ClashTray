@@ -378,7 +378,7 @@ internal sealed class BlockingInstallService : IServicePipeClient
             Guid.NewGuid(),
             true,
             TunState.Off,
-            Payload: "mihomo.exe");
+            Payload: command == ServiceCommand.PrepareCoreUpdate ? Guid.NewGuid().ToString("D") : "mihomo.exe");
     }
 }
 

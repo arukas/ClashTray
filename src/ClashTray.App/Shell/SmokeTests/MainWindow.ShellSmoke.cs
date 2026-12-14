@@ -32,6 +32,22 @@ public sealed partial class MainWindow
         }
 
         AppSnapshot app = RuntimeSnapshotAdapter.ToAppSnapshot(sample, _runtime!.Settings);
+        UpdateAppSnapshot(app);
+        if (ControllerEndpointButton.IsEnabled || !Equals(ControllerEndpointButton.Content, LocalizationService.Get("ControllerPending")))
+        {
+            throw new InvalidOperationException("The running core exposed an unconfirmed controller.");
+        }
+        int port = app.ActiveController.Endpoint.BaseUri.Port;
+        UpdateAppSnapshot(app with { LocalDevice = app.LocalDevice with { ReadyController = new(port, true) } });
+        if (!ControllerEndpointButton.IsEnabled || !Equals(ControllerEndpointButton.Content, $"127.0.0.1:{port}/ui/"))
+        {
+            throw new InvalidOperationException("Controller readiness alone did not enable the dashboard.");
+        }
+        UpdateAppSnapshot(app with { LocalDevice = app.LocalDevice with { ReadyController = new(port, false) } });
+        if (!ControllerEndpointButton.IsEnabled || !Equals(ControllerEndpointButton.Content, $"127.0.0.1:{port}/"))
+        {
+            throw new InvalidOperationException("Missing assets did not switch the dashboard to copying the address.");
+        }
         EndpointDescriptor remote = new EndpointDescriptor(
             new EndpointId("status-remote"),
             EndpointKind.Remote,

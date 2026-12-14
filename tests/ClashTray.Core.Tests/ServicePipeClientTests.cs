@@ -38,6 +38,7 @@ public sealed class ServicePipeClientTests
     [DataRow(ServiceCommand.RestartCore)]
     [DataRow(ServiceCommand.EnableTun)]
     [DataRow(ServiceCommand.DisableTun)]
+    [DataRow(ServiceCommand.PrepareCoreUpdate)]
     [DataRow(ServiceCommand.InstallCore)]
     [DataRow(ServiceCommand.RollbackCore)]
     public async Task LostResponseRejoinsTheOriginalBusinessOperationWithoutRepeatingItsSideEffect(ServiceCommand command)
@@ -154,6 +155,7 @@ public sealed class ServicePipeClientTests
         Assert.AreEqual(TimeSpan.FromSeconds(30), ServicePipeClient.GetCommandTimeout(ServiceCommand.StartCore));
         Assert.AreEqual(TimeSpan.FromSeconds(30), ServicePipeClient.GetCommandTimeout(ServiceCommand.StopCore));
         Assert.AreEqual(TimeSpan.FromSeconds(30), ServicePipeClient.GetCommandTimeout(ServiceCommand.RestartCore));
+        Assert.AreEqual(TimeSpan.FromMinutes(6), ServicePipeClient.GetCommandTimeout(ServiceCommand.PrepareCoreUpdate));
         Assert.AreEqual(TimeSpan.FromMinutes(6), ServicePipeClient.GetCommandTimeout(ServiceCommand.InstallCore));
         Assert.AreEqual(TimeSpan.FromMinutes(6), ServicePipeClient.GetCommandTimeout(ServiceCommand.RollbackCore));
         Assert.AreEqual(TimeSpan.FromSeconds(15), ServicePipeClient.GetCommandTimeout(ServiceCommand.EnableTun));

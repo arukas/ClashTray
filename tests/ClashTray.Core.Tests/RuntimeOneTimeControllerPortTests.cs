@@ -175,9 +175,17 @@ public sealed class RuntimeOneTimeControllerPortTests
             port != baseline.ControllerPort && port != baseline.HttpPort &&
             port != baseline.SocksPort && port != baseline.MixedPort).Take(2).ToArray();
         int enables = tun ? 1 : 0;
+        ConcurrentQueue<AppSnapshot> published = new();
+        context.Runtime.AppSnapshotChanged += (_, snapshot) => published.Enqueue(snapshot);
         foreach (int port in new[] { ports[0], ports[1], ports[0] })
         {
+            published.Clear();
             await context.Runtime.UpdateSettingsAsync(new AppSettingsPatch(ControllerPort: SettingPatchValue.Set(port)));
+            AppSnapshot[] running = published.Where(snapshot => snapshot.LocalDevice.CoreState == CoreState.Running
+                && snapshot.ActiveController.Endpoint.BaseUri.Port == port).ToArray();
+            Assert.IsNotEmpty(running);
+            Assert.IsNull(running[0].LocalDevice.ReadyController);
+            Assert.AreEqual(port, App.PanelSnapshotContext.Create(running[^1]).ReadyController?.Port);
             enables += tun ? 1 : 0;
             Assert.AreEqual(enables, context.Service.Commands.Count(command => command == ServiceCommand.EnableTun));
             Assert.AreEqual(tun ? TunState.On : TunState.Off, context.Runtime.Snapshot.Tun);
@@ -203,6 +211,7 @@ public sealed class RuntimeOneTimeControllerPortTests
         Assert.AreEqual(CoreStartOutcome.Started, result.Outcome);
         Assert.AreNotEqual(Guid.Empty, result.OperationId);
         Assert.AreEqual(confirmedPort, result.ConfirmedControllerPort);
+        Assert.AreEqual(confirmedPort, App.PanelSnapshotContext.Create(context.Runtime.AppSnapshot).ReadyController?.Port);
         Assert.IsNotNull(context.Service.LastStartPayload);
         Assert.IsTrue(context.Service.LastStartPayload.UseAvailableControllerPortOnce);
         Assert.AreEqual(preferredPortBeforeStart, context.Service.LastStartPayload.ControllerPort);

@@ -7,6 +7,33 @@ namespace ClashTray.Core.Tests;
 public sealed class PanelSnapshotContextTests
 {
     [TestMethod]
+    public void DashboardUsesOnlyTheConfirmedAddressFromItsOwnSnapshot()
+    {
+        RuntimeSnapshot local = new(new(CoreState.Running, null, null, ProxyMode.Rule, 0, 0, 0, 0, 0, 0, null),
+            SystemProxyState.Off, TunState.Off, SubscriptionState.Idle, [], [], [], [], [], [], [], [], null);
+        AppSnapshot app = RuntimeSnapshotAdapter.ToAppSnapshot(local, new(), localControllerPort: 9001);
+        PanelHeaderPresentation Header(ReadyControllerSnapshot? ready) => new(PanelSnapshotContext.Create(app with
+        {
+            LocalDevice = app.LocalDevice with { ReadyController = ready }
+        }));
+
+        PanelHeaderPresentation pending = Header(null);
+        Assert.AreEqual("ControllerPending", pending.UnavailableKey);
+        Assert.AreEqual("ControllerActualAddressNotConfirmed", pending.DashboardHint);
+        Assert.AreEqual(pending.DashboardHint, pending.DashboardAccessibleName);
+        Assert.IsNull(Header(new(9002, true)).DashboardPort);
+        Assert.IsNull(Header(new(0, true)).DashboardPort);
+        PanelHeaderPresentation copy = Header(new(9001, false));
+        Assert.AreEqual("127.0.0.1:9001/", copy.DashboardAddress);
+        Assert.AreEqual("ToolTipControllerMissingDashboard", copy.DashboardHint);
+        Assert.AreEqual("AutomationCopyController", copy.DashboardAccessibleName);
+        PanelHeaderPresentation open = Header(new(9001, true));
+        Assert.AreEqual("127.0.0.1:9001/ui/", open.DashboardAddress);
+        Assert.AreEqual("AutomationOpenDashboard", open.DashboardAccessibleName);
+        Assert.IsNull(pending.DashboardAddress);
+    }
+
+    [TestMethod]
     public void PanelActionsRequireAKnownEndpointKindAndConfirmedWritableSession()
     {
         RuntimeSnapshot local = new(new(CoreState.Running, "local", null, ProxyMode.Rule, 0, 0, 0, 0, 0, 0, null),
@@ -119,8 +146,12 @@ public sealed class PanelSnapshotContextTests
             State = session,
             Generation = 17
         };
-        PanelSnapshotContext context = PanelSnapshotContext.Create(snapshot with { ActiveController = controller });
-        PanelHeaderPresentation header = new(context, 9001, hasDashboard: true);
+        PanelSnapshotContext context = PanelSnapshotContext.Create(snapshot with
+        {
+            ActiveController = controller with { Endpoint = controller.Endpoint with { BaseUri = new("http://127.0.0.1:9001/") } },
+            LocalDevice = snapshot.LocalDevice with { ReadyController = new(9001, true) }
+        });
+        PanelHeaderPresentation header = new(context);
 
         Assert.AreEqual(canManageCore, header.CanManageCore);
         Assert.AreEqual(canSwitch, header.CanSwitchMode);

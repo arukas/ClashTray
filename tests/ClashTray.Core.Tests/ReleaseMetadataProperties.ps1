@@ -9,6 +9,48 @@ $env:GITHUB_SHA = '0000000000000000000000000000000000000001'
 $env:RELEASE_NOTES_PATH = Join-Path $Fixture 'changes.md'
 Set-Content -LiteralPath $env:RELEASE_NOTES_PATH -Value 'Fixture changelog.'
 $manifest = '{"mihomo":{"version":"v1.0.0"},"metacubexd":{"version":"v1.1.0"},"clashTrayVersion":"fixture"}'
+# Exercise the production resolver offline, leaving the repository pin untouched.
+$pin = Join-Path $Fixture 'mihomo-release.json'
+$resolver = Join-Path $RepositoryRoot 'packaging/Update-MihomoRelease.ps1'
+function Invoke-RestMethod($Uri, $Headers, $MaximumRedirection, $TimeoutSec) {
+    if ($Uri -cne 'https://api.github.com/repos/MetaCubeX/mihomo/releases/latest') { throw "Unexpected URI $Uri" }
+    return $release
+}
+$asset = @{ name = 'mihomo-windows-amd64-v2.3.4.zip'; state = 'uploaded'; digest = 'sha256:' + ('AB' * 32) }
+$variant = @{ name = 'mihomo-windows-amd64-compatible-v2.3.4.zip'; state = 'uploaded'; digest = 'sha256:' + ('cd' * 32) }
+$release = @{ tag_name = 'v2.3.4'; draft = $false; prerelease = $false; assets = @($variant, $asset) }
+& $resolver -ManifestPath $pin
+$valid = Get-Content -LiteralPath $pin -Raw
+$resolved = $valid | ConvertFrom-Json
+if ($resolved.version -cne 'v2.3.4' -or $resolved.windowsAmd64Sha256 -cne ('ab' * 32)) { throw 'Incorrect Mihomo pin' }
+$originalAsset = $asset
+$originalRelease = $release
+foreach ($change in @(
+    { $release.draft = $true },
+    { $release.prerelease = $true },
+    { $release.tag_name = 'v2.3.4-rc.1' },
+    { $release.assets = @($variant) },
+    { $release.assets = @($asset, $asset) },
+    { $asset.name = $asset.name.ToUpperInvariant() },
+    { $asset.name = @($asset.name) },
+    { $asset.state = 'new' },
+    { $asset.state = @('uploaded') },
+    { $asset.Remove('digest') },
+    { $asset.digest = $null },
+    { $asset.digest = 'sha512:' + ('ab' * 32) },
+    { $asset.digest = 'sha256:' + ('a' * 63) },
+    { $asset.digest = 'sha256:' + ('g' * 64) }
+)) {
+    $asset = $originalAsset.Clone()
+    $release = $originalRelease.Clone()
+    $release.assets = @($asset)
+    & $change
+    $rejected = $false
+    try { & $resolver -ManifestPath $pin } catch { $rejected = $true }
+    if (!$rejected -or (Get-Content -LiteralPath $pin -Raw) -cne $valid) { throw "Failed to reject $change safely" }
+}
+Remove-Item Function:Invoke-RestMethod
+
 $project = Join-Path $Fixture 'VersionProbe.proj'
 foreach ($version in '0.3.9', '1.21.300-alpha.1', '10.0.12-rc.7') {
     $prefix = ($version -split '-', 2)[0]

@@ -8,7 +8,7 @@ internal sealed record ServiceCoreUpdateResult(bool Succeeded, string? Path = nu
 
 // Called only while the dispatcher's lifecycle/TUN gate is held. This handler
 // owns the update/validation/rollback transaction, never IPC or gate admission.
-internal sealed class ServiceCoreUpdateHandler : IDisposable
+internal sealed class ServiceCoreUpdateHandler : IAsyncDisposable
 {
     private readonly AppPaths _paths;
     private readonly MihomoProcessManager _processManager;
@@ -21,7 +21,43 @@ internal sealed class ServiceCoreUpdateHandler : IDisposable
         _coreUpdater = new CoreUpdater(paths, httpClient, managedUserSid);
     }
 
-    public void Dispose() => _coreUpdater.Dispose();
+    private sealed record Candidate(Guid Id, CoreUpdater.PreparedCoreUpdate Update, long Created);
+    private Candidate? _candidate;
+    private CancellationTokenSource? _expiration;
+    private Task _cleanup = Task.CompletedTask;
+    private static readonly TimeSpan Lifetime = TimeSpan.FromMinutes(2);
+
+    public async ValueTask DisposeAsync()
+    {
+        try { await DiscardAsync(); }
+        finally { _coreUpdater.Dispose(); }
+    }
+
+    public async Task DiscardAsync()
+    {
+        await StopExpirationAsync();
+        Candidate? candidate = _candidate;
+        _candidate = null;
+        if (candidate is not null) { await candidate.Update.DisposeAsync(); }
+    }
+
+    private async Task StopExpirationAsync()
+    {
+        using CancellationTokenSource? expiration = _expiration;
+        if (expiration is null) { return; }
+        _expiration = null;
+        await expiration.CancelAsync();
+        await _cleanup;
+    }
+
+    private async Task ExpireAsync(Candidate candidate, CancellationToken cancellationToken)
+    {
+        try { await Task.Delay(Lifetime, cancellationToken); }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { return; }
+        // The next consumer always joins this task before taking ownership of the files.
+        _candidate = null;
+        await candidate.Update.DisposeAsync();
+    }
 
     internal static CoreUpdateManifest ValidateCoreUpdatePayload(ServiceCoreUpdatePayload payload)
     {
@@ -31,7 +67,19 @@ internal sealed class ServiceCoreUpdateHandler : IDisposable
         return manifest;
     }
 
-    public async Task<ServiceCoreUpdateResult> InstallAsync(ServiceCoreUpdatePayload payload, CancellationToken cancellationToken)
+    public async Task<ServiceCoreUpdateResult> PrepareAsync(ServiceCoreUpdatePayload payload, CancellationToken cancellationToken)
+    {
+        CoreUpdateManifest manifest = ValidateCoreUpdatePayload(payload);
+        await DiscardAsync();
+        CoreUpdater.PreparedCoreUpdate update = await _coreUpdater.PrepareAsync(manifest, cancellationToken);
+        Candidate candidate = new(Guid.NewGuid(), update, System.Diagnostics.Stopwatch.GetTimestamp());
+        _candidate = candidate;
+        _expiration = new CancellationTokenSource();
+        _cleanup = ExpireAsync(candidate, _expiration.Token);
+        return new(true, candidate.Id.ToString("D"));
+    }
+
+    public async Task<ServiceCoreUpdateResult> InstallAsync(Guid preparationId, CancellationToken cancellationToken)
     {
         if (_processManager.State == CoreState.Running)
         {
@@ -40,8 +88,20 @@ internal sealed class ServiceCoreUpdateHandler : IDisposable
 
         try
         {
-            CoreUpdateManifest manifest = ValidateCoreUpdatePayload(payload);
-            string path = await _coreUpdater.DownloadAndInstallAsync(manifest, ValidateInstalledCoreAsync, cancellationToken);
+            if (_candidate?.Id != preparationId)
+            {
+                return new(false, Error: "核心更新准备记录无效，请重新准备。");
+            }
+            await StopExpirationAsync();
+            Candidate? candidate = _candidate;
+            if (candidate is null) { return new(false, Error: "核心更新准备记录已过期，请重新准备。"); }
+            _candidate = null;
+            await using CoreUpdater.PreparedCoreUpdate update = candidate.Update;
+            if (System.Diagnostics.Stopwatch.GetElapsedTime(candidate.Created) >= Lifetime)
+            {
+                return new(false, Error: "核心更新准备记录已过期，请重新准备。");
+            }
+            string path = await _coreUpdater.InstallAsync(update, ValidateInstalledCoreAsync, cancellationToken);
             return new(true, path);
         }
         catch (Exception exception) when (exception is ArgumentException
@@ -66,6 +126,7 @@ internal sealed class ServiceCoreUpdateHandler : IDisposable
 
         try
         {
+            await DiscardAsync();
             string path = await _coreUpdater.RollbackLastInstallAsync(cancellationToken);
             await _processManager.StopAsync(CancellationToken.None);
             return new(true, path);

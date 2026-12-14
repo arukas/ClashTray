@@ -47,11 +47,13 @@ public sealed partial class SettingsPage : UserControl
     internal void UpdateSnapshot(PanelSnapshotContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
-        RuntimeSnapshot snapshot = context.Pages;
         _controllerWritable = context.ControllerWritable;
         _controllerCapabilities = context.ControllerCapabilities;
         LoadSettings(_runtime.Settings);
-        UpdateNetworkConfigurationState(snapshot);
+        ActiveControllerAddressText.Text = context.ReadyController is { } ready
+            ? LocalizationService.Format("ControllerActualAddressFormat", ready.Port)
+            : LocalizationService.Get("ControllerActualAddressNotConfirmed");
+        UpdateNetworkConfigurationState(context.Pages);
         ProviderSection.UpdateSnapshot(context);
         EndpointSection.UpdateEndpointList(context.Endpoints, context.Controller.Endpoint.Id, context.Controller.State);
     }
@@ -108,6 +110,11 @@ public sealed partial class SettingsPage : UserControl
                 PresentDraft();
                 StatusText.Text = LocalizationService.Format("SettingsSaveFailedFormat", result.Error ?? string.Empty);
             }
+        }
+        if (result.CanPresent)
+        {
+            // Repaint the header and settings together after the save command leaves its busy state.
+            ((App)Application.Current).OnAppSnapshotChanged(_runtime, _runtime.AppSnapshot);
         }
         SaveSettingsButton.IsEnabled = !_saving;
         SaveNetworkSettingsButton.IsEnabled = !_saving;
@@ -341,9 +348,6 @@ public sealed partial class SettingsPage : UserControl
         }
 
         bool coreRunning = snapshot.Core.State == CoreState.Running;
-        ActiveControllerAddressText.Text = _runtime.ActiveRuntimeBinding is { ControllerReady: true } binding
-            ? LocalizationService.Format("ControllerActualAddressFormat", binding.ControllerPort)
-            : LocalizationService.Get("ControllerActualAddressNotConfirmed");
         bool canControlSystemProxy = HasControllerCapability(EndpointCapability.ControlSystemProxy);
         bool canControlTun = HasControllerCapability(EndpointCapability.ControlTun);
         _updatingNetworkControls = true;

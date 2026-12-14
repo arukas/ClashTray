@@ -27,6 +27,11 @@ internal sealed record PanelSnapshotContext
     public IReadOnlyList<EndpointDescriptor> Endpoints { get; }
     public ControllerSessionSnapshot Controller { get; }
     public RuntimeSnapshot Pages { get; }
+    public ReadyControllerSnapshot? ReadyController => Controller.Endpoint.Kind == EndpointKind.Local
+        && Device.CoreState == CoreState.Running && Pages.Core.State == CoreState.Running
+        && Controller.State == EndpointSessionState.Connected
+        && Device.ReadyController is { Port: >= 1 and <= 65535 } ready
+        && Controller.Endpoint.BaseUri.Port == ready.Port ? ready : null;
     public bool ControllerWritable => Controller.Endpoint.Kind == EndpointKind.Local
         || (Controller.Endpoint.Kind == EndpointKind.Remote && Controller.State == EndpointSessionState.Connected);
     public EndpointCapability ControllerCapabilities => Controller.Capabilities;

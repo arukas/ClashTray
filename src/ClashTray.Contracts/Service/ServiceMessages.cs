@@ -31,6 +31,8 @@ public sealed record ServiceCoreUpdatePayload(
     Uri DownloadUri,
     string Sha256);
 
+public sealed record ServiceCoreInstallPayload(Guid PreparationId);
+
 public sealed record ServiceTunPayload(
     int ControllerPort,
     string ControllerSecret,

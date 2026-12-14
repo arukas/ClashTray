@@ -398,6 +398,51 @@ public sealed class RuntimeRecoveryTests
     }
 
     [TestMethod]
+    [DataRow("failure")]
+    [DataRow("cancel")]
+    [DataRow("invalid")]
+    [DataRow("stop-refused")]
+    public async Task RunningCoreStaysAttachedUntilPreparationSucceedsAndStopIsAllowed(string outcome)
+    {
+        await using TestFixtureDirectory fixture = new();
+        AppPaths paths = new(Path.Combine(fixture.Root, "local"), Path.Combine(fixture.Root, "program"));
+        TaskCompletionSource<ServiceResponse> preparation = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        RecordingServicePipeClient service = new(CoreState.Running, new AppSettings())
+        {
+            Preparation = preparation.Task,
+            RefuseStop = outcome == "stop-refused"
+        };
+        using RecoveryControllerHandler handler = new();
+        using HttpClient client = new(handler);
+        MihomoApiClient api = new(client, new Uri("http://127.0.0.1:19090/"), string.Empty);
+        await using ClashTrayRuntime runtime = RuntimeTestBuilder.Create(paths, null, service, null,
+            controllerApiFactory: () => api);
+        runtime.AttachControllerForTesting(api, usingServiceCore: true);
+        using CancellationTokenSource lifetime = new();
+        Task<string> update = runtime.InstallCoreUpdateAsync(new CoreUpdateManifest("v1.19.30",
+            new Uri("https://github.com/MetaCubeX/mihomo/releases/download/v1.19.30/mihomo-windows-amd64-v1.19.30.zip"),
+            new string('0', 64)), lifetime.Token);
+        await service.Preparing.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.AreEqual(CoreState.Running, runtime.Snapshot.Core.State);
+        Assert.IsFalse(service.Commands.Contains(ServiceCommand.StopCore));
+        if (outcome == "cancel")
+        {
+            await lifetime.CancelAsync();
+            await Assert.ThrowsAsync<OperationCanceledException>(() => update);
+        }
+        else
+        {
+            preparation.SetResult(new ServiceResponse(Guid.NewGuid(), outcome != "failure", TunState.Off,
+                Payload: outcome == "invalid" ? "mihomo.exe" : Guid.NewGuid().ToString("D")));
+            await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => update);
+        }
+        Assert.AreEqual(outcome == "stop-refused", service.Commands.Contains(ServiceCommand.StopCore));
+        Assert.IsFalse(service.Commands.Contains(ServiceCommand.InstallCore));
+        Assert.IsFalse(service.Commands.Contains(ServiceCommand.StartCore));
+        Assert.AreEqual(CoreState.Running, runtime.Snapshot.Core.State);
+    }
+
+    [TestMethod]
     public async Task CoreUpdateRollbackRestoresOldCoreWhenNewCoreFailsHealthCheck()
     {
         await using TestFixtureDirectory fixture = new();
@@ -430,6 +475,8 @@ public sealed class RuntimeRecoveryTests
                 new string('0', 64))));
 
         Assert.AreEqual("核心更新健康检查失败，已自动回滚并恢复旧核心。", exception.Message);
+        CollectionAssert.AreEqual(new[] { ServiceCommand.PrepareCoreUpdate, ServiceCommand.StopCore, ServiceCommand.InstallCore },
+            service.Commands.SkipWhile(command => command != ServiceCommand.PrepareCoreUpdate).Take(3).ToArray());
         Assert.AreEqual(1, service.Commands.Count(command => command == ServiceCommand.InstallCore));
         Assert.AreEqual(1, service.Commands.Count(command => command == ServiceCommand.RollbackCore));
         Assert.AreEqual(CoreState.Running, runtime.Snapshot.Core.State);
@@ -498,6 +545,8 @@ public sealed class RuntimeRecoveryTests
             _settings = settings;
         }
 
+        public Task<ServiceResponse>? Preparation { get; init; }
+        public TaskCompletionSource Preparing { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public Action? OnRefusal { get; set; }
         public bool RefuseStop { get; init; }
         public ConcurrentQueue<ServiceCommand> Commands { get; } = new();
@@ -509,6 +558,11 @@ public sealed class RuntimeRecoveryTests
         {
             cancellationToken.ThrowIfCancellationRequested();
             Commands.Enqueue(command);
+            if (command == ServiceCommand.PrepareCoreUpdate && Preparation is not null)
+            {
+                Preparing.TrySetResult();
+                return Preparation.WaitAsync(cancellationToken);
+            }
             if (command == ServiceCommand.StartCore)
             {
                 Volatile.Write(ref _running, 1);
@@ -531,7 +585,7 @@ public sealed class RuntimeRecoveryTests
                 Guid.NewGuid(),
                 true,
                 TunState.Off,
-                Payload: "mihomo.exe",
+                Payload: command == ServiceCommand.PrepareCoreUpdate ? Guid.NewGuid().ToString("D") : "mihomo.exe",
                 Core: core,
                 RuntimeBinding: core == CoreState.Running
                     ? RuntimeTestHelpers.CreateRuntimeBinding(_settings)

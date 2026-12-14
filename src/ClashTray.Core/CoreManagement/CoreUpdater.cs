@@ -53,11 +53,38 @@ public sealed class CoreUpdater : IDisposable
     internal async Task<string> DownloadAndInstallAsync(CoreUpdateManifest manifest,
         Func<CancellationToken, Task>? validateInstalled, CancellationToken cancellationToken)
     {
+        await using PreparedCoreUpdate prepared = await PrepareAsync(manifest, cancellationToken);
+        return await InstallAsync(prepared, validateInstalled, cancellationToken);
+    }
+
+    internal sealed record PreparedCoreUpdate(CoreUpdateTransaction Transaction, ManagedCoreMetadata Metadata, bool CoreExisted) : IAsyncDisposable
+    {
+        public ValueTask DisposeAsync() => Transaction.DisposeAsync();
+    }
+
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Reliability", "CA2000:Dispose objects before losing scope",
+        Justification = "PreparedCoreUpdate owns the transaction on success. The catch disposes it on every preparation failure.")]
+    internal async Task<PreparedCoreUpdate> PrepareAsync(CoreUpdateManifest manifest, CancellationToken cancellationToken)
+    {
         ArgumentNullException.ThrowIfNull(manifest);
         ValidateManifest(manifest);
         _permissions.PrepareDirectories(_paths, _managedUserSid);
 
-        await using CoreUpdateTransaction transaction = await CoreUpdateTransaction.OpenAsync(_paths, cancellationToken);
+        CoreUpdateTransaction transaction = await CoreUpdateTransaction.OpenAsync(_paths, cancellationToken);
+        try
+        {
+            (ManagedCoreMetadata metadata, bool coreExisted) = await StageAsync(transaction, manifest, cancellationToken);
+            return new PreparedCoreUpdate(transaction, metadata, coreExisted);
+        }
+        catch
+        {
+            await transaction.DisposeAsync();
+            throw;
+        }
+    }
+
+    private async Task<(ManagedCoreMetadata Metadata, bool CoreExisted)> StageAsync(CoreUpdateTransaction transaction, CoreUpdateManifest manifest, CancellationToken cancellationToken)
+    {
         string stagingRoot = transaction.StagingDirectory;
         Directory.CreateDirectory(stagingRoot);
         string archivePath = Path.Combine(stagingRoot, "mihomo.zip");
@@ -65,8 +92,6 @@ public sealed class CoreUpdater : IDisposable
         string targetPath = _paths.ManagedCoreExecutable;
         string metadataPath = _paths.ManagedCoreMetadata;
         string candidateMetadataPath = Path.Combine(stagingRoot, "manifest.json");
-        string backupPath = targetPath + ".previous";
-        string backupMetadataPath = metadataPath + ".previous";
         bool coreExisted = File.Exists(targetPath);
         bool metadataExisted = File.Exists(metadataPath);
 
@@ -132,6 +157,24 @@ public sealed class CoreUpdater : IDisposable
             File.Copy(targetPath, previousCore);
             File.Copy(metadataPath, previousMetadata);
         }
+        cancellationToken.ThrowIfCancellationRequested();
+        return (metadata, coreExisted);
+    }
+
+    internal async Task<string> InstallAsync(PreparedCoreUpdate prepared,
+        Func<CancellationToken, Task>? validateInstalled, CancellationToken cancellationToken)
+    {
+        CoreUpdateTransaction transaction = prepared.Transaction;
+        string stagingRoot = transaction.StagingDirectory;
+        string targetPath = _paths.ManagedCoreExecutable;
+        string metadataPath = _paths.ManagedCoreMetadata;
+        string extractedCorePath = Path.Combine(stagingRoot, "mihomo.exe");
+        string candidateMetadataPath = Path.Combine(stagingRoot, "manifest.json");
+        string previousCore = Path.Combine(stagingRoot, "previous.exe");
+        string previousMetadata = Path.Combine(stagingRoot, "previous.json");
+        string backupPath = targetPath + ".previous";
+        string backupMetadataPath = metadataPath + ".previous";
+        bool coreExisted = prepared.CoreExisted;
         await transaction.ApplyAsync(async () =>
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -140,6 +183,16 @@ public sealed class CoreUpdater : IDisposable
             _permissions.ProtectInstalledFiles(_paths, _managedUserSid, protectDirectory: true);
             await ManagedCoreVerifier.ValidateFilesAsync(_paths, targetPath, metadataPath,
                 requireExactManagedPaths: true, cancellationToken);
+            // Bind both files to the service's in-memory candidate before executing it.
+            await using (FileStream installed = File.OpenRead(targetPath))
+            {
+                string hash = Convert.ToHexString(await SHA256.HashDataAsync(installed, cancellationToken));
+                if (hash != prepared.Metadata.ExecutableSha256
+                    || await File.ReadAllTextAsync(metadataPath, cancellationToken) != JsonSerializer.Serialize(prepared.Metadata, JsonOptions))
+                {
+                    throw new InvalidDataException("待安装的 Mihomo 核心或清单已更改。");
+                }
+            }
             if (validateInstalled is not null) { await validateInstalled(cancellationToken); }
             if (coreExisted)
             {

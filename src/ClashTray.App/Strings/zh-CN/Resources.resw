@@ -293,7 +293,8 @@
   <data name="ToolTipControllerOpenDashboard" xml:space="preserve"><value>在默认浏览器打开 MetaCubeXD</value></data>
   <data name="ToolTipControllerMissingDashboard" xml:space="preserve"><value>MetaCubeXD 资源缺失；点击复制本机控制器地址</value></data>
   <data name="AutomationOpenDashboard" xml:space="preserve"><value>打开 MetaCubeXD</value></data>
-  <data name="AutomationOpenOrCopyController" xml:space="preserve"><value>打开或复制本机控制器地址</value></data>
+  <data name="AutomationCopyController" xml:space="preserve"><value>复制本机控制器地址</value></data>
+  <data name="ControllerPending" xml:space="preserve"><value>控制器尚未就绪</value></data>
   <data name="TrafficUnavailable" xml:space="preserve"><value>↑ 暂不可用  ↓ 暂不可用</value></data>
   <data name="TrafficGraphSummaryFormat" xml:space="preserve"><value>当前上传 {0}，下载 {1}</value></data>
   <data name="MemoryUnavailable" xml:space="preserve"><value>暂不可用</value></data>

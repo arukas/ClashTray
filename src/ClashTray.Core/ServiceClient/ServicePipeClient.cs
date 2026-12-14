@@ -62,7 +62,8 @@ public sealed class ServicePipeClient : IServicePipeClient
         ServiceCommand.StartCore
             or ServiceCommand.StopCore
             or ServiceCommand.RestartCore => LifecycleCommandTimeout,
-        ServiceCommand.InstallCore
+        ServiceCommand.PrepareCoreUpdate
+            or ServiceCommand.InstallCore
             or ServiceCommand.RollbackCore => CoreUpdateCommandTimeout,
         _ => DefaultCommandTimeout
     };

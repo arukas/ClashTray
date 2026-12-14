@@ -9,12 +9,13 @@ public enum ServiceCommand
     InstallCore,
     RollbackCore,
     EnableTun,
-    DisableTun
+    DisableTun,
+    PrepareCoreUpdate
 }
 
 public static class ServiceProtocol
 {
-    public const int CurrentVersion = 3;
+    public const int CurrentVersion = 4;
     public const int MaximumRequestCharacters = 64 * 1024;
     public const int MaximumResponseCharacters = 256 * 1024;
 }

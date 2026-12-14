@@ -499,6 +499,37 @@ public sealed class CoreUpdaterTests
     }
 
     [TestMethod]
+    [DataRow("mihomo.exe")]
+    [DataRow("manifest.json")]
+    public async Task PreparationKeepsInstalledCoreReadableAndRejectsChangedCandidateBeforeExecution(string file)
+    {
+        await using TestFixtureDirectory fixture = new();
+        AppPaths paths = new(Path.Combine(fixture.Root, "user"), Path.Combine(fixture.Root, "program"));
+        byte[] bytes = await CreateArchiveAsync();
+        using ArchiveHandler handler = new(bytes);
+        using HttpClient client = new(handler);
+        using CoreUpdater updater = new(paths, client, null, new FixtureUpdatePermissions());
+        await updater.DownloadAndInstallAsync(CreateManifest(bytes, "v1.0.0"));
+        await using CoreUpdater.PreparedCoreUpdate prepared = await updater.PrepareAsync(
+            CreateManifest(bytes, "v2.0.0"), CancellationToken.None);
+        Assert.IsFalse(CoreUpdateTransaction.IsPending(paths));
+        await ManagedCoreVerifier.ValidateAsync(paths);
+        Assert.AreEqual("v1.0.0", ManagedCoreVerifier.TryReadInstalledVersion(paths));
+        Assert.IsFalse(File.Exists(paths.ManagedCoreExecutable + ".previous"));
+        string staged = Path.Combine(prepared.Transaction.StagingDirectory, file);
+        await File.AppendAllTextAsync(staged, " ");
+        bool executed = false;
+        await Assert.ThrowsExactlyAsync<InvalidDataException>(() => updater.InstallAsync(prepared, _ =>
+        {
+            executed = true;
+            return Task.CompletedTask;
+        }, CancellationToken.None));
+        Assert.IsFalse(executed);
+        Assert.AreEqual("v1.0.0", ManagedCoreVerifier.TryReadInstalledVersion(paths));
+        Assert.IsFalse(CoreUpdateTransaction.IsPending(paths));
+    }
+
+    [TestMethod]
     [DataRow("first", 2)]
     [DataRow("upgrade", 4)]
     [DataRow("rollback", 4)]

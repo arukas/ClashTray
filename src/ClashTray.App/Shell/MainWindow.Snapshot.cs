@@ -32,9 +32,7 @@ public sealed partial class MainWindow
         RuntimeSnapshot snapshot = context.Pages;
         ApplyTheme(_runtime?.Settings.Theme ?? "system");
         CoreStatus core = snapshot.Core;
-        PanelHeaderPresentation header = new(context,
-            _runtime?.ActiveRuntimeBinding is { ControllerReady: true } binding ? binding.ControllerPort : null,
-            context.Controller.Endpoint.Kind == EndpointKind.Local && core.State == CoreState.Running && _runtime?.DashboardAvailable == true);
+        PanelHeaderPresentation header = new(context);
         CoreActionButton.IsEnabled = header.CanManageCore;
         RuleModeButton.IsEnabled = header.CanSwitchMode;
         GlobalModeButton.IsEnabled = header.CanSwitchMode;
@@ -57,7 +55,7 @@ public sealed partial class MainWindow
             : LocalizationService.Format("CoreVersionRunningFormat", core.Version, AppVersion);
         ControllerEndpointButton.Content = !header.IsLocal
             ? LocalizationService.Format("ControllerRemoteFormat", context.Controller.Endpoint.DisplayName)
-            : header.DashboardPort is int port ? $"127.0.0.1:{port}/ui/" : LocalizationService.Get("ControllerCoreNotRunning");
+            : header.DashboardAddress ?? LocalizationService.Get(header.UnavailableKey);
         ControllerEndpointButton.IsEnabled = header.DashboardPort.HasValue;
         ToolTipService.SetToolTip(ControllerEndpointButton, LocalizationService.Get(header.DashboardHint));
         if (header.IsLocal)

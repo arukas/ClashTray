@@ -214,21 +214,28 @@ public sealed partial class ClashTrayRuntime
         CoreUpdater.ValidateManifest(manifest);
         using (OperationGate.Lease operationLease = await _operationLock.AcquireAsync(cancellationToken))
         {
+            ServiceCoreUpdatePayload payload = new(manifest.Version, manifest.DownloadUri, manifest.Sha256);
+            ServiceResponse preparation = await _localDevice.PrepareCoreUpdateAsync(payload, cancellationToken);
+            if (!preparation.Succeeded || !Guid.TryParseExact(preparation.Payload, "D", out Guid preparationId)
+                || preparationId == Guid.Empty)
+            {
+                throw new InvalidOperationException(preparation.Error ?? "ClashTray 服务无法准备 Mihomo 核心更新。");
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
             bool wasRunning = Snapshot.Core.State == CoreState.Running;
             if (wasRunning)
             {
-                await StopCoreCoreAsync(operationLease, cancellationToken);
+                // Once shutdown begins, wait for a definite outcome before honoring cancellation.
+                await StopCoreCoreAsync(operationLease, CancellationToken.None);
             }
 
             bool installed = false;
             bool rolledBack = false;
             try
             {
-                ServiceCoreUpdatePayload payload = new(
-                    manifest.Version,
-                    manifest.DownloadUri,
-                    manifest.Sha256);
-                ServiceResponse response = await _localDevice.InstallCoreAsync(payload, cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested();
+                ServiceResponse response = await _localDevice.InstallCoreAsync(preparationId, CancellationToken.None);
                 if (!response.Succeeded)
                 {
                     throw new InvalidOperationException(response.Error ?? "ClashTray 服务无法安装 Mihomo 核心。");

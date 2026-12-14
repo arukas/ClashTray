@@ -49,17 +49,23 @@ public sealed partial class MainWindow
 
     private async void ControllerEndpointButton_Click(object sender, RoutedEventArgs e)
     {
-        if (_runtime is null
-            || _runtime.Snapshot.Core.State != CoreState.Running
-            || _runtime.ActiveRuntimeBinding is not { ControllerReady: true } binding)
+        if (_runtime is null || _snapshotContext is not { ReadyController: { } ready } shown)
         {
+            return;
+        }
+
+        AppSnapshot latest = _runtime.AppSnapshot;
+        PanelSnapshotContext current = PanelSnapshotContext.Create(latest);
+        if (current.CommandTarget != shown.CommandTarget || current.ReadyController != ready)
+        {
+            UpdateAppSnapshot(latest);
             return;
         }
 
         try
         {
-            Uri controllerUri = new Uri($"http://127.0.0.1:{binding.ControllerPort}/");
-            if (!_runtime.DashboardAvailable)
+            Uri controllerUri = new Uri($"http://127.0.0.1:{ready.Port}/");
+            if (!ready.HasDashboard)
             {
                 DataPackage package = new DataPackage();
                 package.SetText(controllerUri.ToString());

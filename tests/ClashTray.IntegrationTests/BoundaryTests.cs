@@ -24,13 +24,15 @@ public sealed class BoundaryTests
     }
 
     [TestMethod]
-    public async Task ServiceProtocolThreeRejectsOlderPeersAndReportsNoUnconfirmedBinding()
+    [DataRow(2)]
+    [DataRow(3)]
+    public async Task ServiceProtocolFourRejectsOlderPeersAndReportsNoUnconfirmedBinding(int oldVersion)
     {
-        Assert.AreEqual(3, ServiceProtocol.CurrentVersion);
+        Assert.AreEqual(4, ServiceProtocol.CurrentVersion);
         await using ServiceRuntimeController controller = CreateIsolatedController();
 
         ServiceResponse oldPeer = await controller.HandleAsync(
-            new ServiceRequest(Guid.NewGuid(), ServiceCommand.GetStatus, ProtocolVersion: 2),
+            new ServiceRequest(Guid.NewGuid(), ServiceCommand.GetStatus, ProtocolVersion: oldVersion),
             CancellationToken.None);
         ServiceResponse stopped = await controller.HandleAsync(
             new ServiceRequest(Guid.NewGuid(), ServiceCommand.GetStatus, ProtocolVersion: ServiceProtocol.CurrentVersion),

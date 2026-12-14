@@ -54,10 +54,13 @@ internal sealed class LocalDeviceCoordinator
         CancellationToken cancellationToken = default) =>
         SendAsync(ServiceCommand.RestartCore, Serialize(payload), cancellationToken);
 
-    public Task<ServiceResponse> InstallCoreAsync(
+    public Task<ServiceResponse> PrepareCoreUpdateAsync(
         ServiceCoreUpdatePayload payload,
         CancellationToken cancellationToken = default) =>
-        SendAsync(ServiceCommand.InstallCore, Serialize(payload), cancellationToken);
+        SendAsync(ServiceCommand.PrepareCoreUpdate, Serialize(payload), cancellationToken);
+
+    public Task<ServiceResponse> InstallCoreAsync(Guid preparationId, CancellationToken cancellationToken) =>
+        SendAsync(ServiceCommand.InstallCore, Serialize(new ServiceCoreInstallPayload(preparationId)), cancellationToken);
 
     public Task<ServiceResponse> RollbackCoreAsync(CancellationToken cancellationToken = default) =>
         SendAsync(ServiceCommand.RollbackCore, null, cancellationToken);

@@ -2,7 +2,7 @@ using ClashTray.Contracts;
 
 namespace ClashTray.App;
 
-internal sealed class PanelHeaderPresentation(PanelSnapshotContext snapshot, int? readyControllerPort, bool hasDashboard)
+internal sealed class PanelHeaderPresentation(PanelSnapshotContext snapshot)
 {
     private CoreState State => snapshot.Pages.Core.State;
     public bool IsLocal => snapshot.Controller.Endpoint.Kind == EndpointKind.Local;
@@ -15,9 +15,13 @@ internal sealed class PanelHeaderPresentation(PanelSnapshotContext snapshot, int
     public string StateKey => IsLocal ? PanelDisplayFormatting.CoreStateKey(State) : PanelDisplayFormatting.EndpointStateKey(snapshot.Controller.State);
     public PanelStatusTone Tone => IsLocal ? PanelStatusPresentation.CoreTone(State) : PanelStatusPresentation.EndpointTone(snapshot.Controller.State);
     public string CoreActionHint => !IsLocal ? "RemoteCoreActionUnavailable" : IsRunning ? "ToolTipRestartCore" : "ToolTipStartCore";
-    public int? DashboardPort => IsLocal && IsRunning ? readyControllerPort : null;
+    public int? DashboardPort => snapshot.ReadyController?.Port;
+    public string? DashboardAddress => snapshot.ReadyController is { } ready
+        ? $"127.0.0.1:{ready.Port}/" + (ready.HasDashboard ? "ui/" : string.Empty) : null;
+    public string UnavailableKey => IsRunning ? "ControllerPending" : "ControllerCoreNotRunning";
     public string DashboardHint => !IsLocal ? "ControllerRemoteNotAvailable" : !IsRunning ? "ToolTipControllerNeedsCore"
-        : hasDashboard ? "ToolTipControllerOpenDashboard" : "ToolTipControllerMissingDashboard";
-    public string DashboardAccessibleName => !IsLocal ? "ControllerRemoteNotAvailable"
-        : IsRunning && hasDashboard ? "AutomationOpenDashboard" : "AutomationOpenOrCopyController";
+        : snapshot.ReadyController is not { } ready ? "ControllerActualAddressNotConfirmed"
+        : ready.HasDashboard ? "ToolTipControllerOpenDashboard" : "ToolTipControllerMissingDashboard";
+    public string DashboardAccessibleName => snapshot.ReadyController is not { } ready ? DashboardHint
+        : ready.HasDashboard ? "AutomationOpenDashboard" : "AutomationCopyController";
 }

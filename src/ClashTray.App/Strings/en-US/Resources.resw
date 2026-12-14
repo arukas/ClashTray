@@ -293,7 +293,8 @@ Start the core to see proxy groups and nodes here.</value></data>
   <data name="ToolTipControllerOpenDashboard" xml:space="preserve"><value>Open MetaCubeXD in the default browser</value></data>
   <data name="ToolTipControllerMissingDashboard" xml:space="preserve"><value>MetaCubeXD assets are missing; select to copy the local controller address</value></data>
   <data name="AutomationOpenDashboard" xml:space="preserve"><value>Open MetaCubeXD</value></data>
-  <data name="AutomationOpenOrCopyController" xml:space="preserve"><value>Open or copy the local controller address</value></data>
+  <data name="AutomationCopyController" xml:space="preserve"><value>Copy local controller address</value></data>
+  <data name="ControllerPending" xml:space="preserve"><value>Controller not ready</value></data>
   <data name="TrafficUnavailable" xml:space="preserve"><value>↑ unavailable  ↓ unavailable</value></data>
   <data name="TrafficGraphSummaryFormat" xml:space="preserve"><value>Current upload {0}; download {1}</value></data>
   <data name="MemoryUnavailable" xml:space="preserve"><value>Unavailable</value></data>

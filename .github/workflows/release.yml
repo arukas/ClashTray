@@ -80,6 +80,12 @@ jobs:
           }
           Split-Path -Parent $iscc | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
+      - name: Resolve latest stable Mihomo into the workspace manifest
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .\packaging\Update-MihomoRelease.ps1
+
       - name: Verify installer version matrix
         shell: pwsh
         run: |
