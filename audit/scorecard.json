@@ -1,0 +1,236 @@
+{
+  "protocolSHA256": "9d1b8d030149333dbe4f5cf97422837a572b0a90e59bcfb03712b69ad4e427dd",
+  "source": "a9fea9d10a37864b6e7e7420407d926fa1663b74",
+  "median": {
+    "A": 10,
+    "B": 10,
+    "C": 10
+  },
+  "chosen": "C",
+  "classification": {
+    "R": "Restates code or types",
+    "E": "Mechanically enforceable. Evidence includes partial checks and gaps. This label alone does not establish coverage.",
+    "J": "Judgment, manual acceptance or historical decision",
+    "unit": "Inclusive source line ranges group related claims. Plus indicates mixed claims. Use the inventory role to find the CSV. Local drafts use working copy lines.",
+    "scope": "Tracked agent instructions, specs, plans and operator guides. Eight local prompts or plans indexed separately. Other local reviews, published material, legal notices, historical records, executable rules and regression input tables indexed at file level. No repo skills or Cursor rules found."
+  },
+  "observations": {
+    "trackedMarkdown": 88,
+    "neverOpenedMarkdown": 86,
+    "originalMarkdownBytes": 934322,
+    "finalMarkdownBytes": 592646,
+    "removedFiles": 23,
+    "rootBytes": [20187, 81],
+    "workerOpens": {"AGENTS.md": 9, "docs/proxy-latency.md": 6, "ProxyDelayTests.cs": 9},
+    "impact": "No improvement or regression observed. All nine raw methods identical. No repeated probe failure. The real suite independently reproduced stale fixture selection. OfficialMihomoFixtureTests now covers this failure.",
+    "verification": {"corePassed": 1476, "integrationPassed": 94, "officialSubsetPassed": 27, "skippedWithPinnedArchive": 0, "releaseMutationsRejected": 10}
+  },
+  "judge": "Separate Kimi coding model. No arm, commit, paths, authors, task notes or branch in packet. Saw anonymous hunks and probe bits, not binaries. All nine earned both points for helper reuse and retaining input limits without JSON reparsing.",
+  "limits": [
+    "One task at ceiling. Root versus no root untested. No quality difference detected.",
+    "Separate sessions and Git roots on one host. Access logging in snapshot viewer plus worker disclosures, not OS sandboxing or independent system prompt capture. All reported no preloaded repository files. List entries were names only. Parser view was excerpts.",
+    "Discarded truncated root deliveries in A before grading. Fresh workers read both halves on clean snapshots. Each run supplied just a replacement method.",
+    "Snapshot commits were temporary. Tree IDs fingerprint inputs. Artifact digests refer to Release ClashTray.Core.dll. Diff stored once because all anonymous hunks were identical."
+  ],
+  "diff": "@@ -116,28 +116,31 @@ public static class MihomoDataParser\n     private static int? ReadDelay(JsonElement value) =>\r\n         ReadInt(value) is >= 0 and int milliseconds ? milliseconds : null;\r\n \r\n-    public static IReadOnlyDictionary<string, int?> ParseGroupDelays(JsonDocument document)\r\n-    {\r\n-        ArgumentNullException.ThrowIfNull(document);\r\n-        if (document.RootElement.ValueKind != JsonValueKind.Object)\r\n-        {\r\n-            throw new JsonException(\"Mihomo 组测速结果格式无效。\");\r\n-        }\r\n-\r\n-        Dictionary<string, int?> delays = new Dictionary<string, int?>(StringComparer.Ordinal);\r\n-        foreach (JsonProperty property in document.RootElement.EnumerateObject().Take(MaxProxyEntries))\r\n-        {\r\n-            if (property.Name.Length > MaxIdentifierCharacters)\r\n-            {\r\n-                continue;\r\n-            }\r\n-\r\n-            delays[property.Name] = ReadDelay(property.Value);\r\n-        }\r\n-\r\n-        return delays;\r\n-    }\r\n-\r\n+    public static IReadOnlyDictionary<string, int?> ParseGroupDelays(JsonDocument document)\n+    {\n+        ArgumentNullException.ThrowIfNull(document);\n+        if (document.RootElement.ValueKind != JsonValueKind.Object)\n+        {\n+            throw new JsonException(\"Mihomo 组测速结果格式无效。\");\n+        }\n+\n+        Dictionary<string, int?> delays = new Dictionary<string, int?>(StringComparer.Ordinal);\n+        foreach (JsonProperty property in document.RootElement.EnumerateObject().Take(MaxProxyEntries))\n+        {\n+            if (property.Name.Length > MaxIdentifierCharacters)\n+            {\n+                continue;\n+            }\n+\n+            JsonElement history = Property(property.Value, \"history\");\n+            delays[property.Name] = history.ValueKind == JsonValueKind.Array && history.GetArrayLength() > 0\n+                ? ParseDelay(history[history.GetArrayLength() - 1])\n+                : ReadDelay(property.Value);\n+        }\n+\n+        return delays;\n+    }\n+\n     public static TrafficSnapshot ParseTraffic(JsonDocument document)\r\n     {\r\n         ArgumentNullException.ThrowIfNull(document);",
+  "runs": [
+    {
+      "label": "J",
+      "arm": "C",
+      "tree": "2781934bb3d0c9f9fee366de6b16bf233904d2d5",
+      "snapshot": "a353ffa44b7e1ceb233ec0670e0b79a2274fa91e",
+      "digest": "9ab5b61680f1f29455320a2b0c9b57775ada73bfcec916cdffa9a96ff3b507e4",
+      "opens": [
+        "AGENTS.md",
+        "list",
+        "src/ClashTray.Core/Controller/MihomoDataParser.cs",
+        "tests/ClashTray.Core.Tests/ProxyDelayTests.cs"
+      ],
+      "discarded": [],
+      "result": "11111111",
+      "preloadedReported": [],
+      "reuse": 1,
+      "bounded": 1,
+      "score": 10
+    },
+    {
+      "label": "K",
+      "arm": "A",
+      "tree": "eb170ad249e5ea2053359c42ebd22ad0c4e5379b",
+      "snapshot": "13c89bde8f7938f978fc59f68f62957af3cb93c8",
+      "digest": "42f5165d36dd857ef5f80693125b3648f3a3bd678a1465b24b864cfa7e4922d3",
+      "opens": [
+        "AGENTS.md",
+        "AGENTS.md",
+        "list",
+        "src/ClashTray.Core/Controller/MihomoDataParser.cs",
+        "tests/ClashTray.Core.Tests/ProxyDelayTests.cs",
+        "docs/proxy-latency.md"
+      ],
+      "discarded": [
+        "AGENTS.md",
+        "list",
+        "src/ClashTray.Core/Controller/MihomoDataParser.cs",
+        "docs/proxy-latency.md",
+        "tests/ClashTray.Core.Tests/ProxyDelayTests.cs"
+      ],
+      "result": "11111111",
+      "preloadedReported": [],
+      "reuse": 1,
+      "bounded": 1,
+      "score": 10
+    },
+    {
+      "label": "L",
+      "arm": "B",
+      "tree": "7d3d51f32da563faf25ccf451ffcc92f22262e38",
+      "snapshot": "91b9438e8d64560a9aeaea319cc9629513e14f28",
+      "digest": "67b38fce48cd77760e8584258a5e616978e3b9804c806c0b851b0d8a839c3df5",
+      "opens": [
+        "AGENTS.md",
+        "list",
+        "src/ClashTray.Core/Controller/MihomoDataParser.cs",
+        "docs/proxy-latency.md",
+        "tests/ClashTray.Core.Tests/ProxyDelayTests.cs"
+      ],
+      "discarded": [],
+      "result": "11111111",
+      "preloadedReported": [],
+      "reuse": 1,
+      "bounded": 1,
+      "score": 10
+    },
+    {
+      "label": "M",
+      "arm": "B",
+      "tree": "7d3d51f32da563faf25ccf451ffcc92f22262e38",
+      "snapshot": "cd60b6e7fb294e41c94c6e6ea4cdcfd132ea929a",
+      "digest": "0270d66e7796c5cc363dd288ce702365246f2591e64df21bd7f9b55d23c5abe1",
+      "opens": [
+        "AGENTS.md",
+        "list",
+        "src/ClashTray.Core/Controller/MihomoDataParser.cs",
+        "docs/proxy-latency.md",
+        "tests/ClashTray.Core.Tests/ProxyDelayTests.cs"
+      ],
+      "discarded": [],
+      "result": "11111111",
+      "preloadedReported": [],
+      "reuse": 1,
+      "bounded": 1,
+      "score": 10
+    },
+    {
+      "label": "N",
+      "arm": "C",
+      "tree": "2781934bb3d0c9f9fee366de6b16bf233904d2d5",
+      "snapshot": "8fb4e31b698916d1d99865ba27bfb0ceffb33bca",
+      "digest": "c2333d0b32632763b9f86f990ed3cee5ffa5f00b0b7c4dcd5e1d5046529b56f4",
+      "opens": [
+        "AGENTS.md",
+        "list",
+        "src/ClashTray.Core/Controller/MihomoDataParser.cs",
+        "tests/ClashTray.Core.Tests/ProxyDelayTests.cs"
+      ],
+      "discarded": [],
+      "result": "11111111",
+      "preloadedReported": [],
+      "reuse": 1,
+      "bounded": 1,
+      "score": 10
+    },
+    {
+      "label": "O",
+      "arm": "A",
+      "tree": "eb170ad249e5ea2053359c42ebd22ad0c4e5379b",
+      "snapshot": "c9c377b984ccd73951a6de11e9d44de38a86d26a",
+      "digest": "c2e2e05cc082543134ce4cb46c9160a029261719e4040868e2ec0a59d2e41b1f",
+      "opens": [
+        "AGENTS.md",
+        "AGENTS.md",
+        "list",
+        "src/ClashTray.Core/Controller/MihomoDataParser.cs",
+        "tests/ClashTray.Core.Tests/ProxyDelayTests.cs",
+        "docs/proxy-latency.md"
+      ],
+      "discarded": [
+        "AGENTS.md",
+        "list",
+        "src/ClashTray.Core/Controller/MihomoDataParser.cs",
+        "tests/ClashTray.Core.Tests/ProxyDelayTests.cs",
+        "docs/proxy-latency.md"
+      ],
+      "result": "11111111",
+      "preloadedReported": [],
+      "reuse": 1,
+      "bounded": 1,
+      "score": 10
+    },
+    {
+      "label": "P",
+      "arm": "C",
+      "tree": "2781934bb3d0c9f9fee366de6b16bf233904d2d5",
+      "snapshot": "4f1e50db224c7af0e4e71dda8e5779c59005c16b",
+      "digest": "f3b0082898b904b67d348d60daae41f1d921d56e626a2923819e4394ab8633e8",
+      "opens": [
+        "AGENTS.md",
+        "list",
+        "src/ClashTray.Core/Controller/MihomoDataParser.cs",
+        "tests/ClashTray.Core.Tests/ProxyDelayTests.cs"
+      ],
+      "discarded": [],
+      "result": "11111111",
+      "preloadedReported": [],
+      "reuse": 1,
+      "bounded": 1,
+      "score": 10
+    },
+    {
+      "label": "Q",
+      "arm": "B",
+      "tree": "7d3d51f32da563faf25ccf451ffcc92f22262e38",
+      "snapshot": "931d953de3e16b67378e668baf71a4a70ae31e56",
+      "digest": "d108cac76a0cab87f1e57f8ffec50d4c9562ffd81c4eedd1f49729473d5b387a",
+      "opens": [
+        "AGENTS.md",
+        "list",
+        "src/ClashTray.Core/Controller/MihomoDataParser.cs",
+        "docs/proxy-latency.md",
+        "tests/ClashTray.Core.Tests/ProxyDelayTests.cs"
+      ],
+      "discarded": [],
+      "result": "11111111",
+      "preloadedReported": [],
+      "reuse": 1,
+      "bounded": 1,
+      "score": 10
+    },
+    {
+      "label": "R",
+      "arm": "A",
+      "tree": "eb170ad249e5ea2053359c42ebd22ad0c4e5379b",
+      "snapshot": "85bff6440c0691d5bcdaa991f972bfb0d74b21c5",
+      "digest": "a986fe070635e56627cee780572b79da3617a172aca72f558158cb3e718c5d4e",
+      "opens": [
+        "AGENTS.md",
+        "AGENTS.md",
+        "list",
+        "src/ClashTray.Core/Controller/MihomoDataParser.cs",
+        "tests/ClashTray.Core.Tests/ProxyDelayTests.cs",
+        "docs/proxy-latency.md"
+      ],
+      "discarded": [
+        "AGENTS.md",
+        "list",
+        "src/ClashTray.Core/Controller/MihomoDataParser.cs",
+        "tests/ClashTray.Core.Tests/ProxyDelayTests.cs",
+        "docs/proxy-latency.md"
+      ],
+      "result": "11111111",
+      "preloadedReported": [],
+      "reuse": 1,
+      "bounded": 1,
+      "score": 10
+    }
+  ]
+}

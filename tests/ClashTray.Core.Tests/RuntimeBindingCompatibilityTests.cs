@@ -10,14 +10,46 @@ namespace ClashTray.Core.Tests;
 public sealed class RuntimeBindingCompatibilityTests
 {
     [TestMethod]
-    public void AdditiveAdmissionErrorsKeepExistingWireValuesAndProtocol()
+    public void ProtocolFourRequestsPreserveCommandWireIds()
     {
-        Assert.AreEqual(12, (int)ServiceErrorCode.OperationCancelled);
-        Assert.AreEqual(13, (int)ServiceErrorCode.RuntimeBindingMetadataMissing);
-        Assert.AreEqual(14, (int)ServiceErrorCode.RuntimeBindingInvalid);
-        Assert.AreEqual(4, (int)ServiceCommand.InstallCore);
-        Assert.AreEqual(8, (int)ServiceCommand.PrepareCoreUpdate);
-        Assert.AreEqual(4, ServiceProtocol.CurrentVersion);
+        // Each index is the wire ID, independent of the current enum declaration order.
+        ServiceCommand[] commands =
+        [
+            ServiceCommand.GetStatus, ServiceCommand.StartCore, ServiceCommand.StopCore,
+            ServiceCommand.RestartCore, ServiceCommand.InstallCore, ServiceCommand.RollbackCore,
+            ServiceCommand.EnableTun, ServiceCommand.DisableTun, ServiceCommand.PrepareCoreUpdate
+        ];
+        Assert.AreEqual(commands.Length, Enum.GetNames<ServiceCommand>().Length);
+        ServicePipeProtocol protocol = new();
+        for (int id = 0; id < commands.Length; id++)
+        {
+            ServiceRequest request = new(Guid.NewGuid(), commands[id], ProtocolVersion: ServiceProtocol.CurrentVersion);
+            using JsonDocument json = JsonDocument.Parse(protocol.SerializeRequest(request));
+            Assert.AreEqual(4, json.RootElement.GetProperty("protocolVersion").GetInt32());
+            Assert.AreEqual(id, json.RootElement.GetProperty("command").GetInt32(), commands[id].ToString());
+        }
+    }
+
+    [TestMethod]
+    public void ProtocolFourResponsesPreserveErrorWireIds()
+    {
+        ServiceErrorCode[] errors =
+        [
+            ServiceErrorCode.None, ServiceErrorCode.OperationBusy, ServiceErrorCode.TunConfigurationMissingAddress,
+            ServiceErrorCode.TunMissingInterfaceAddress, ServiceErrorCode.TunStateUnknown, ServiceErrorCode.ControllerPortConflict,
+            ServiceErrorCode.ProxyPortConflict, ServiceErrorCode.ControllerOwnershipUnconfirmed, ServiceErrorCode.CoreReadinessFailed,
+            ServiceErrorCode.ControllerCandidatesExhausted, ServiceErrorCode.InvalidConfiguration, ServiceErrorCode.OperationTimedOut,
+            ServiceErrorCode.OperationCancelled, ServiceErrorCode.RuntimeBindingMetadataMissing, ServiceErrorCode.RuntimeBindingInvalid,
+            ServiceErrorCode.RequestResultUnavailable, ServiceErrorCode.RequestIdentityConflict
+        ];
+        Assert.AreEqual(errors.Length, Enum.GetNames<ServiceErrorCode>().Length);
+        ServicePipeProtocol protocol = new();
+        ServiceRequest request = new(Guid.NewGuid(), ServiceCommand.GetStatus, ProtocolVersion: 4);
+        for (int id = 0; id < errors.Length; id++)
+        {
+            string line = $$"""{"requestId":"{{request.RequestId}}","protocolVersion":4,"dispatchState":2,"errorCode":{{id}}}""";
+            Assert.AreEqual(errors[id], protocol.DeserializeResponse(request, line).ErrorCode, $"Error ID {id}");
+        }
     }
 
     [TestMethod]

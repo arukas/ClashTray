@@ -26,4 +26,4 @@ A 在两条都沿用时省约 4 ns。B 在只换一条时省约 3,509 ns，所�
 
 建议保留当前改动，等一次性 Windows 环境跑完安装、升级、卸载和失败回滚再发布。两条安装修复对应同一补丁，511 种删除保护条件的静态变异都被拒绝，但本机拒绝启动模拟服务事务程序，6 个执行场景未跑。跳过这一步会留下升级失败后卸载信息或旧文件无法恢复的风险。
 
-[逐次实测和对照命令](verification-2026-12-13.md) · [逐提交回归证据](regression-properties-2026-12-13.md) · [按问题找源码](module-map.md)
+[逐次实测和对照命令](verification-2026-12-13.md) · [逐提交回归证据](regression-properties-2026-12-13.md) · [按问题找源码](https://github.com/arukas/ClashTray/blob/a9fea9d10a37864b6e7e7420407d926fa1663b74/docs/module-map.md)

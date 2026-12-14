@@ -1,0 +1,156 @@
+lines,class,evidence
+1-3,J,Agent reading order and authority
+5-7,J,Greenfield premise obsolete given ClashTray.sln
+9,J,Default v1 scope and daily usability threshold
+11-19,J,Interpret equivalent requests as implementation consent
+21-23,J,Brief sufficiency and material risk require judgment
+25-28,J,Initial inspection and scaffolding sequence is historical
+29,E,ci.yml restores builds and tests the solution
+30-31,J,Historical first slice and authority to continue
+33,J,Decide whether the application genuinely serves the workflow
+35-37,J,Guide execution consent and six-slice scope
+38-40,J,Interpret request intent and instruction precedence
+41,J,Determine unrelated work and destructive action consent
+43-45,J,Product positioning and lightweight experience
+47-50,J,Independent implementation and GPL reuse review require provenance
+51-53,J,Asset originality and acceptable functional inspiration
+54,E,Build-EXE.ps1 checks bundled licenses and writes notices
+56-58,E,App.xaml.cs startup visibility can be checked in a launch smoke test
+59,E,TrayIconService.cs and FlyoutPlacementTests.cs cover input and placement separately
+60-61,E,MainWindow.ProxySmoke.cs and MainWindow.ConnectionsAndLogsSmoke.cs cover parts of the journey
+62,E,MainWindow.xaml.cs and App.DesktopCommands.cs provide visibility and exit checks
+64-66,R,ClashTray.App.csproj targets Windows
+67-68,J,Windows 11 priority and conditional Windows 10 support are product commitments
+69,R,Directory.Build.props selects win-x64
+70,J,ARM64 deferral depends on explicit scope
+71,E,ClashTray.sln and project target frameworks can be checked for added platforms
+73-75,R,ClashTray.App.csproj uses C# and net10.0-windows10.0.19041.0
+76,E,ClashTray.App.csproj enables WinUI and Directory.Packages.props pins SDK without a latest stable check
+77,E+J,ThemeApplicationStateTests.cs covers theme state while Fluent quality needs visual review
+78,R,TrayIconService.cs and NativeMethods.cs implement Win32 tray integration
+79,E,Build-EXE.ps1 packages official binary and MihomoProcessManagerTests.cs checks process lifecycle
+80,E,RuntimeConfigBuilderRuntimeTests.cs checks local binding and MihomoApiClient.cs supplies API calls
+81,R,ServiceCommandHost.cs and NamedPipeRequestTransport.cs implement service IPC
+82,J,MSIX-first choice superseded by Inno Setup EXE in release.yml
+83,R,ClashTray.sln includes ClashTray.Core.Tests and ClashTray.IntegrationTests
+85,J,Authority to replace the selected stack
+87-89,J,General separation and acceptable naming deviations
+91-99,R,ClashTray.sln and src and tests match the listed subset
+100,R,ClashTray.IntegrationTests.csproj exists
+101-102,J,ClashTray.Package.wapproj is historical packaging per README.md
+103-104,R,docs directory exists
+106,E,ProjectDependenciesFlowTowardCoreAndContracts
+108-110,J,Interpret explicit scope overrides
+112-114,E,SingleInstanceCoordinator.cs provides activation logic for a two-launch check
+115,R,States.cs and TrayIconService.cs map tray states with shared connected artwork
+116,R,TrayIconService.cs handles tray input
+117,E,CoreDiscovery.cs and MihomoProcessManagerTests.cs cover discovery and lifecycle
+118,E,ConfigurationStore.cs is the import boundary for both YAML extensions
+119,E,SubscriptionImportInputTests.cs
+120,E,PendingSubscriptionRollbackIsReplayedBeforeDownloading and SubscriptionRulesReloadInTheSameManagedProcessAndPreserveListeners plus ClashTrayRuntime.SubscriptionReload.cs
+121,R,States.cs defines the three ProxyMode values
+122,E,MainWindow.ProxySmoke.cs and ProxyDelayTests.cs
+123,E,RuntimeSystemProxyTests.cs and AppSettings.cs bypass list
+124,E,SystemProxyTransactionRecoveryTests.cs and SystemProxyRecoveryTests.cs
+125,R,MainWindow.xaml exposes traffic totals and connection and memory fields
+126,E,BoundedLogBuffer.cs and RuntimeLogCoordinatorTests.cs
+127,R,AppSettings.cs defines startup preferences
+128,E,ThemeApplicationStateTests.cs and FlyoutPlacementTests.cs lack a full rendered contrast matrix
+130-132,E,TunTransactionCoordinatorTests.cs and OfficialMihomoServiceInteropTests.cs
+133,R,ProviderSettingsSection.xaml.cs implements provider operations
+134,E,MainWindow.RulesSmoke.cs and RuleRowsTests.cs
+135,E,MainWindow.ConnectionsSmoke.cs and ConnectionsPage.xaml.cs
+136,E,MainWindow.LogsSmoke.cs and BoundedLogBuffer.cs
+137-138,R,AppSettings.cs declares ports and runtime options
+139-140,R,ProviderSettingsSection.xaml.cs and MihomoApiClient.cs provide maintenance actions
+141,E,RuntimeSubscriptionRefreshTests.cs and SubscriptionSchedulerTests.cs plus MainWindow.Configurations.cs for picker feedback
+142,E,CoreUpdaterTests.cs covers official URIs optional checksum interrupted changes and rollback
+143,E,Test-InstallerLifecycle.ps1
+145-147,J,SSID switching remains deferred per README.md
+148,J,Remote deferral obsolete given EndpointSessionManager.cs and RemoteEndpointTransportTests.cs
+149-153,J,Distribution architecture analytics shortcut and language exclusions define scope
+155,J,Determine whether work silently expands scope
+157-159,E+J,FlyoutPlacement.cs uses 420 by 680 so size guidance is stale while TinyWorkAreaClampsSizeInsteadOfThrowing checks clamping
+160,E,FlyoutPlacementTests.cs and TrayIconService.cs need real shell edge verification
+161,E,MainWindow.xaml.cs sets WS_EX_TOOLWINDOW but shell visibility needs checking
+162,E,MainWindow.xaml.cs exposes pin and dismissal behavior for window automation
+163,E,MainWindow.xaml permits checking required fields and header placement
+164,E,SettingsPage.xaml allows separate proxy and TUN control checks
+165,R,MainWindow.xaml and MainWindow.Navigation.cs define navigation
+166,E,TrayMenu.cs defines command inventory and TrayMenuPropertyTests.cs checks state mappings
+167,E,RunningStateIsPublishedOnlyAfterCurrentProcessGenerationIsReady and TunTransactionCoordinatorTests.cs cover partial confirmation paths
+168,E+J,LocalizationResourceTests.cs is a place to check banned terms while clarity needs editorial review
+169,E+J,MainWindow.xaml permits automation metadata checks with focus and usability review still needed
+171-175,E,DesktopManifestRunsAsInvokerWithoutUiAccess and ArchitectureBoundaryTests.cs cover part of desktop isolation
+176,E+J,ServiceRequestDispatcher.cs defines commands while least privilege requires threat review
+177,E,ServiceCoreLifecycle.cs and RuntimeConfigBuilderRuntimeTests.cs cover service path but LocalCoreStartupTransaction.cs also exists
+179-181,E,ControllerCandidateRewritePreservesOtherListenersAndForcesLoopbackEmptySecret
+182,E,ControllerCandidateRewritePreservesOtherListenersAndForcesLoopbackEmptySecret plus gap for committed credential detection
+183,E,ServiceCommandHost.cs constructs pipe security
+184,E,ServiceRequestDispatcher.cs and CorePathPolicyTests.cs provide command and path checks
+185,E,WindowsDataProtection.cs implements DPAPI with no proof every secret uses it
+186,R,AppPaths.cs uses LocalApplicationData and ClashTray
+187,E,AppPaths.cs and WindowsPathSecurity.cs define service paths and access rules
+188,E,WindowsPathSecurity.cs requires effective access tests across identities for active configs
+190-192,R,WindowsSystemProxyRegistry.cs uses user settings and desktop manifest runs as invoker
+193,E,SystemProxyManager.cs and SystemProxyTransactionRecoveryTests.cs cover saved proxy values
+194,E,RuntimeSystemProxyAddressTests.cs and AppSettings.cs
+195,E,SystemProxyManager.cs calls InternetSetOption for settings changed and refresh
+196,E,SystemProxyRecoveryTests.cs and InstallerLifecycleScriptTests.cs cover portions of restoration
+197,E,OtherClientOwnershipIsReportedAsConflictAndEvidenceIsKept
+198,E+J,LocalPortProbeTests.cs covers port checks while practical client detection scope needs judgment
+200-202,E,ClashTray.iss requires admin and DesktopManifestRunsAsInvokerWithoutUiAccess checks routine execution
+203,E,UnconfirmedDisableReturnsUnknownWithoutBlindRestart and ControllerTunTransactionBackend.cs
+204,E,RuntimeRestartDoesNotStartAfterServiceRefusesUnsafeStop checks restart gating with concurrent toggle coverage unclear
+205,E,AResidualAddressRouteOrDnsAlwaysPreventsConfirmedShutdown checks residue with live connectivity still unverified
+206,E,RuntimeServiceReconciliationTests.cs and MihomoProcessManagerTests.cs leave real suspend and adapter transitions unverified
+207,E,InstallerLifecycleScriptTests.cs and Test-InstallerLifecycle.ps1 lack proof of live TUN and proxy cleanup together
+209-211,E,CoreUpdaterRejectsForeignRepositoryBeforeRequestAndLeavesInstalledStateUntouched
+212,E,release.yml resolves a build manifest for Test-OfficialMihomo.ps1 and packaging via mihomo-release.json
+213,E,CoreUpdaterTests.cs includes OnlyCompleteX64ExecutableImagesPassArchitectureValidation and ManagedCoreVerifierIgnoresExecutableHashDrift
+214,E,ValidationAndLaunchUseTheSameDirectoriesAndConfigArgument and MihomoProcessManager.cs
+215,E,EndpointSessionBackoffPolicy.cs and EndpointSessionManagerTests.cs leave local stream parity to verify
+216,E,ControllerLogStreamReceiver.cs is the structured stream check point
+217,E,TrafficSampleBufferTests.cs and RuntimeLogCoordinatorTests.cs leave sustained UI load and connection caps to verify
+218,E+J,BoundedYamlReaderTests.cs and EndpointMetadataTrustTests.cs cover examples while threat modeling extends beyond fixtures
+220-222,J,Choose which additional operations need explicit state machines
+224-227,R,States.cs defines all four enums with additional Unknown for TUN
+229,E+J,ControllerOperationsAreSerialized and ConfigurationSwitchCoordinatorTests.cs cover cases while recovery policy needs judgment
+231-246,J,Historical sequencing and end-to-end priority for a greenfield build
+248-250,E,Directory.Build.props enables nullable and treats warnings as errors
+251,J,Async preference depends on operation and calling context
+252,E,Directory.Build.props enables analyzers but full token propagation across long operations lacks a demonstrated gate
+253,E+J,SnapshotPublishThrottleTests.cs covers publication rate while acceptable UI work lacks a budget
+254,J,Dependency boundaries and abstraction value require design review
+255,J,Practical immutability depends on model usage
+256,E,ErrorSanitizerTests.cs and ServiceFileLoggerTests.cs cover selected logging paths
+257,E+J,PageCommandRunnerTests.cs covers command failures while actionable wording and expected exceptions require review
+258,J,SDK reliability and dependency value require comparison
+259,E,Directory.Packages.props enables central versions and Directory.Build.props enables locks
+260,E+J,AppSettings.cs defaults reporting off and release.yml uses vars.SENTRY_DSN and DesktopErrorReporter.cs rebuilds events while new collection requires consent
+262-266,E,ci.yml builds ClashTray.sln in Release x64
+267,E,ci.yml runs both unit and integration projects
+268,J,Select and manually exercise affected Windows and network flows
+269,J,Report actual verification and limitations faithfully
+271-273,E,Test-InstallerLifecycle.ps1 checks clean install with first interactive launch still unproven
+274,E,Test-InstallerLifecycle.ps1 upgrades Full to NoCET without establishing older-version migration
+275,E,Test-InstallerLifecycle.ps1 checks kept data with alternate cleanup choices unproven
+276,E,RuntimeConfigBuilderYamlCorpusTests.cs and ScheduledHttpFailureAndManualRecoveryReachTheDesktopAndDisk
+277,E,LocalPortProbeTests.cs and MihomoApiOwnershipGuardTests.cs
+278,E,ACoreCrashPreservesBufferedOutputOnBothPipes and RuntimeLogCoordinatorTests.cs leave sustained flood testing open
+279,E,RuntimeServicePollingReconciliationTests.cs covers binding adoption with real UI relaunch unproven
+280,E,ServiceUnavailableReconciliationRevokesOwnedProxyAndMarksTunUnavailable covers loss with live service restart unproven
+281,E,OtherClientOwnershipIsReportedAsConflictAndEvidenceIsKept
+282,E,TunTransactionCoordinatorTests.cs and TunLifecycleTests.cs
+283,E,Gap for live sleep resume and network adapter changes
+284,E,MainWindow.TrayRecreationSmoke.cs posts TaskbarCreated without restarting Explorer
+285,E,NegativeOriginMonitorAndHighDpiAreSupported and ThemeApplicationStateTests.cs leave physical display and contrast checks open
+287,E+J,TunLifecycleTests.cs checks shutdown health while flow acceptance and full connectivity evidence depend on scenario
+289-291,E+J,global.json pins SDK and ClashTray.App.csproj requires WinUI while mandatory MSIX preflight is stale
+292,J,Obsolete scaffolding stop rule and environment-specific remediation
+293-294,J,Machine changes and local restore permissions depend on user authorization
+295,E,ci.yml and Build-EXE.ps1 show build inputs with no explicit banned tool gate
+297-300,J,Assess task relevance and preserve unrelated user work
+301,E,.gitignore filters artifacts but cannot prevent forced commits or detect arbitrary credentials
+302,J,Decide when behavior changes require documentation
+303,J,Completion report relevance accuracy and ordering

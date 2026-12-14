@@ -1,0 +1,163 @@
+file,lines,class,evidence
+docs/architecture.md,1-3,R,Directory.Build.props VersionPrefix is 0.3.17 instead of 0.3.6 alpha | docs/module-map.md
+docs/architecture.md,4-5,E,MainWindow.Themes.cs | ThemeApplicationStateTests | RuntimeSettingsTests | MainWindow.ShellSmoke.cs
+docs/architecture.md,6-7,E,RuntimeConfigBuilderPreservesInlineProxyGroupWithoutAddingFilters | RuntimeConfigBuilderPreservesExistingProxyGroupFilter
+docs/architecture.md,8-9,R,ClashTray.App.csproj | ClashTrayRuntime | ConfigurationStore | MihomoApiClient | MihomoProcessManager
+docs/architecture.md,10-11,E,packaging/ClashTray.iss | BoundaryTests | CorePathPolicy | ManagedCoreVerifier | CoreUpdaterTests | OfficialMihomoUpdaterTests | gap installed pipe ACL needs Windows verification
+docs/architecture.md,12-13,E,CoreUpdaterRollsBackToPreviousVerifiedInstall | OfficialMihomoUpdaterTests | gap full desktop restart failure and old core reconfirmation
+docs/architecture.md,14-15,E,CoreUpdaterTests | EveryInterruptedFileChangeCanBeRecoveredTwice | CommitRenameDeterminesWhichGenerationSurvivesStartupCleanup | ManagedCoreVerifier
+docs/architecture.md,16-17,E,RuntimeNetworkSwitchTests | NetworkSwitchEventPipelineTests | NetworkSwitchRuntimeControllerTests | ArchitectureBoundaryTests
+docs/architecture.md,18-19,E,SettingsFileDto.ExplicitSelectionSchemaVersion | VersionedStoreMigrationTests | RuntimeRecoveryTests | SettingsStoreTests
+docs/architecture.md,20-21,E,packaging/mihomo-release.json | CoreUpdateCheckerTests | CoreUpdateRejectsUnapprovedReleaseBeforeCallingService | gap prompt and delayed check interaction
+docs/architecture.md,22-23,E,MihomoProcessManagerTests | ProcessJobObjectTests | MihomoOutputLineReaderTests | OfficialMihomoCandidateValidationTests
+docs/architecture.md,24-25,E,ServicePipeClientTests | ServiceRequestLedgerTests | ServiceCleanupAdmissionTests | gap protocol 3 contradicted by ServiceProtocol.CurrentVersion 4
+docs/architecture.md,26-27,E,AppPaths | RuntimeConfigBuilderRuntimeTests | RuntimeSettingsTests | RuntimeServicePollingReconciliationTests
+docs/architecture.md,28-29,E,VersionedStoreMigrationTests | RuntimeOneTimeControllerPortTests | OneTimeStartFeedbackTests | ControllerPortAllocator | CoreStartupReadinessTests | ListenerReadinessDeadlineTests | current SettingsFileDto schema is 4
+docs/architecture.md,30-31,E,CoreRuntimeBinding | RuntimeBindingCompatibilityTests | QueryLimitedProcessIdentityTests | MihomoApiOwnershipGuardTests | gap protocol 3 rejected by ServiceProtocol.CurrentVersion 4
+docs/architecture.md,32-33,E,RuntimeBindingValidationTests | RuntimeServiceReconciliationTests | DelayedServiceStartAdoptsBindingBeforeCreatingController
+docs/architecture.md,34-35,E,ListenerOwnerObservationScopeTests | WindowsIpv6ListenerRowTests | QueryLimitedProcessIdentityTests | ListenerReadinessDeadlineTests
+docs/architecture.md,36-37,E,MihomoListenerPlanAnalyzerTests | YamlSharedStructureTests | LocalPortProbeTests
+docs/architecture.md,38-39,E,RuntimeSystemProxyAddressTests | RuntimeSystemProxyTests | SystemProxyOwnershipPolicyTests | RuntimeStopCoreProxyRecoveryTests | SystemProxyTransactionRecoveryTests
+docs/architecture.md,40-41,E,RuntimeSettingsTests | FailedRunningCoreSettingsRestartRestoresPreviousSettings | RuntimeSystemProxyEnableRaceTests
+docs/architecture.md,42-43,E,SettingsStoreTests | InitializeSurfacesRecoveredSettingsWarning | gap single banner presentation
+docs/architecture.md,44-45,E,SubscriptionSchedulerTests | RuntimeSubscriptionRefreshTests
+docs/architecture.md,46-47,E,SubscriptionImportDetectsChangedContentBySha256 | RuntimeSubscriptionSwitchTests | RuntimeSubscriptionRefreshTests
+docs/architecture.md,48-49,E,ConfigurationMetadataStore | SubscriptionMetadataStoresUrlAsCurrentUserProtectedData | LegacyPlaintextSubscriptionMetadataMigratesToProtectedData
+docs/architecture.md,50-51,E,ErrorSanitizerTests | gap no exhaustive assertion for every service and UI error path
+docs/architecture.md,52-53,E,ConfigurationCandidateValidation | ConfigurationStoreTests | OfficialMihomoCandidateValidationTests | RuntimeSubscriptionSwitchTests
+docs/architecture.md,54-55,E,ProxyOperationCoordinator | RuntimeConcurrencyTests | DisconnectConnectionsAfterProxySwitch | gap shared admissions permit concurrent controller operations
+docs/architecture.md,56-57,E,OperationAdmissionTests | RuntimeConcurrencyTests | RuntimeConditionalCommitTests | SlowDownloadDoesNotBlockDisablingSystemProxy limits serialization to mutation stages
+docs/architecture.md,58-59,E,EndpointSessionManagerTests | RuntimeEndpointTests | EndpointSessionBackoffPolicy.MaximumDelayTicks
+docs/architecture.md,60-61,E,RuntimeConfigBuilderAddsBundledExternalUiAndRemovesRemoteUiSettings | MihomoProcessOptions | gap keyboard launch and missing dashboard clipboard fallback
+docs/architecture.md,62-63,E,RuntimeRecoveryTests | RuntimeStopCoreProxyRecoveryTests | SystemProxyRecoveryTests | TunLifecycleTests | gap installed shutdown with loaded user profiles
+docs/architecture.md,64-65,E,EndpointStoreTests | EndpointProvisioningRecoveryTests | EndpointCredentialRevisionTests | EndpointCatalogCoordinatorTests | RuntimeEndpointTests
+docs/architecture.md,66-67,E,SettingsEndpointEditorTests | EndpointCatalogCoordinatorTests | EndpointCommandPolicyTests | MainWindow.RemoteEndpointSmoke.cs
+docs/architecture.md,68-69,E,RuntimeStateCoreTests | RuntimeLogCoordinatorTests | SnapshotPublishThrottleTests | MetricRecordReaderTests | MihomoOutputLineReaderTests | MihomoApiCompatibilityTests | AppPaths | BoundaryTests
+docs/architecture.md,70-71,E+J,PanelRefreshPolicyTests | PanelPageRefreshTests | HiddenPanelRefreshStillConfirmsCoreHealthAndReopeningFetchesSelectedPage | manual Windows focus and scroll acceptance
+docs/architecture.md,72-73,E,packaging/Build-EXE.ps1 | packaging/ClashTray.iss | ReleaseMetadataPropertyTests | ArchitectureBoundaryTests | gap manifest pins v1.19.35 instead of v1.19.34 and no comprehensive tracked secrets check
+docs/architecture.md,74-77,E,ClashTrayRuntimeFactory | RuntimeEnvironmentDependencies | RuntimeTestBuilder | ArchitectureBoundaryTests
+docs/architecture.md,78-81,R,CoreLifecycleCoordinator | LocalCoreStartupTransaction | MihomoProcessManager | RuntimeStateStore
+docs/architecture.md,82-82,E,ControllerSessionGuard | ControllerOperationRejectsResultFromReplacedSession
+docs/architecture.md,83-83,R,RuntimeStateStore.Update | RuntimeStateStore.TryUpdate
+docs/architecture.md,84-84,R,SettingsCommitCoordinator | SettingsRecoveryJournal
+docs/architecture.md,85-85,E,ConfigurationSwitchOperations | ConfigurationSwitchCoordinatorTests | gap no assertion against shared lease fields
+docs/architecture.md,86-86,E,ShutdownCleanupCohort | RuntimeDisposeTests
+docs/architecture.md,87-87,R,ServiceRequestLedger | ServiceCoreUpdateHandler | ServiceRequestDispatcher
+docs/architecture.md,88-88,R,ClashTrayRuntime | OperationGate | RuntimeShutdownPlan
+docs/architecture.md,89-89,E,LocalDeviceCoordinatorTests | ServiceLifecycleBoundaryTests | BoundaryTests
+docs/architecture.md,90-91,E,OperationAdmissionTests | RuntimeConditionalCommitTests | ServiceRequestLedgerTests | RuntimeDisposeTests | gap no general lock order or reentrancy check
+docs/architecture.md,92-93,E,WindowsCoreOwnershipObservationSource | CoreLifecycleCoordinatorTests | ArchitectureBoundaryTests
+docs/architecture.md,94-95,E,CoreStartupReadinessTests | BoundaryTests | ControllerResourceSamplerTests | RemoteControllerRefreshCoordinatorTests | RuntimeSnapshotReadTests | RuntimeLogCoordinatorTests
+docs/architecture.md,96-97,E+J,ArchitectureBoundaryTests | SettingsPresentationTests | PanelSnapshotContextTests | manual assessment of smoke sufficiency and assembly size
+docs/architecture.md,98-99,E,ConfigurationSettingsRecoveryTests | NetworkDisableRecoveryTests | BoundedYamlReaderTests | YamlSharedStructureTests
+docs/module-map.md,1-5,J,Reviewer navigation advice for src ownership and reading order
+docs/module-map.md,6-9,R,App.DesktopCommands.cs | App.SnapshotDispatch.cs | MainWindow.Navigation.cs
+docs/module-map.md,10-10,R,ConnectionsPage | LogsPage | ConnectionRowViewModel | LogRowViewModel
+docs/module-map.md,11-11,R,ClashTrayRuntime.Subscriptions.cs | ConfigurationCandidateValidation | ConfigurationMetadataStore
+docs/module-map.md,12-12,R,RuntimeConfigBuilder | TunConfigRewriter | MihomoListenerPlan.cs | ControllerPortAllocator
+docs/module-map.md,13-13,R,MihomoApiClient | MetricRecordReader | MihomoOutputLineReader
+docs/module-map.md,14-14,R,RemoteControllerRefreshCoordinator | RemoteControllerData | RemoteRefreshFailure | EndpointSessionBackoffPolicy
+docs/module-map.md,15-15,R,SystemProxyTransactionRecovery | SystemProxyTransactionJournalStore | WindowsSystemProxyRegistry
+docs/module-map.md,16-16,R,ServicePipeClient | ServicePipeProtocol | NamedPipeRequestTransport
+docs/module-map.md,17-30,E,ArchitectureBoundaryTests.ProjectDependenciesFlowTowardCoreAndContracts | ServiceArchitectureTests
+docs/module-map.md,31-34,R,ClashTray.App.csproj | App.xaml | Program.cs | TrayIconService
+docs/module-map.md,35-35,E,ClashTray.Presentation.csproj | DomainAndPresentationAssembliesHaveNoWinUiOrServiceDependency
+docs/module-map.md,36-36,R,ClashTrayRuntime | OperationGate | ShutdownCleanupCohort
+docs/module-map.md,37-37,R,ConfigurationStore | ConfigurationCandidateValidation | RuntimeConfigBuilder | YamlStructure
+docs/module-map.md,38-38,R,MihomoApiClient | ControllerResourceSampler | EndpointSessionManager | EndpointStore
+docs/module-map.md,39-39,R,WindowsListenerOwnerTable | SystemProxyTransactionRecovery | SettingsEditModel | SettingsCommitCoordinator
+docs/module-map.md,40-40,R,CoreUpdater | ServicePipeClient | StartupManager | AtomicFile | SnapshotPublishThrottle
+docs/module-map.md,41-41,E,ProductionEntryPointsDoNotAcceptNetworkMonitoringSources | RuntimeNetworkSwitchTests | ssid-feature-checks.json
+docs/module-map.md,42-42,R,ServiceRuntimeController | ServiceRequestLedger | ServiceCoreUpdateHandler | TunTransactionCoordinator
+docs/module-map.md,43-43,R,ClashTray.Contracts.csproj | ServiceMessages.cs | gap ServiceProtocol.CurrentVersion is 4 instead of 3
+docs/module-map.md,44-45,E,ArchitectureBoundaryTests | ServiceArchitectureTests | ExplicitIsolationCannotReachTheServiceOrChangeWindowsStartupAndProxyState
+docs/module-map.md,46-51,R,InternalsVisibleTo | CorePathPolicy | CoreUpdater | ManagedCoreVerifier | MihomoProcessManager | LocalCoreProcessIdentity
+docs/module-map.md,52-52,R,CoreStartupReadiness | ControllerPortAllocator | ListenerOwnerObservationScope | RuntimeBindingValidator | WindowsListenerOwnerTable
+docs/module-map.md,53-53,R,MihomoApiClient | MihomoDataParser | MihomoStreamException | EndpointTransportPolicy | RuntimeConfigBuilder | MihomoTunConfiguration
+docs/module-map.md,54-54,R,BooleanSingleFlight | OperationBusyException | ServiceCommandException | ServicePipeClient | SystemProxyRecovery | ErrorSanitizer
+docs/module-map.md,55-56,E+J,ConfigurationStartupRecoveryTests | ServiceCoreReconciler | RuntimeServiceReconciliationTests | manual review of new dependencies and ownership rationale | gap inventory drift and extra locks
+docs/module-map.md,57-58,E,MainWindow.Navigation.cs | PanelHeaderPresentation | ProxyPage | PanelPageRefreshTests | TrafficSampleBufferTests | ClashTray.App.csproj | packaging/Build-EXE.ps1 | gap published XBF and PRI path assertions
+docs/module-map.md,59-60,E,CoreStartupPlanTests | CoreLifecycleCoordinatorTests | RuntimeServiceReconciliationTests | RuntimeShutdownPlan | RuntimeDisposeTests
+docs/module-map.md,61-62,R,ConfigurationStore.Subscriptions.cs | ConfigurationStore.Backups.cs | MihomoProcessOptions
+docs/module-map.md,63-64,E,PanelSnapshotContextTests | SettingsEndpointEditorTests | PageCommandRunnerTests | MainWindow.SettingsSmoke.cs | NetworkRuleSettingsSection
+docs/module-map.md,65-66,E,ServiceRuntimeController | ServiceRequestDispatcher | ServiceStatusQuery | ControllerTunTransactionBackend | WindowsTunRouteTableReader | ServiceCoreLifecycle | TunLifecycleTests
+docs/module-map.md,67-68,E,SnapshotPublishThrottleTests | SnapshotPublishThrottle | TimeProvider
+docs/service-protocol.md,1-3,E,ServiceProtocol.CurrentVersion | RuntimeBindingCompatibilityTests | ServiceProtocolFourRejectsOlderPeersAndReportsNoUnconfirmedBinding | ServiceRejectsRequestWithoutProtocolVersion
+docs/service-protocol.md,4-5,E,OfficialCoreKeepsItsProcessThroughPreparationAndInstallRequiresShutdown | CoreUpdaterTests | OfficialServiceHealthCheckControlsBothFirstInstallAndUpgradeCommit | gap complete desktop rollback sequence
+docs/service-protocol.md,6-7,E,ServiceCoreUpdateHandler.Lifetime | ServicePipeClientTests | gap direct candidate expiry and service restart invalidation coverage
+docs/service-protocol.md,8-9,E,ServicePipeClientTests | RecoverySharesTheOriginalDeadlineAndNeverRedispatchesAnUncertainCommand | ServiceRequestRecoveryTests
+docs/service-protocol.md,10-11,E,ServiceRequestDispatcher | ServiceRequestLedgerTests | ServiceCleanupAdmissionTests | BoundaryTests
+docs/service-protocol.md,12-13,E,ServiceRequestLedgerTests | ServiceRequestRecoveryTests | RepeatedCleanupCannotGrowBeyondReserveAndExpiryNeverReplays
+docs/service-protocol.md,14-15,E,ServiceCleanupAdmissionTests | OfficialMihomoServiceInteropTests | TunTransactionCoordinatorTests | ServiceRequestDispatcher
+docs/service-protocol.md,16-17,E,ServicePipeClientTests | ExpiredResultAndChangedServiceInstanceNeverReplayTheOperation | RuntimeServiceReconciliationTests | UnknownServiceResultKeepsItsDispatchStateAndNeverStartsAFallback
+docs/service-protocol.md,18-19,E,ServiceProtocol.MaximumRequestCharacters | ServiceProtocol.MaximumResponseCharacters | ServicePipeClientTests | BoundaryTests | RuntimeConfigBuilderRuntimeTests | gap live pipe ACL acceptance
+docs/service-protocol.md,20-21,E+J,RuntimeBindingCompatibilityTests | ServiceRequestRecoveryTests | ServiceCleanupAdmissionTests | OfficialMihomoServiceInteropTests | manual real TUN routes and DNS and upgrade disconnects
+docs/settings-editing-and-recovery.md,1-3,R,SettingsCommitCoordinator | SettingsDraftController | SettingsEndpointEditor | SettingsNetworkPresentation | SettingsEditModel | PageCommandRunner
+docs/settings-editing-and-recovery.md,4-5,E,StartupRecoveryAdmissionTests | PendingSelectionStillAdoptsRunningServiceBindingAndAllowsTunCleanup | ConfigurationStartupRecoveryTests
+docs/settings-editing-and-recovery.md,6-7,E,RepairedEmptyRecoveryLocationClearsFailureOnlyWhenSettingsAreReadable | ConfigurationSettingsRecoveryTests
+docs/settings-editing-and-recovery.md,8-9,R,SettingsEditModel | AppSettings | SettingsPage | ArchitectureBoundaryTests
+docs/settings-editing-and-recovery.md,10-11,E,SettingsEditModelTests | AppSettingsPatchTests | RuntimeSettingsTests | MainWindow.SettingsSmoke.cs
+docs/settings-editing-and-recovery.md,12-13,E,SettingsPresentationTests | PageCommandRunnerTests | SettingsEndpointEditorTests | SettingsPageCommands | MainWindow.SettingsSmoke.cs
+docs/settings-editing-and-recovery.md,14-15,E,SettingsRecoveryJournal | SettingsRecoveryTests | InitialWriteSettingsRestoreAndStartupRollbackFailuresRetainAllThreeErrors | gap precise independent recovery deadline assertions
+docs/settings-editing-and-recovery.md,16-17,E,ConfigurationSettingsRecoveryTests | LegacySchemaOneRestoresOnlyChangedFieldsAndPreservesUnrelatedExternalValues | RealSameFieldExternalConflictRetainsJournalAndValues
+docs/settings-editing-and-recovery.md,18-19,E,NetworkDisableRecoveryTests | RealCleanupFailureNeverReportsConfirmedOff | SettingsPresentationTests
+docs/settings-editing-and-recovery.md,20-21,E,SettingsRecoveryJournal | NetworkDisableRecoveryTests | ExplicitEnableClearsOnlyItsOwnDurableDisableIntent | gap power loss when neither channel is writable
+docs/settings-editing-and-recovery.md,22-23,E,FailedTunPreferenceStorageDoesNotEraseConfirmedServiceState | NetworkDisableRecoveryTests | ConfigurationSettingsRecoveryTests | SystemProxyTransactionRecoveryTests
+docs/settings-editing-and-recovery.md,24-25,E+J,SettingsEditModelTests | MainWindow.SettingsSmoke.cs | settings-draft-checks.json | dated run and physical keyboard accessibility DPI and login acceptance require review
+docs/proxy-latency.md,1-3,E,ProxyDelayTests | MainWindow.ProxySmoke.cs | ProxyOperationCoordinator | gap lifecycle serialization contradicted by ProxyDelayDoesNotHoldLocalMutationLane and generation scoped delay flights
+docs/proxy-latency.md,4-5,E,HistoryUsesLatestRecordAndPreservesUntestedAndFailedStates | FailedOrCancelledBatchDoesNotPublishInventedResultsAndCanRetry
+docs/proxy-latency.md,6-7,E,MainWindow.ProxySmoke.cs | proxy-delay-checks.json | WholeGroupRequestRefreshesAllMembersAndAutomaticSelection
+docs/proxy-latency.md,8-9,E+J,ProxyPage | gap no assertion excluding member buttons | issue 7 resolution requires review
+docs/proxy-latency.md,10-13,J,Historical 71 case pass and build observation | gap no linked run record
+docs/proxy-latency.md,14-14,E,ProxyDelayTests
+docs/proxy-latency.md,15-15,E,MainWindow.ProxySmoke.cs | proxy-delay-checks.json
+docs/proxy-latency.md,16-17,J,Historical isolated v1.19.30 HEAD observation | gap no matching pinned three group live regression or real node acceptance
+docs/proxy-latency.md,18-19,J,MihomoApiClient | MihomoDataParser | manual upstream comparison and independent authorship review
+docs/subscription-user-agent.md,1-3,E,BundledMihomo.UserAgent | SubscriptionImportAndRefreshSendBundledMihomoUserAgent | RuntimeSubscriptionSwitchTests | gap packaging/mihomo-release.json yields clash.meta/v1.19.35 instead of v1.19.34
+docs/subscription-user-agent.md,4-6,R,BundledMihomo.UserAgent | gap upstream GlobalUA reference targets older v1.19.34 and lacks local parity check
+docs/subscription-user-agent.md,7-8,E+J,packaging/mihomo-release.json | packaging/Build-EXE.ps1 | ClashTray.Core.csproj | ReleaseMetadataPropertyTests | manual upstream UA format review on upgrade
+docs/subscription-user-agent.md,9-10,E,SubscriptionUserAgentDoesNotBypassConfigurationValidation | ConfigurationStoreTests | ConfigurationCandidateValidation | gap no universal private URL fixture check
+docs/themes.md,1-3,R,MainWindow.Themes.cs | Assets/Themes/Light/logo.png | Assets/Themes/Dark/logo.png
+docs/themes.md,4-4,E+J,TrayIconService | MainWindow.WindowsIconSmoke.cs | manual high contrast legibility
+docs/themes.md,5-5,E,ThemeUnlockTests | MainWindow.ShellSmoke.cs | gap physical timing and focused keyboard activation
+docs/themes.md,6-6,E+J,MainWindow.Themes.cs | VerifyThemeUnlockAsync | theme-unlock-checks.json | manual muted green appearance and high contrast review
+docs/themes.md,7-7,E,UnlockAndSelectionSurviveReloadAndSwitchingBack | VerifyThemeUnlockAsync
+docs/themes.md,8-8,E,ThemePatchPreservesActiveConfigurationProxyAndTunSettings | InitialPreferenceWriteFailureNeverPublishesOrAppliesTheNewPreference
+docs/themes.md,9-9,E,ClashTray.App.csproj Content globs | gap published asset exclusion regression
+docs/themes.md,10-13,E,ThemeUnlockTests | SettingsValidator | PauseOrPanelCloseDiscardsPartialSequence
+docs/themes.md,14-15,E,MainWindow.SmokeTest.cs | VerifyThemeUnlockAsync | ExplicitIsolationCannotReachTheServiceOrChangeWindowsStartupAndProxyState
+docs/themes.md,16-17,J,Manual physical click timing and live OS contrast and tray rendering
+docs/yaml-structure.md,1-3,E+J,RuntimeConfigBuilderYamlCorpusTests | YamlMappingKeyReaderTests | MihomoListenerPlanAnalyzerTests | OfficialMihomoYamlStructureTests | historical baseline and license review
+docs/yaml-structure.md,4-7,E,YamlSharedStructureTests | OfficialMihomoUsesManagedValuesBeforeExplicitDocumentEnd | YamlStructureDocument
+docs/yaml-structure.md,8-8,E,YamlMappingKeyReaderTests | EscapedManagedKeysUseTheSameDecoderAsListenerAnalysis
+docs/yaml-structure.md,9-9,E,RuntimeConfigBuilderYamlCorpusTests | TunConfigRewriter | YamlStructure.MaximumFlowCollectionDepth | MihomoListenerPlanAnalyzerTests
+docs/yaml-structure.md,10-10,E,AnchoredUnmanagedYamlIsPreservedButUnknownDnsDoesNotProduceCompleteEvidence | MihomoListenerPlanAnalyzerTests
+docs/yaml-structure.md,11-11,E,RuntimeConfigBuilderYamlCorpusTests | TunConfigRewriter | YamlSharedStructureTests
+docs/yaml-structure.md,12-12,E,InvalidDocumentScopeIsSharedAndNeverClaimsListenersAbsent | RuntimeConfigBuilderYamlCorpusTests | RuntimeConfigTemporaryFileTests
+docs/yaml-structure.md,13-13,E,MihomoListenerPlanAnalyzerTests | YamlSharedStructureTests
+docs/yaml-structure.md,14-15,E,BoundedYamlReaderTests | RuntimeConfigBuilderResourceTests | YamlStructure | RuntimeConfigTemporaryFileTests | ConfigurationStoreTests | OfficialMihomoYamlStructureTests | gap installed ACL acceptance
+docs/development-policy.md,1-5,J,docs/design-optimization-vibe-2026-10-02.md | docs/design-optimization-prompt-2026-10-02.md | human instruction and authorization review
+docs/development-policy.md,6-9,J,LICENSE | independent authorship and MIT distribution intent require provenance review
+docs/development-policy.md,10-13,J,Manual GPL source provenance and licensing exception review
+docs/development-policy.md,14-15,J,Manual ClashBar similarity and independent implementation review | MihomoApiClient
+docs/development-policy.md,16-19,E,MihomoProcessManager | MihomoApiClient | ArchitectureBoundaryTests | gap no explicit Mihomo source or native linkage ban check
+design-qa.md,1-5,J,Manual visual verdict scoped to WinUI panel with product and installer limitations
+design-qa.md,6-7,J,artifacts/continuous-refinement/final-ui-complete-316806db477747fe91235d2cd551cec2 | screenshot inspection record
+design-qa.md,8-8,E,geometry.json confirms 420 x 680 and both 8 pixel gaps | FlyoutPlacementTests
+design-qa.md,9-9,J,Historical capture attribution to f794f54 | gap no recorded screenshot to build attestation
+design-qa.md,10-10,E+J,MainWindow.SmokeTest.cs | connections-logs-checks.json | theme-unlock-checks.json | historical exit observation
+design-qa.md,11-11,E+J,RuleRowsTests | MainWindow.RulesSmoke.cs | rules-checks.json | manual transition timing and accepted screenshot assessment
+design-qa.md,12-12,E,MainWindow.ConfigurationSmoke.cs | subscription-validation-checks.json | SubscriptionImportInputTests
+design-qa.md,13-13,E+J,artifacts/continuous-refinement/final-visual-suite/core.trx 879 passed | integration.trx 68 passed | historical build warning counts lack logs in that directory
+design-qa.md,14-14,E+J,geometry.json | ArchitectureBoundaryTests | manual sample attribution | gap exhaustive production data provenance
+design-qa.md,15-18,J,Historical v3 contrast and expander size assessment
+design-qa.md,19-20,J,Historical v4 and v5 styling changes and visual acceptance
+design-qa.md,21-21,E+J,TrafficSampleBufferTests | ProxyPanelDataComparerTests | RuleRowsTests | ThemeApplicationStateTests | SubscriptionImportInputTests | manual density and visual iteration review
+design-qa.md,22-25,E+J,App.xaml | ProxyPage | gap exact typography and long label layout checks | manual font fallback review
+design-qa.md,26-26,E+J,App.xaml | MainWindow.ConfigurationSmoke.cs | NetworkDisableRecoveryTests | gap spacing assertions and visual continuity review
+design-qa.md,27-27,E+J,status-indicator-checks.json | ThemeApplicationStateTests | manual OS contrast and accent rendering
+design-qa.md,28-28,E+J,TrafficSampleBufferTests | traffic-history-checks.json | manual brand provenance
+design-qa.md,29-29,E+J,LocalizationResourceTests | subscription-validation-checks.json | manual Chinese terminology and translation quality
+design-qa.md,30-33,J,Manual Explorer delivery and mixed DPI transitions and focus and physical input and live proxy acceptance
+design-qa.md,34-34,J,Manual OS high contrast and screen reader acceptance
+design-qa.md,35-35,J,Historical scope exclusion for installer lifecycle and live network acceptance | InstallerLifecycleScriptTests

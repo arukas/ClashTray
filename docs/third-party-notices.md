@@ -42,4 +42,4 @@ This acknowledgment does not alter the MIT license of independently implemented 
 
 ## Project policy
 
-ClashTray itself does not add telemetry, analytics, account services, or advertisements. The local MetaCubeXD dashboard is a separately licensed, pinned third-party release payload; ClashTray does not fetch dashboard code at runtime. See [development-policy.md](development-policy.md) for the source-authorship and integration rules used by the project.
+ClashTray itself does not add telemetry, analytics, account services, or advertisements. The local MetaCubeXD dashboard is a separately licensed, pinned third-party release payload; ClashTray does not fetch dashboard code at runtime.

@@ -1,0 +1,532 @@
+file,lines,class,evidence
+docs/0.3.2/README.md,1-10,J,Release scope and historical platform baseline
+docs/0.3.2/README.md,11-11,R,Build-EXE.ps1 and ClashTray.iss retain self-contained variants and service SID
+docs/0.3.2/README.md,12-25,J,Earlier review counts and superseded boolean ownership diagnosis
+docs/0.3.2/README.md,26-27,E,Search operationLockHeld and run OperationAdmissionTests for lease release and nesting gaps
+docs/0.3.2/README.md,28-32,J,Former global lock reference counts
+docs/0.3.2/README.md,33-34,E,OperationAdmissionTests and RuntimeConcurrencyTests cover lane conflicts and drain timeouts
+docs/0.3.2/README.md,35-40,J,Historical runtime size and extraction sequence
+docs/0.3.2/README.md,41-41,E+J,API diff and coordinator tests possible but size threshold unspecified
+docs/0.3.2/README.md,42-46,J,Historical service logging deficit
+docs/0.3.2/README.md,47-48,E,ServiceFileLoggerTests for events ACL and bounded retention
+docs/0.3.2/README.md,49-53,J,Old smoke code size and exposure assessment
+docs/0.3.2/README.md,54-55,E,Check App csproj exclusions and inspect Release symbols plus Debug smoke run
+docs/0.3.2/README.md,56-60,J,Earlier blanket warning exemptions
+docs/0.3.2/README.md,61-62,E+J,Build with CA1031 enabled and review suppression rationales
+docs/0.3.2/README.md,63-76,J,Retired Mini version probes and manual elevated user VM matrix
+docs/0.3.2/README.md,77-81,J,Commit order and scope advice
+docs/0.3.2/README.md,82-82,E+J,ci.yml covers Release tests but lacks Debug and live machine attestation
+docs/0.3.2/README.md,83-89,J,Documentation workflow and closed probe decisions
+docs/0.3.2/README.md,90-96,R,OperationGate lease lanes reflected in OperationAdmissionTests
+docs/0.3.2/README.md,97-97,R,RuntimeLogCoordinator and ProxyOperationCoordinator illustrate extracted responsibilities
+docs/0.3.2/README.md,98-100,R,RollingFileLoggerProvider and App csproj exclusions and CA1031 settings
+docs/0.3.2/README.md,101-101,J,Removed Mini prerequisite script and historical probe
+docs/0.3.2/README.md,102-102,R,ClashTray.iss resolves service user SID
+docs/0.3.2/README.md,103-104,J,Extraction tradeoff and historical dependency estimates
+docs/p2-plan.md,1-11,J,Unapproved P2 priorities and deferred Wi-Fi scope
+docs/p2-plan.md,12-12,E+J,Recovery testable but confirmation clarity needs review
+docs/p2-plan.md,13-13,R,Directory.Build.props and App project identify existing stack
+docs/p2-plan.md,14-14,J,Slice and commit policy
+docs/p2-plan.md,15-15,E,Check feature defaults and outbound traffic with isolated fixtures
+docs/p2-plan.md,16-36,J,Candidate priorities and risks
+docs/p2-plan.md,37-39,E,NetworkSwitchPolicyEngineTests and NetworkSwitchEventPipelineTests plus RuntimeSubscriptionSwitchTests
+docs/p2-plan.md,40-40,E+J,Inspect reason redaction and review data minimization
+docs/p2-plan.md,41-47,E,NetworkSwitchRuntimeControllerTests and NetworkSwitchPolicyEngineTests cover override and fallback logic
+docs/p2-plan.md,48-54,E,EndpointProvisioningTests and EndpointStoreTests for CRUD and credential separation
+docs/p2-plan.md,55-55,J,Target visibility requires UI walkthrough
+docs/p2-plan.md,56-63,E,EndpointTransportFactoryTests and EndpointCommandPolicyTests and ErrorSanitizerTests cover transport and isolation
+docs/p2-plan.md,64-77,J,Unresolved portable and external core product choices
+docs/p2-plan.md,78-81,E,Gap for portable write trace and service path ACL matrix
+docs/p2-plan.md,82-82,E+J,Assert non-running state and review missing-core copy
+docs/p2-plan.md,83-83,E,Gap for cross-edition directory collision tests
+docs/p2-plan.md,84-88,J,Proposed ARM64 scope
+docs/p2-plan.md,89-90,E,Gap for ARM64 build matrix and asset hashes in x64 CI
+docs/p2-plan.md,91-95,J,Hardware acceptance and vendor support prerequisites
+docs/p2-plan.md,96-96,E,Gap for architecture specific manifest mismatch checks
+docs/p2-plan.md,97-106,J,Release readiness and deferred history feature
+docs/p2-plan.md,107-115,E,Missing history aggregation retention clock and corrupt-store fixtures
+docs/p2-plan.md,116-116,J,Accuracy disclosure needs review
+docs/p2-plan.md,117-121,J,Proposed hotkey scope
+docs/p2-plan.md,122-123,E,Gap for registration conflict and reset tests
+docs/p2-plan.md,124-124,J,IME and assistive technology compatibility walkthrough
+docs/p2-plan.md,125-130,E,Missing hotkey default registration failure and command routing tests
+docs/p2-plan.md,131-136,J,Language selection deferred
+docs/p2-plan.md,137-138,E,LocalizationResourceTests provide baseline but extra locales need parity checks
+docs/p2-plan.md,139-142,J,Visual truncation and readability inspection
+docs/p2-plan.md,143-144,E,Check language-only settings diff and literal user input preservation
+docs/p2-plan.md,145-150,E+J,Check defaults recovery and integration tests per feature and review least privilege
+docs/p2-plan.md,151-152,J,Windows install recovery and DPI matrix
+docs/p2-plan.md,153-160,J,Excluded scope
+docs/p2-plan.md,161-172,J,Open priority and product decisions
+docs/roadmap.md,1-4,J,Historical sequencing
+docs/roadmap.md,5-7,R,FlyoutPlacementTests and App tray implementation
+docs/roadmap.md,8-9,R,MihomoProcessManager and SystemProxyOwnershipPolicyTests reflect local operations
+docs/roadmap.md,10-11,R,PanelPageRefreshTests and ServicePipeClientTests reflect pages and IPC
+docs/roadmap.md,12-16,J,README and attribution review
+docs/roadmap.md,17-17,R,Build-EXE.ps1 and release.yml define installer variants and metadata
+docs/roadmap.md,18-18,R,ci.yml and release.yml contain build and test steps
+docs/roadmap.md,19-19,E,Use git check-ignore with representative secrets and generated files
+docs/roadmap.md,20-23,J,Clean Windows installation matrix
+docs/roadmap.md,24-25,E+J,RuntimeRecoveryTests and TunTransactionCoordinatorTests cover faults but sleep and adapters require Windows
+docs/roadmap.md,26-30,J,Visual and installer walkthrough and future channel priorities
+docs/core-status-fix-plan-2026-09-09.md,1-33,J,Historical 0.1.2 diagnosis and machine observations
+docs/core-status-fix-plan-2026-09-09.md,34-46,J,Superseded EOF reader analysis
+docs/core-status-fix-plan-2026-09-09.md,47-54,E,MetricRecordReaderTests and MihomoApiCompatibilityTests.Streaming cover framing limits and errors
+docs/core-status-fix-plan-2026-09-09.md,55-55,E,Check logs transport separately from REST reader
+docs/core-status-fix-plan-2026-09-09.md,56-62,J,Former startup blocking path
+docs/core-status-fix-plan-2026-09-09.md,63-69,E,RuntimeStateCoreTests preserve last values on metric failure plus check lease release
+docs/core-status-fix-plan-2026-09-09.md,70-78,J,Old service polling exit hypothesis
+docs/core-status-fix-plan-2026-09-09.md,79-85,E,RuntimeServicePollingReconciliationTests cover lost service and stale status plus check retry bounds
+docs/core-status-fix-plan-2026-09-09.md,86-92,J,Former cached Off mismatch
+docs/core-status-fix-plan-2026-09-09.md,93-96,E,RuntimeServiceReconciliationTests and TunTransactionCoordinatorTests for unconfirmed state
+docs/core-status-fix-plan-2026-09-09.md,97-97,E+J,IPC enum checks and paired package acceptance
+docs/core-status-fix-plan-2026-09-09.md,98-99,E,Verify read-only status and independent confirmed switches with service fakes
+docs/core-status-fix-plan-2026-09-09.md,100-111,E,ErrorSanitizerTests and RuntimeLogCoordinatorTests plus gap for full diagnostic field matrix
+docs/core-status-fix-plan-2026-09-09.md,112-121,E,MetricRecordReaderTests and MihomoApiCompatibilityTests.Streaming for isolated stream cases
+docs/core-status-fix-plan-2026-09-09.md,122-122,E,RuntimeStateCoreTests.MetricFailureKeepsLastValuesAndDoesNotStopConfirmedCore
+docs/core-status-fix-plan-2026-09-09.md,123-127,E,RuntimeServicePollingReconciliationTests and OperationAdmissionTests address previously open cases
+docs/core-status-fix-plan-2026-09-09.md,128-141,J,Live Windows timing reattach failure and network walkthrough
+docs/core-status-fix-plan-2026-09-09.md,142-145,E+J,ci.yml Release build and tests plus installer checksum and launch review
+docs/core-status-fix-plan-2026-09-09.md,146-148,J,Scope sequencing and reporting cautions
+docs/core-status-fix-plan-2026-09-09.md,149-150,E+J,Inject metric outages and review diagnostic usefulness
+docs/core-status-fix-plan-2026-09-09.md,151-157,R,MetricRecordReader and MihomoApiCompatibilityTests.Streaming reflect stream fix
+docs/core-status-fix-plan-2026-09-09.md,158-159,R,RuntimeDataRefreshCoordinator and runtime polling separate metrics and health
+docs/core-status-fix-plan-2026-09-09.md,160-162,R,ServiceRuntimeController and runtime tests reflect status and error handling
+docs/core-status-fix-plan-2026-09-09.md,163-163,J,Historical logo packaging change
+docs/core-status-fix-plan-2026-09-09.md,164-175,J,Historical build totals and package hash claims plus unrun field checks
+docs/design-optimization-prompt-2026-10-02.md,1-18,J,Historical implementation authorization and slice order
+docs/design-optimization-prompt-2026-10-02.md,19-19,E,SettingsRecoveryTests retain both failures
+docs/design-optimization-prompt-2026-10-02.md,20-20,E,ServiceRequestRecoveryTests verify lost responses and instance changes
+docs/design-optimization-prompt-2026-10-02.md,21-21,E+J,ArchitectureBoundaryTests and RuntimeConcurrencyTests plus ownership review
+docs/design-optimization-prompt-2026-10-02.md,22-22,E,RuntimeConfigBuilderYamlCorpusTests and RuntimeConfigTemporaryFileTests
+docs/design-optimization-prompt-2026-10-02.md,23-23,E+J,SettingsEditModelTests and PageCommandRunnerTests plus accessibility review
+docs/design-optimization-prompt-2026-10-02.md,24-24,E,TestDirectoryCleanupTests and Test-SecurityCapabilities.ps1
+docs/design-optimization-prompt-2026-10-02.md,25-26,E+J,Build and regression commands repeatable but test-first ordering needs history
+docs/design-optimization-prompt-2026-10-02.md,27-28,E,ci.yml runs Release suites and official core and coverage gates
+docs/design-optimization-prompt-2026-10-02.md,29-30,J,Results log and documentation handoff
+docs/design-optimization-prompt-2026-10-02.md,31-32,E+J,Check controller binding and dependency diffs plus scope review
+docs/design-optimization-prompt-2026-10-02.md,33-37,J,Escalation rules and delivery format
+docs/design-optimization-vibe-2026-10-02.md,1-22,J,Baseline objectives reading order and working tree precautions
+docs/design-optimization-vibe-2026-10-02.md,23-37,J,Historical failures and diagnosis limits require fresh run evidence
+docs/design-optimization-vibe-2026-10-02.md,38-43,E,ArchitectureBoundaryTests and RuntimeBindingValidationTests and SystemProxyOwnershipPolicyTests
+docs/design-optimization-vibe-2026-10-02.md,44-47,J,Refactoring scope and authorization limits
+docs/design-optimization-vibe-2026-10-02.md,48-55,R,Runtime settings and network entry points and existing test locations
+docs/design-optimization-vibe-2026-10-02.md,56-58,J,Superseded silent rollback diagnosis
+docs/design-optimization-vibe-2026-10-02.md,59-67,E,SettingsRecoveryTests inject double faults and restart recovery and check confirmed state
+docs/design-optimization-vibe-2026-10-02.md,68-71,R,ServicePipeClient and ServiceCommandHost IPC entry points
+docs/design-optimization-vibe-2026-10-02.md,72-74,J,Prior request identity gap
+docs/design-optimization-vibe-2026-10-02.md,75-77,E,ServicePipeClientTests for stable logical request identity
+docs/design-optimization-vibe-2026-10-02.md,78-78,J,Protocol choice rationale
+docs/design-optimization-vibe-2026-10-02.md,79-84,E,ServiceRequestLedgerTests and ServiceRequestRecoveryTests for duplicate expiry and dropped response cases
+docs/design-optimization-vibe-2026-10-02.md,85-88,R,Runtime partials and service controller entry points
+docs/design-optimization-vibe-2026-10-02.md,89-93,J,Coupling assessment and proposed order
+docs/design-optimization-vibe-2026-10-02.md,94-98,E+J,ArchitectureBoundaryTests plus manual review of dependency direction and ownership
+docs/design-optimization-vibe-2026-10-02.md,99-100,E,RuntimeConcurrencyTests and ArchitectureBoundaryTests check stale commits and isolation
+docs/design-optimization-vibe-2026-10-02.md,101-102,E+J,ShutdownCoordinatorTests and CoreLifecycleCoordinatorTests plus ownership documentation review
+docs/design-optimization-vibe-2026-10-02.md,103-106,R,RuntimeConfigBuilder and MihomoListenerPlanAnalyzer entry points
+docs/design-optimization-vibe-2026-10-02.md,107-109,J,Previous parser duplication assessment
+docs/design-optimization-vibe-2026-10-02.md,110-115,E,RuntimeConfigBuilderYamlCorpusTests and RuntimeConfigBuilderResourceTests for syntax and limits
+docs/design-optimization-vibe-2026-10-02.md,116-116,J,Dependency license and design review
+docs/design-optimization-vibe-2026-10-02.md,117-119,E,Test-OfficialMihomo.ps1 and RuntimeConfigTemporaryFileTests plus listener analyzer cases
+docs/design-optimization-vibe-2026-10-02.md,120-123,R,SettingsPage and AppSettingsPatch entry points
+docs/design-optimization-vibe-2026-10-02.md,124-130,E,SettingsEditModelTests and PageCommandRunnerTests cover drafts validation and command outcomes
+docs/design-optimization-vibe-2026-10-02.md,131-133,E+J,LocalizationResourceTests and SettingsEditModelTests plus focus and accessibility walkthrough
+docs/design-optimization-vibe-2026-10-02.md,134-137,R,CoreUpdaterTests and TestDirectoryCleanup fixture locations
+docs/design-optimization-vibe-2026-10-02.md,138-141,J,Historical failure attribution requires environment investigation
+docs/design-optimization-vibe-2026-10-02.md,142-148,E,TestDirectoryCleanupTests plus Test-SecurityCapabilities.ps1 and Test-OfficialMihomo.ps1
+docs/design-optimization-vibe-2026-10-02.md,149-152,J,Suggested implementation order
+docs/design-optimization-vibe-2026-10-02.md,153-159,E,ci.yml restores and builds Release x64
+docs/design-optimization-vibe-2026-10-02.md,160-170,E,Check fresh TRX and Cobertura outputs with Test-CoverageGate.ps1 and Test-OfficialMihomo.ps1
+docs/design-optimization-vibe-2026-10-02.md,171-178,J,Isolated Windows acceptance and delivery records
+docs/design-optimization-vibe-2026-10-02.md,179-180,E+J,Recovery and YAML regression suites plus ownership and usability review
+docs/0.3.0/README.md,1-32,J,Frozen release scope document hierarchy and navigation
+docs/0.3.0/README.md,33-37,R,NetworkRuleSettingsSection.xaml.cs gates OpenNetworkPermissionButton on PermissionRequired
+docs/0.3.0/README.md,38-38,R,RemoteEndpointTransportTests use loopback HTTPS and WSS
+docs/0.3.0/README.md,39-39,R,SystemProxyOwnershipPolicyTests reflect ownership comparison
+docs/0.3.0/README.md,40-41,R,RemoteControllerRefreshCoordinator and endpoint session errors
+docs/0.3.0/README.md,42-42,R,RemoteEndpointTransportTests exercise live handshake
+docs/0.3.0/README.md,43-43,J,Historical pinned binary run requires matching artifacts
+docs/0.3.0/README.md,44-44,J,Historical managed core lifecycle run with TUN disabled
+docs/0.3.0/README.md,45-45,R,ArchitectureBoundaryTests exclude production monitoring sources
+docs/0.3.0/README.md,46-72,J,Unclosed platform acceptance and historical inclusion decisions
+docs/0.3.0/README.md,73-77,E+J,RuntimeRecoveryTests plus real upgrade regression walkthrough
+docs/0.3.0/README.md,78-79,E,ConfigurationSwitchCoordinatorTests and ArchitectureBoundaryTests
+docs/0.3.0/README.md,80-82,E,EndpointCommandPolicyTests and RemoteEndpointTransportTests plus secret scan
+docs/0.3.0/README.md,83-83,E,SettingsStoreTests plus gap for full 0.2.0 migration fixture
+docs/0.3.0/README.md,84-86,J,Retired Mini and manual Windows matrix
+docs/0.3.0/README.md,87-96,J,Priorities and future SSID policy
+docs/0.3.0/README.md,97-99,E,EndpointDescriptorValidatorTests and EndpointCommandPolicyTests and RemoteEndpointTransportTests
+docs/0.3.0/README.md,100-103,J,Language and packaging scope and schedule cuts
+docs/0.3.0/README.md,104-115,J,Planning glossary including deferred override terminology
+docs/0.3.0/README.md,116-127,J,Change approval and documentation rules
+docs/0.3.0/agent-vibe.md,1-15,J,Historical authorization scope and upgrade objective
+docs/0.3.0/agent-vibe.md,16-18,E+J,ConfigurationSwitchCoordinatorTests and EndpointCommandPolicyTests plus translation review
+docs/0.3.0/agent-vibe.md,19-40,J,Quality goals reading sequence and authority order
+docs/0.3.0/agent-vibe.md,41-47,E,EndpointCommandPolicyTests reject even over-reported capabilities
+docs/0.3.0/agent-vibe.md,48-50,E,ErrorSanitizerTests and RemoteEndpointTransportTests for redaction and shared transport
+docs/0.3.0/agent-vibe.md,51-53,E,ArchitectureBoundaryTests and ConfigurationSwitchCoordinatorTests plus confirmed state assertions
+docs/0.3.0/agent-vibe.md,54-56,J,Rewrite scope and scheduling constraints
+docs/0.3.0/agent-vibe.md,57-57,E,Inspect tracked files for credentials private keys and logs
+docs/0.3.0/agent-vibe.md,58-67,J,Authorization and slice development method
+docs/0.3.0/agent-vibe.md,68-69,E+J,ci.yml test suites plus physical Windows verification
+docs/0.3.0/agent-vibe.md,70-79,J,Diff hygiene documentation and workspace preparation
+docs/0.3.0/agent-vibe.md,80-81,E,Rebuild and rerun suites since old 101 total is stale
+docs/0.3.0/agent-vibe.md,82-86,J,Protect local edits and explain baseline
+docs/0.3.0/agent-vibe.md,87-91,E,ReleaseMetadataPropertyTests and SettingsStoreTests for version and storage checks
+docs/0.3.0/agent-vibe.md,92-95,E,LocalizationResourceTests check keys and UIDs plus gap for placeholder parity and language side effects
+docs/0.3.0/agent-vibe.md,96-97,E+J,Inspect packaged PRI and run localized Windows smoke
+docs/0.3.0/agent-vibe.md,98-106,R,RuntimeSnapshotAdapter and AppSnapshotComposer combine device and controller data
+docs/0.3.0/agent-vibe.md,107-112,E,EndpointCommandPolicyTests and RuntimeEndpointCommandTargetTests check command identity and isolation
+docs/0.3.0/agent-vibe.md,113-121,E,ConfigurationSwitchCoordinatorTests cover candidate validation and journaling
+docs/0.3.0/agent-vibe.md,122-131,E,RuntimeSubscriptionSwitchTests and ConfigurationStartupRecoveryTests for rollback and interrupted commits
+docs/0.3.0/agent-vibe.md,132-135,E,ArchitectureBoundaryTests reject production network monitoring sources
+docs/0.3.0/agent-vibe.md,136-137,J,Future SSID acceptance evidence deferred
+docs/0.3.0/agent-vibe.md,138-150,E,EndpointTransportFactoryTests and EndpointSessionManagerTests check transport and generation
+docs/0.3.0/agent-vibe.md,151-157,E,EndpointStoreTests and EndpointSessionManagerTests plus check backoff schedule
+docs/0.3.0/agent-vibe.md,158-164,E,RemoteEndpointTransportTests and EndpointRemovalCoordinatorTests with gap for full paired negative TLS matrix
+docs/0.3.0/agent-vibe.md,165-168,J,Persistent target and warning visibility review
+docs/0.3.0/agent-vibe.md,169-170,E,RuntimeEndpointCommandTargetTests and RuntimeEndpointTests.RemoteSnapshots
+docs/0.3.0/agent-vibe.md,171-171,J,Narrator keyboard DPI and layout walkthrough
+docs/0.3.0/agent-vibe.md,172-172,E,Stress bounded lists and logs with ControllerListSummaryTests and RuntimeLogCoordinatorTests
+docs/0.3.0/agent-vibe.md,173-177,J,Mini retired and upgrade and release signoff manual
+docs/0.3.0/agent-vibe.md,178-205,J,Decision prompts and preferred coding patterns
+docs/0.3.0/agent-vibe.md,206-215,E+J,Check certificate callbacks and async void usage and review responsibility boundaries
+docs/0.3.0/agent-vibe.md,216-227,E,ci.yml covers Release restore build and tests with separate Debug run needed
+docs/0.3.0/agent-vibe.md,228-230,J,Obsolete three-installer workflow
+docs/0.3.0/agent-vibe.md,231-243,J,Per-slice evidence reporting format
+docs/0.3.0/agent-vibe.md,244-254,J,Escalation and consent rules
+docs/0.3.0/agent-vibe.md,255-271,J,Schedule cuts and historical upgrade scenario
+docs/0.3.0/agent-vibe.md,272-274,E,SettingsStoreTests and ArchitectureBoundaryTests for defaults and excluded monitoring
+docs/0.3.0/agent-vibe.md,275-278,E+J,EndpointCommandPolicyTests and LocalizationResourceTests plus sleep and crash walkthrough
+docs/0.3.0/agent-vibe.md,279-281,J,Three-package release target retired
+docs/0.3.0/product-requirements.md,1-21,J,Version scope historical motivation and goals
+docs/0.3.0/product-requirements.md,22-26,E+J,EndpointProvisioningTests and RuntimeSubscriptionSwitchTests plus clarity and translation review
+docs/0.3.0/product-requirements.md,27-34,E,AppSnapshotComposerTests and ConfigurationSwitchCoordinatorTests and RemoteEndpointTransportTests plus migration fixture gap
+docs/0.3.0/product-requirements.md,35-43,J,Deferred discovery synchronization and SSID scope
+docs/0.3.0/product-requirements.md,44-46,E,EndpointCommandPolicyTests deny privileged remote commands
+docs/0.3.0/product-requirements.md,47-48,J,Excluded platforms and multi-target scope
+docs/0.3.0/product-requirements.md,49-49,E,EndpointTransportFactoryTests plus check for global trust changes
+docs/0.3.0/product-requirements.md,50-68,J,User scenarios and target selector intent
+docs/0.3.0/product-requirements.md,69-71,E+J,Assert local-first ordering and review warning prominence
+docs/0.3.0/product-requirements.md,72-73,E,RuntimeEndpointCommandTargetTests plus gap for tray command wiring
+docs/0.3.0/product-requirements.md,74-79,E+J,Verify confirmed switches and review rollback feedback
+docs/0.3.0/product-requirements.md,80-80,E,RuntimeEndpointTests.RemoteSnapshots for stale data and timestamps
+docs/0.3.0/product-requirements.md,81-91,E,ReleaseMetadataPropertyTests and SettingsStoreTests plus legacy upgrade fixture gap
+docs/0.3.0/product-requirements.md,92-96,E,LocalizationResourceTests and AppSettingsPatchTests plus literal input preservation checks
+docs/0.3.0/product-requirements.md,97-97,J,Retired Mini resource parity target
+docs/0.3.0/product-requirements.md,98-105,E,ConfigurationSwitchCoordinatorTests and RuntimeSubscriptionSwitchTests for serialized preflight
+docs/0.3.0/product-requirements.md,106-112,E,ConfigurationSwitchCoordinatorTests verify commit rollback and no-op plus check result metadata
+docs/0.3.0/product-requirements.md,113-119,J,NET requirements reserved for future release
+docs/0.3.0/product-requirements.md,120-125,E+J,NetworkRuleStoreTests cover rule data but live consent and SSID acquisition deferred
+docs/0.3.0/product-requirements.md,126-134,E+J,NetworkSwitchEventPipelineTests and NetworkSwitchPolicyEngineTests cover synthetic inputs only
+docs/0.3.0/product-requirements.md,135-143,E,EndpointProvisioningTests and EndpointUriNormalizerTests for metadata and origin validation
+docs/0.3.0/product-requirements.md,144-147,E,EndpointStoreTests and RemoteEndpointTransportTests plus assert test connection is read-only
+docs/0.3.0/product-requirements.md,148-150,E,EndpointTransportFactoryTests and EndpointSessionManagerTests for parity and session turnover
+docs/0.3.0/product-requirements.md,151-154,E,EndpointCommandPolicyTests and RuntimeEndpointCommandTargetTests deny remote local effects
+docs/0.3.0/product-requirements.md,155-157,E,EndpointRemovalCoordinatorTests and EndpointCatalogTests plus untrusted display input cases
+docs/0.3.0/product-requirements.md,158-175,E,Enumerate command matrix with EndpointCapabilityPolicyTests and EndpointCommandPolicyTests plus UI parity gap
+docs/0.3.0/product-requirements.md,176-193,J,Reserved SSID state vocabulary with no production monitoring
+docs/0.3.0/product-requirements.md,194-206,R,EndpointSessionManager and EndpointSessionSnapshotFactory represent controller state and errors
+docs/0.3.0/product-requirements.md,207-210,E,EndpointStoreTests for per-user persistence
+docs/0.3.0/product-requirements.md,211-211,J,Future SSID protection requirement
+docs/0.3.0/product-requirements.md,212-216,E,EndpointMetadataTrustTests and ErrorSanitizerTests plus gap for outbound telemetry audit
+docs/0.3.0/product-requirements.md,217-225,E,EndpointCommandPolicyTests and EndpointTransportFactoryTests and RuntimeBindingValidationTests
+docs/0.3.0/product-requirements.md,226-231,E,EndpointProvisioningRecoveryTests and SystemProxyRecoveryTests for bounded recovery
+docs/0.3.0/product-requirements.md,232-232,E+J,Simulate disconnects and verify live sleep and adapter changes separately
+docs/0.3.0/product-requirements.md,233-239,E,ControllerListSummaryTests and SnapshotPublishThrottleTests plus gap for UI thread profiling
+docs/0.3.0/product-requirements.md,240-246,J,Keyboard contrast and bilingual long-name layout review
+docs/0.3.0/product-requirements.md,247-252,J,Platform scope and obsolete Mini support
+docs/0.3.0/product-requirements.md,253-259,E+J,Check upgrade defaults and confirm installed behavior
+docs/0.3.0/product-requirements.md,260-264,E,ConfigurationSwitchCoordinatorTests and RuntimeSubscriptionSwitchTests cover commit and rollback paths
+docs/0.3.0/product-requirements.md,265-268,J,Explicitly deferred Wi-Fi scenarios
+docs/0.3.0/product-requirements.md,269-271,E,EndpointDescriptorValidatorTests and RemoteEndpointTransportTests plus gap for paired hostname negatives
+docs/0.3.0/product-requirements.md,272-275,E,EndpointCommandPolicyTests and EndpointSessionManagerTests and EndpointRemovalCoordinatorTests
+docs/0.3.0/product-requirements.md,276-276,E+J,Check settings diff and inspect restart prompt
+docs/0.3.0/product-requirements.md,277-282,J,Release completeness review against requirement IDs
+docs/0.3.0/product-requirements.md,283-285,E,EndpointCommandPolicyTests and ConfigurationSwitchCoordinatorTests plus incomplete live TLS matrix
+docs/0.3.0/product-requirements.md,286-287,J,Historical installer matrix and release blocker review
+docs/0.3.0/technical-design.md,1-14,J,Release scope and architectural intent
+docs/0.3.0/technical-design.md,15-19,E,RuntimeEndpointCommandTargetTests and RemoteEndpointTransportTests plus gap for full legacy upgrade
+docs/0.3.0/technical-design.md,20-21,J,Incremental refactor preference
+docs/0.3.0/technical-design.md,22-33,R,Project boundaries reflected by ArchitectureBoundaryTests and ServiceArchitectureTests
+docs/0.3.0/technical-design.md,34-46,J,Historical coupling inventory and proposed remedies
+docs/0.3.0/technical-design.md,47-79,J,Target architecture diagram predates current project split
+docs/0.3.0/technical-design.md,80-80,E,ArchitectureBoundaryTests exclude production network sources
+docs/0.3.0/technical-design.md,81-88,E,ArchitectureBoundaryTests and ServiceArchitectureTests plus EndpointCommandPolicyTests
+docs/0.3.0/technical-design.md,89-101,R,Endpoint contracts and EndpointSessionManager model identity and generation
+docs/0.3.0/technical-design.md,102-103,E,Assert distinct configuration and endpoint IDs across selection
+docs/0.3.0/technical-design.md,104-131,R,RuntimeSnapshotAdapter and AppSnapshotComposer project local and controller facts
+docs/0.3.0/technical-design.md,132-132,J,Transitional adapter migration advice
+docs/0.3.0/technical-design.md,133-158,R,EndpointCommandPolicy maps commands to controller and local capabilities
+docs/0.3.0/technical-design.md,159-160,E,EndpointCommandPolicyTests reject remote local commands despite advertised capabilities
+docs/0.3.0/technical-design.md,161-176,R,LocalDeviceCoordinator and ConfigurationSwitchCoordinator and endpoint components
+docs/0.3.0/technical-design.md,177-179,R,NetworkRuleStore and NetworkSwitchPolicyEngine exist behind isolated source boundary
+docs/0.3.0/technical-design.md,180-180,J,Windows source deferred
+docs/0.3.0/technical-design.md,181-182,R,AppSnapshotComposer and App resource loading
+docs/0.3.0/technical-design.md,183-184,J,Future permission design
+docs/0.3.0/technical-design.md,185-196,R,ConfigurationSwitchCoordinator request and source fields
+docs/0.3.0/technical-design.md,197-198,E,Trace manual and subscription calls with RuntimeSubscriptionSwitchTests
+docs/0.3.0/technical-design.md,199-214,R,ConfigurationSwitchJournal records durable switch checkpoints
+docs/0.3.0/technical-design.md,215-216,E,Scan serialized journal for credentials and private fields
+docs/0.3.0/technical-design.md,217-247,R,ConfigurationSwitchCoordinatorTests illustrate validation apply and commit branches
+docs/0.3.0/technical-design.md,248-255,E,ConfigurationSwitchCoordinatorTests for no-op preflight and stopped selection
+docs/0.3.0/technical-design.md,256-263,E,RuntimeSubscriptionSwitchTests and RuntimeBindingValidationTests plus check no early selected ID
+docs/0.3.0/technical-design.md,264-272,E,ConfigurationSwitchCoordinatorTests inject failure and preserve failed rollback journal
+docs/0.3.0/technical-design.md,273-284,E,ConfigurationStartupRecoveryTests and StartupRecoveryAdmissionTests for recovery before new work
+docs/0.3.0/technical-design.md,285-302,J,Deferred Windows network collection and interface identity design
+docs/0.3.0/technical-design.md,303-313,E+J,NetworkRuleStoreTests exercise isolated rules only and production integration deferred
+docs/0.3.0/technical-design.md,314-324,E,NetworkSwitchPolicyEngineTests exercise decision precedence on synthetic contexts
+docs/0.3.0/technical-design.md,325-341,E,NetworkSwitchEventPipelineTests for debounce latest-only queue and cooldown
+docs/0.3.0/technical-design.md,342-348,E,NetworkSwitchRuntimeControllerTests for manual override and resume logic
+docs/0.3.0/technical-design.md,349-363,E,EndpointUriNormalizerTests check origin path scheme and normalization
+docs/0.3.0/technical-design.md,364-377,R,EndpointStore persists endpoint metadata and credential references
+docs/0.3.0/technical-design.md,378-381,E,EndpointStoreTests and EndpointProvisioningTests check protected storage and certificate handling
+docs/0.3.0/technical-design.md,382-394,R,EndpointTransportFactory centralizes HTTP and WebSocket construction
+docs/0.3.0/technical-design.md,395-402,E,RemoteEndpointTransportTests verify common authorization and wrong CA on REST with WSS negative gap
+docs/0.3.0/technical-design.md,403-417,E,EndpointSessionManagerTests and EndpointHandshakeValidatorTests plus verify jitter and inactivity bounds
+docs/0.3.0/technical-design.md,418-429,R,Target commands carry generation while LocalDeviceCoordinator handles local operations
+docs/0.3.0/technical-design.md,430-431,E,EndpointCommandPolicyTests and RuntimeEndpointCommandTargetTests enforce separation
+docs/0.3.0/technical-design.md,432-442,R,App Strings resources and XAML UIDs reflected in LocalizationResourceTests
+docs/0.3.0/technical-design.md,443-444,E,Check literal controller text survives localization
+docs/0.3.0/technical-design.md,445-451,E+J,Test startup language fallback and inspect restart behavior on Windows
+docs/0.3.0/technical-design.md,452-461,E,LocalizationResourceTests cover key sets values and UIDs with placeholder parity gap
+docs/0.3.0/technical-design.md,462-463,E,Inspect published PRI for locales outside source resource tests
+docs/0.3.0/technical-design.md,464-473,R,Directory.Build.props and Build-EXE.ps1 and release.yml supply version metadata
+docs/0.3.0/technical-design.md,474-475,E,ReleaseMetadataPropertyTests compare refs checksums and installer metadata
+docs/0.3.0/technical-design.md,476-490,J,Suggested paths and isolation table includes deferred network storage
+docs/0.3.0/technical-design.md,491-495,E,Check AppPaths usage and serialized DTO dependency boundaries
+docs/0.3.0/technical-design.md,496-505,E,AtomicFileTests and SettingsStoreTests for replacement and invalid inputs
+docs/0.3.0/technical-design.md,506-515,E,SettingsStoreTests plus gap for complete offline 0.2.0 migration matrix
+docs/0.3.0/technical-design.md,516-521,J,Single global lock design superseded by OperationGate lanes
+docs/0.3.0/technical-design.md,522-522,E,NetworkSwitchEventPipelineTests for bounded event queue
+docs/0.3.0/technical-design.md,523-527,E,EndpointSessionManagerTests plus inject delays to compare each timeout budget
+docs/0.3.0/technical-design.md,528-536,E,EndpointDescriptorValidatorTests and RuntimeLogCoordinatorTests plus boundary fixtures for exact size caps
+docs/0.3.0/technical-design.md,537-555,J,Proposed error taxonomy includes reserved network codes
+docs/0.3.0/technical-design.md,556-566,E,ErrorSanitizerTests plus scan diagnostics for identifiers and certificate paths
+docs/0.3.0/technical-design.md,567-583,J,Incremental extraction and sequencing advice
+docs/0.3.0/technical-design.md,584-637,J,Illustrative file tree differs from current project layout
+docs/0.3.0/technical-design.md,638-646,E+J,ArchitectureBoundaryTests and ServiceArchitectureTests plus trust boundary review
+docs/0.3.0/technical-design.md,647-654,J,External design references
+docs/0.3.0/delivery-plan.md,1-26,J,Frozen scope and proposed release sequence
+docs/0.3.0/delivery-plan.md,27-32,J,Dated three-edition baseline includes retired Mini
+docs/0.3.0/delivery-plan.md,33-33,R,RuntimeBindingValidationTests reflect local controller binding
+docs/0.3.0/delivery-plan.md,34-43,J,Historical runtime layout and test totals
+docs/0.3.0/delivery-plan.md,44-67,J,Proposed milestone dependency graph
+docs/0.3.0/delivery-plan.md,68-77,J,M0 estimate and baseline records
+docs/0.3.0/delivery-plan.md,78-86,E,CoreLifecycleCoordinatorTests and SettingsStoreTests and ErrorSanitizerTests plus stale test count
+docs/0.3.0/delivery-plan.md,87-87,E+J,LocalizationResourceTests plus packaged resource walkthrough
+docs/0.3.0/delivery-plan.md,88-89,E,ReleaseMetadataPropertyTests plus gap for full legacy settings fixture
+docs/0.3.0/delivery-plan.md,90-97,J,M1 schedule and artifact
+docs/0.3.0/delivery-plan.md,98-101,R,LocalDeviceCoordinator and RuntimeSnapshotAdapter reflect local versus session split
+docs/0.3.0/delivery-plan.md,102-112,E,EndpointCommandPolicyTests and ConfigurationSwitchCoordinatorTests and RuntimeRecoveryTests
+docs/0.3.0/delivery-plan.md,113-113,J,Local UI regression review
+docs/0.3.0/delivery-plan.md,114-120,J,M2 deferred including live permission scenarios
+docs/0.3.0/delivery-plan.md,121-127,J,M3 estimate and artifact
+docs/0.3.0/delivery-plan.md,128-132,E,EndpointStoreTests and EndpointTransportFactoryTests and EndpointSessionManagerTests
+docs/0.3.0/delivery-plan.md,133-133,J,Target editor visibility review
+docs/0.3.0/delivery-plan.md,134-138,E,EndpointCommandPolicyTests and ErrorSanitizerTests
+docs/0.3.0/delivery-plan.md,139-140,E,RemoteEndpointTransportTests cover shared auth and wrong REST CA with incomplete paired negatives
+docs/0.3.0/delivery-plan.md,141-144,E+J,RuntimeEndpointCommandTargetTests and EndpointRemovalCoordinatorTests plus offline tray walkthrough
+docs/0.3.0/delivery-plan.md,145-152,J,M4 schedule and scope
+docs/0.3.0/delivery-plan.md,153-154,E,Test-OfficialMihomo.ps1 and RemoteEndpointTransportTests plus stress fixture gap
+docs/0.3.0/delivery-plan.md,155-155,J,Accessibility and DPI walkthrough
+docs/0.3.0/delivery-plan.md,156-156,E,EndpointProvisioningRecoveryTests and AtomicFileTests for fault injection
+docs/0.3.0/delivery-plan.md,157-158,J,Documentation and privileged call site review
+docs/0.3.0/delivery-plan.md,159-165,E+J,LocalizationResourceTests and endpoint policy checks plus call tracing and UI thread review
+docs/0.3.0/delivery-plan.md,166-166,J,Daily usage observation
+docs/0.3.0/delivery-plan.md,167-175,J,M5 release schedule and Windows acceptance
+docs/0.3.0/delivery-plan.md,176-176,E+J,ReleaseMetadataPropertyTests for active editions only as Mini retired
+docs/0.3.0/delivery-plan.md,177-184,J,Upgrade review and RC freeze and blocker signoff
+docs/0.3.0/delivery-plan.md,185-185,E+J,Compare release.yml hashes and refs with obsolete Mini exception
+docs/0.3.0/delivery-plan.md,186-187,J,Candidate observation period
+docs/0.3.0/delivery-plan.md,188-210,J,Historical work item mapping and merge labeling convention
+docs/0.3.0/delivery-plan.md,211-217,J,Network policy cases deferred for this release
+docs/0.3.0/delivery-plan.md,218-222,E,EndpointUriNormalizerTests and EndpointCommandPolicyTests and ConfigurationSwitchCoordinatorTests
+docs/0.3.0/delivery-plan.md,223-226,E,EndpointStoreTests and SettingsStoreTests and LocalizationResourceTests and ReleaseMetadataPropertyTests
+docs/0.3.0/delivery-plan.md,227-233,E,Test-OfficialMihomo.ps1 and RemoteEndpointTransportTests use controlled fixtures
+docs/0.3.0/delivery-plan.md,234-234,J,Future network fixture plan
+docs/0.3.0/delivery-plan.md,235-242,E,RuntimeRecoveryTests and RuntimeSubscriptionSwitchTests and SystemProxyTransactionRecoveryTests
+docs/0.3.0/delivery-plan.md,243-247,E,RemoteEndpointTransportTests and EndpointSessionManagerTests plus gap for fragmented WSS failure matrix
+docs/0.3.0/delivery-plan.md,248-262,J,Explicit manual Windows installation networking and accessibility evidence
+docs/0.3.0/delivery-plan.md,263-269,E,ConfigurationStoreTests and RuntimeRecoveryTests and RuntimeStateCoreTests cover isolated errors
+docs/0.3.0/delivery-plan.md,270-271,J,Live process and service restart checks
+docs/0.3.0/delivery-plan.md,272-273,E,SystemProxyOwnershipPolicyTests and TunTransactionCoordinatorTests
+docs/0.3.0/delivery-plan.md,274-277,J,Sleep Explorer and installer acceptance
+docs/0.3.0/delivery-plan.md,278-286,E,ci.yml runs restore Release suites and coverage with no dedicated format or secret scan step
+docs/0.3.0/delivery-plan.md,287-292,E+J,ReleaseMetadataPropertyTests and release.yml cover active editions only
+docs/0.3.0/delivery-plan.md,293-295,J,Clean VM upgrade and OS matrix
+docs/0.3.0/delivery-plan.md,296-299,E+J,Compiler warnings measurable but suppression and test adequacy require review
+docs/0.3.0/delivery-plan.md,300-301,E,ArchitectureBoundaryTests and TestDirectoryCleanupTests plus inspect fixture credentials and egress
+docs/0.3.0/delivery-plan.md,302-308,J,Scope traceability and combined field signoff
+docs/0.3.0/delivery-plan.md,309-310,E,ConfigurationSwitchCoordinatorTests and ArchitectureBoundaryTests check rollback and monitoring exclusion
+docs/0.3.0/delivery-plan.md,311-314,E,EndpointCommandPolicyTests and RemoteEndpointTransportTests plus backup scan and migration fixture gaps
+docs/0.3.0/delivery-plan.md,315-316,E+J,LocalizationResourceTests and bounded load cases plus obsolete Mini and live layout review
+docs/0.3.0/delivery-plan.md,317-317,J,Platform matrix
+docs/0.3.0/delivery-plan.md,318-318,E+J,ReleaseMetadataPropertyTests apply only to surviving variants
+docs/0.3.0/delivery-plan.md,319-326,J,Documentation review and stop-release policy
+docs/0.3.0/delivery-plan.md,327-329,E,EndpointCommandPolicyTests and RuntimeRecoveryTests plus restart loop count assertions
+docs/0.3.0/delivery-plan.md,330-330,J,Future permission blocker
+docs/0.3.0/delivery-plan.md,331-336,E,ErrorSanitizerTests and EndpointSessionManagerTests plus paired TLS and upgrade checks
+docs/0.3.0/delivery-plan.md,337-339,J,Retired Mini and unexplained network incident review
+docs/0.3.0/delivery-plan.md,340-354,J,Qualitative risk register and mitigation estimates
+docs/0.3.0/delivery-plan.md,355-366,J,Schedule assumptions and fallback scope cuts
+docs/0.3.0/delivery-plan.md,367-372,J,Release freeze and installed upgrade procedure
+docs/0.3.0/delivery-plan.md,373-374,E,Check backup secret scan and archived installer checksum
+docs/0.3.0/delivery-plan.md,375-378,J,Release notes and rollback sequence
+docs/0.3.0/delivery-plan.md,379-379,E,Test older reader isolation against new data files
+docs/0.3.0/delivery-plan.md,380-381,J,Manual target selection and uninstall workflow
+docs/0.3.0/delivery-plan.md,382-383,E,Gap for downgrade fixture preserving unknown settings and protected credentials
+docs/0.3.0/delivery-plan.md,384-394,J,Post-release policy and readiness definition
+docs/0.3.0/delivery-plan.md,395-396,E+J,CI suites plus requirement traceability and real installation evidence
+docs/0.3.0/delivery-plan.md,397-398,E,RuntimeRecoveryTests and AtomicFileTests and ConfigurationStoreTests
+docs/0.3.0/delivery-plan.md,399-400,J,Historical platform parity and documentation review
+docs/0.3.0/delivery-plan.md,401-401,E,Inspect git status and scan generated files and private material
+docs/0.3.0/delivery-plan.md,402-402,J,Final blocker and observation signoff
+docs/operation-state-concurrency-remediation-agent-vibe-2026-09-18.md,1-23,J,Historical authorization constraints baseline and execution method
+docs/operation-state-concurrency-remediation-agent-vibe-2026-09-18.md,24-35,J,Prior diagnosis and unproven deadlock hypothesis
+docs/operation-state-concurrency-remediation-agent-vibe-2026-09-18.md,36-64,J,Live TUN exclusion and manual test eligibility review
+docs/operation-state-concurrency-remediation-agent-vibe-2026-09-18.md,65-100,J,Required reading and decision precedence
+docs/operation-state-concurrency-remediation-agent-vibe-2026-09-18.md,101-119,E,Repeat git status and source search plus isolated solution build and test commands
+docs/operation-state-concurrency-remediation-agent-vibe-2026-09-18.md,120-128,J,Worktree protection failure attribution and integration run restrictions
+docs/operation-state-concurrency-remediation-agent-vibe-2026-09-18.md,129-152,J,Historical stale proxy restart trace and obsolete source offsets
+docs/operation-state-concurrency-remediation-agent-vibe-2026-09-18.md,153-170,J,Pre-recovery IPC timeout and duplicate startup diagnosis
+docs/operation-state-concurrency-remediation-agent-vibe-2026-09-18.md,171-189,J,Prior Busy cleanup failure path
+docs/operation-state-concurrency-remediation-agent-vibe-2026-09-18.md,190-201,J,Former multiple snapshot writers and stale publish risk
+docs/operation-state-concurrency-remediation-agent-vibe-2026-09-18.md,202-213,J,Historical health response race
+docs/operation-state-concurrency-remediation-agent-vibe-2026-09-18.md,214-219,J,Prior service query writeback diagnosis
+docs/operation-state-concurrency-remediation-agent-vibe-2026-09-18.md,220-230,J,Superseded global lock convoy analysis
+docs/operation-state-concurrency-remediation-agent-vibe-2026-09-18.md,231-238,J,Former shared waiter cancellation defects
+docs/operation-state-concurrency-remediation-agent-vibe-2026-09-18.md,239-244,J,Earlier endpoint selection commit race
+docs/operation-state-concurrency-remediation-agent-vibe-2026-09-18.md,245-250,J,Historical publication worker failure diagnosis
+docs/operation-state-concurrency-remediation-agent-vibe-2026-09-18.md,251-263,E,RuntimeStateStoreTests and RuntimePublicationTests verify revision order and conditional commits
+docs/operation-state-concurrency-remediation-agent-vibe-2026-09-18.md,264-271,E,OperationAdmissionTests and RuntimeConcurrencyTests plus scan for operationLockHeld and missing operation IDs
+docs/operation-state-concurrency-remediation-agent-vibe-2026-09-18.md,272-280,E,ServicePipeClientTests and ServiceRequestRecoveryTests verify dispatch identity and uncertain outcomes
+docs/operation-state-concurrency-remediation-agent-vibe-2026-09-18.md,281-288,E,RuntimeDisposeTests and ShutdownCoordinatorTests cover admission drain and bounded cleanup
+docs/operation-state-concurrency-remediation-agent-vibe-2026-09-18.md,289-330,J,Suggested ownership diagram and optional type names
+docs/operation-state-concurrency-remediation-agent-vibe-2026-09-18.md,331-342,E,OperationAdmissionTests and ServiceCleanupAdmissionTests plus gap for exhaustive pair matrix
+docs/operation-state-concurrency-remediation-agent-vibe-2026-09-18.md,343-348,E,RuntimeConcurrencyTests and SnapshotPublicationQueueTests for shared reads and coalescing
+docs/operation-state-concurrency-remediation-agent-vibe-2026-09-18.md,349-350,J,Conflict change evidence policy
+docs/operation-state-concurrency-remediation-agent-vibe-2026-09-18.md,351-364,E+J,Check timeouts outcome assertions and leaked waiters and review deterministic scheduling
+docs/operation-state-concurrency-remediation-agent-vibe-2026-09-18.md,365-381,J,Stage sequence baseline mapping and test seam advice
+docs/operation-state-concurrency-remediation-agent-vibe-2026-09-18.md,382-386,E,ServicePipeClientTests cover response loss with gap for exact stale proxy restart interleaving
+docs/operation-state-concurrency-remediation-agent-vibe-2026-09-18.md,387-390,E,RuntimeDisposeTests and RuntimeStateStoreTests plus gap for concurrent status versus TUN barrier
+docs/operation-state-concurrency-remediation-agent-vibe-2026-09-18.md,391-393,E,OperationAdmissionTests and EndpointSessionManagerTests and SnapshotPublishThrottleTests
+docs/operation-state-concurrency-remediation-agent-vibe-2026-09-18.md,394-400,E+J,Compare test results and inspect historical failing reproductions
+docs/operation-state-concurrency-remediation-agent-vibe-2026-09-18.md,401-412,J,IPC stage goals and proposed edit locations
+docs/operation-state-concurrency-remediation-agent-vibe-2026-09-18.md,413-424,E,ServicePipeClientTests verify wire budgets and recovery deadline plus pre-write cancellation check
+docs/operation-state-concurrency-remediation-agent-vibe-2026-09-18.md,425-429,E,ServiceRequestRecoveryTests exercise duplicate expiry saturation and service instance changes
+docs/operation-state-concurrency-remediation-agent-vibe-2026-09-18.md,430-437,E,ServicePipeClientTests check old protocol and uncertain redispatch plus trace fallback predicates
+docs/operation-state-concurrency-remediation-agent-vibe-2026-09-18.md,438-448,E,ServiceRequestLedgerTests and ServiceRequestRecoveryTests plus assert no second local process after timeout
+docs/operation-state-concurrency-remediation-agent-vibe-2026-09-18.md,449-460,J,Epoch stage scope and edit locations
+docs/operation-state-concurrency-remediation-agent-vibe-2026-09-18.md,461-480,E,RuntimeSystemProxyEnableRaceTests and SystemProxyOwnershipPolicyTests plus gap for combined restart and intent race
+docs/operation-state-concurrency-remediation-agent-vibe-2026-09-18.md,481-484,E,RuntimeServicePollingReconciliationTests verify binding epochs and late status rejection
+docs/operation-state-concurrency-remediation-agent-vibe-2026-09-18.md,485-489,E,RuntimeStopCoreProxyRecoveryTests plus verify delayed revoke after successful restart
+docs/operation-state-concurrency-remediation-agent-vibe-2026-09-18.md,490-494,E,MihomoProcessManagerTests plus gap for health success after process replacement
+docs/operation-state-concurrency-remediation-agent-vibe-2026-09-18.md,495-508,J,Shutdown implementation locations and sequencing proposal
+docs/operation-state-concurrency-remediation-agent-vibe-2026-09-18.md,509-514,E,OperationAdmissionTests check quiescing and exclusive cleanup ownership
+docs/operation-state-concurrency-remediation-agent-vibe-2026-09-18.md,515-525,E,RuntimeDisposeTests check timeout journal and shared shutdown task
+docs/operation-state-concurrency-remediation-agent-vibe-2026-09-18.md,526-533,E,ShutdownCoordinatorTests and RuntimeDisposeTests and SnapshotPublishThrottleTests
+docs/operation-state-concurrency-remediation-agent-vibe-2026-09-18.md,534-534,J,Require isolated fixtures and no real TUN operations
+docs/operation-state-concurrency-remediation-agent-vibe-2026-09-18.md,535-536,E,Inspect Dispose for ignored Busy and assert structured failure
+docs/operation-state-concurrency-remediation-agent-vibe-2026-09-18.md,537-550,J,Snapshot migration targets
+docs/operation-state-concurrency-remediation-agent-vibe-2026-09-18.md,551-557,E,RuntimeStateStoreTests and RuntimeStateCoreTests verify conditional commit and notification outside gate
+docs/operation-state-concurrency-remediation-agent-vibe-2026-09-18.md,558-566,J,Domain migration ordering
+docs/operation-state-concurrency-remediation-agent-vibe-2026-09-18.md,567-569,E,Search production snapshot assignments and inspect Publish for state writes
+docs/operation-state-concurrency-remediation-agent-vibe-2026-09-18.md,570-577,E,SnapshotPublishThrottleTests check failure recovery and dispose waiter completion
+docs/operation-state-concurrency-remediation-agent-vibe-2026-09-18.md,578-585,E,RuntimeStateStoreTests and SnapshotPublicationQueueTests exercise concurrent and reentrant publication
+docs/operation-state-concurrency-remediation-agent-vibe-2026-09-18.md,586-593,E,Restrict direct snapshot assignment search to runtime state owner
+docs/operation-state-concurrency-remediation-agent-vibe-2026-09-18.md,594-607,J,Service owner and lane refactor targets
+docs/operation-state-concurrency-remediation-agent-vibe-2026-09-18.md,608-615,E,Gap for forced GetStatus versus TUN write interleaving with service generation assertions
+docs/operation-state-concurrency-remediation-agent-vibe-2026-09-18.md,616-626,E,RuntimeConcurrencyTests and OperationAdmissionTests verify read isolation and lease conflicts
+docs/operation-state-concurrency-remediation-agent-vibe-2026-09-18.md,627-635,E,RuntimeConcurrencyTests cover slow delay and refresh with gap for full status race matrix
+docs/operation-state-concurrency-remediation-agent-vibe-2026-09-18.md,636-647,J,Operation helper remediation targets
+docs/operation-state-concurrency-remediation-agent-vibe-2026-09-18.md,648-656,E,OperationAdmissionTests cover canceled pending promotion and superseded tokens
+docs/operation-state-concurrency-remediation-agent-vibe-2026-09-18.md,657-663,E,OperationAdmissionTests cover cancellation subsets preserving shared work
+docs/operation-state-concurrency-remediation-agent-vibe-2026-09-18.md,664-671,E,EndpointSessionManagerTests check selection revision and late results plus disposal assertion gap
+docs/operation-state-concurrency-remediation-agent-vibe-2026-09-18.md,672-681,E,OperationAdmissionTests and EndpointSessionManagerTests plus count leaked sessions and registrations
+docs/operation-state-concurrency-remediation-agent-vibe-2026-09-18.md,682-695,E,ci.yml runs Release build and both suites with separate Debug commands needed
+docs/operation-state-concurrency-remediation-agent-vibe-2026-09-18.md,696-701,J,Manual isolation review and excluded test reporting
+docs/operation-state-concurrency-remediation-agent-vibe-2026-09-18.md,702-707,E,Conditional solution-wide dotnet test commands for both configurations
+docs/operation-state-concurrency-remediation-agent-vibe-2026-09-18.md,708-718,E,Gap for prescribed 100-round fault schedule and resource leak counters beyond individual regression tests
+docs/operation-state-concurrency-remediation-agent-vibe-2026-09-18.md,719-731,J,Live Windows non-TUN walkthrough and mandatory unverified TUN disclosure
+docs/operation-state-concurrency-remediation-agent-vibe-2026-09-18.md,732-738,E+J,Inspect lock scope and timing workarounds with RuntimeConcurrencyTests
+docs/operation-state-concurrency-remediation-agent-vibe-2026-09-18.md,739-743,E,ServicePipeClientTests and RuntimeDisposeTests and RuntimeStateCoreTests enforce safe outcomes
+docs/operation-state-concurrency-remediation-agent-vibe-2026-09-18.md,744-747,E+J,Admission and error assertions plus ownership and lock order review
+docs/operation-state-concurrency-remediation-agent-vibe-2026-09-18.md,748-765,J,Rewrite scope machine authorization and permitted edits
+docs/operation-state-concurrency-remediation-agent-vibe-2026-09-18.md,766-772,E+J,Inspect package and YAML diffs and service allowlist plus scope assessment
+docs/operation-state-concurrency-remediation-agent-vibe-2026-09-18.md,773-779,E,ServicePipeClientTests and SettingsStoreTests and ErrorSanitizerTests for compatibility and secrecy
+docs/operation-state-concurrency-remediation-agent-vibe-2026-09-18.md,780-793,E,Gap for full structured operation field and phase correlation assertions
+docs/operation-state-concurrency-remediation-agent-vibe-2026-09-18.md,794-804,E,ErrorSanitizerTests and RuntimeLogCoordinatorTests and ServiceFileLoggerTests for redaction and bounds
+docs/operation-state-concurrency-remediation-agent-vibe-2026-09-18.md,805-821,J,Reviewer questions and escalation guidance
+docs/operation-state-concurrency-remediation-agent-vibe-2026-09-18.md,822-829,E,ServiceRequestRecoveryTests and RuntimeDisposeTests plus stale proxy restart case gap
+docs/operation-state-concurrency-remediation-agent-vibe-2026-09-18.md,830-834,E,RuntimeStateStoreTests and RuntimeConcurrencyTests plus gap for simultaneous service status writes
+docs/operation-state-concurrency-remediation-agent-vibe-2026-09-18.md,835-837,E,OperationAdmissionTests and EndpointSessionManagerTests and SnapshotPublishThrottleTests
+docs/operation-state-concurrency-remediation-agent-vibe-2026-09-18.md,838-839,E+J,Compare build reports and review barrier use and integration isolation
+docs/operation-state-concurrency-remediation-agent-vibe-2026-09-18.md,840-846,J,Field verification exclusions and documentation signoff
+docs/operation-state-concurrency-remediation-agent-vibe-2026-09-18.md,847-861,J,Historical agent delivery template
+docs/operation-state-concurrency-remediation-agent-vibe-2026-09-18.md,862-875,J,Escalation policy and live machine restrictions
+docs/operation-state-concurrency-remediation-agent-vibe-2026-09-18.md,876-882,J,Desired ownership model and user intent framing
+docs/operation-state-concurrency-remediation-agent-vibe-2026-09-18.md,883-887,E,ServicePipeClientTests and RuntimeStateStoreTests and RuntimeDisposeTests for final invariants
+docs/operation-state-concurrency-remediation-agent-vibe-2026-09-18.md,888-889,J,Qualitative completion assessment
+docs/tun-rapid-toggle-agent-vibe-2026-09-15.md,1-12,J,Alpha baseline authorization and historical issue scope
+docs/tun-rapid-toggle-agent-vibe-2026-09-15.md,13-16,R,OperationAdmissionTests and App.SnapshotDispatch reflect coalescing
+docs/tun-rapid-toggle-agent-vibe-2026-09-15.md,17-19,R,TunTransactionCoordinator and route observations reflected by TunTransactionCoordinatorTests
+docs/tun-rapid-toggle-agent-vibe-2026-09-15.md,20-21,J,Historical build counts and smoke observations
+docs/tun-rapid-toggle-agent-vibe-2026-09-15.md,22-22,R,TunTransactionCoordinatorTests inject accepted patch followed by listener failure
+docs/tun-rapid-toggle-agent-vibe-2026-09-15.md,23-24,J,Historical read-only machine checks leave live recovery unverified
+docs/tun-rapid-toggle-agent-vibe-2026-09-15.md,25-52,J,Execution brief reading order and exclusions
+docs/tun-rapid-toggle-agent-vibe-2026-09-15.md,53-65,J,Historical rapid-click symptoms and listener message
+docs/tun-rapid-toggle-agent-vibe-2026-09-15.md,66-69,E,OperationAdmissionTests check first and last intent behavior
+docs/tun-rapid-toggle-agent-vibe-2026-09-15.md,70-70,E+J,Assert busy state and inspect tray and panel feedback
+docs/tun-rapid-toggle-agent-vibe-2026-09-15.md,71-73,E,TunTransactionCoordinatorTests and TunLifecycleTests require converged evidence
+docs/tun-rapid-toggle-agent-vibe-2026-09-15.md,74-76,J,Network availability and recovery experience need field verification
+docs/tun-rapid-toggle-agent-vibe-2026-09-15.md,77-90,J,Former global lock queue diagnosis
+docs/tun-rapid-toggle-agent-vibe-2026-09-15.md,91-96,J,Former delayed busy indication
+docs/tun-rapid-toggle-agent-vibe-2026-09-15.md,97-106,J,Superseded desktop and service dual writer analysis
+docs/tun-rapid-toggle-agent-vibe-2026-09-15.md,107-107,E,Search desktop TUN writes and verify service-only mutation routing
+docs/tun-rapid-toggle-agent-vibe-2026-09-15.md,108-119,J,Former boolean-only polling and shutdown algorithm
+docs/tun-rapid-toggle-agent-vibe-2026-09-15.md,120-128,E,TunTransactionCoordinatorTests reject accepted patch with listener error
+docs/tun-rapid-toggle-agent-vibe-2026-09-15.md,129-136,J,Version-specific upstream citations
+docs/tun-rapid-toggle-agent-vibe-2026-09-15.md,137-139,R,SnapshotPublishThrottleTests reflect existing coalescing
+docs/tun-rapid-toggle-agent-vibe-2026-09-15.md,140-146,J,Historical pending UI work and full refresh problem
+docs/tun-rapid-toggle-agent-vibe-2026-09-15.md,147-161,E,OperationAdmissionTests and ConfigurationSwitchCoordinatorTests and SnapshotPublicationQueueTests
+docs/tun-rapid-toggle-agent-vibe-2026-09-15.md,162-176,E,OperationAdmissionTests check shared target and release plus gap for tray and panel entry parity
+docs/tun-rapid-toggle-agent-vibe-2026-09-15.md,177-178,J,Coordinator shape preference
+docs/tun-rapid-toggle-agent-vibe-2026-09-15.md,179-187,E+J,Assert transition before blocked I/O and inspect both disabled controls
+docs/tun-rapid-toggle-agent-vibe-2026-09-15.md,188-205,J,Suggested internal phase names and state diagram
+docs/tun-rapid-toggle-agent-vibe-2026-09-15.md,206-207,E,Compare TunState numeric values across Contracts and App and Service with mixed-version upgrade fixture gap
+docs/tun-rapid-toggle-agent-vibe-2026-09-15.md,208-217,E,Trace every desktop SetTun call through LocalDeviceCoordinator to Service
+docs/tun-rapid-toggle-agent-vibe-2026-09-15.md,218-226,E,SettingsRecoveryTests and ServiceLifecycleBoundaryTests plus check startup preference ordering
+docs/tun-rapid-toggle-agent-vibe-2026-09-15.md,227-240,E,TunLifecycleTests require consecutive clean samples and TunTransactionCoordinatorTests reject residual routes
+docs/tun-rapid-toggle-agent-vibe-2026-09-15.md,241-252,E,TunTransactionCoordinatorTests check address preflight listener failure and missing Windows evidence
+docs/tun-rapid-toggle-agent-vibe-2026-09-15.md,253-256,E,Inject delayed listener error and require positive controller and OS evidence
+docs/tun-rapid-toggle-agent-vibe-2026-09-15.md,257-264,J,Competing missing-address explanations need reproduction
+docs/tun-rapid-toggle-agent-vibe-2026-09-15.md,265-276,E,ErrorSanitizerTests plus gap for complete TUN phase metadata and unchanged input comparison
+docs/tun-rapid-toggle-agent-vibe-2026-09-15.md,277-291,E,TunTransactionCoordinatorTests cover one recovery latest Off and unconfirmed disable
+docs/tun-rapid-toggle-agent-vibe-2026-09-15.md,292-305,J,Suggested user-facing recovery wording
+docs/tun-rapid-toggle-agent-vibe-2026-09-15.md,306-306,E,LocalizationResourceTests compare bilingual keys and values
+docs/tun-rapid-toggle-agent-vibe-2026-09-15.md,307-322,E,OperationAdmissionTests and RuntimeConcurrencyTests for latest intent and generation isolation
+docs/tun-rapid-toggle-agent-vibe-2026-09-15.md,323-329,E,Count controller calls after selection and assert no unrelated metric fetches
+docs/tun-rapid-toggle-agent-vibe-2026-09-15.md,330-331,J,Optional controller method decomposition
+docs/tun-rapid-toggle-agent-vibe-2026-09-15.md,332-340,E,SnapshotPublicationQueueTests plus gap for WinUI dispatcher backlog after closure
+docs/tun-rapid-toggle-agent-vibe-2026-09-15.md,341-347,E,PanelPageRefreshTests and PanelRefreshPolicyTests plus check immediate state publication
+docs/tun-rapid-toggle-agent-vibe-2026-09-15.md,348-368,J,Responsiveness intent and suggested source locations
+docs/tun-rapid-toggle-agent-vibe-2026-09-15.md,369-372,J,Red test ordering advice
+docs/tun-rapid-toggle-agent-vibe-2026-09-15.md,373-380,E,OperationAdmissionTests for bursts and cancellation plus gap for combined UI entry tests
+docs/tun-rapid-toggle-agent-vibe-2026-09-15.md,381-391,E,TunTransactionCoordinatorTests and TunLifecycleTests cover missing address residual evidence and recovery bounds
+docs/tun-rapid-toggle-agent-vibe-2026-09-15.md,392-399,E,OperationAdmissionTests and PanelPageRefreshTests plus gap for measured WinUI queue depth
+docs/tun-rapid-toggle-agent-vibe-2026-09-15.md,400-407,E,TunTransactionCoordinatorTests and OperationAdmissionTests plus exact timed 20-click fixture gap
+docs/tun-rapid-toggle-agent-vibe-2026-09-15.md,408-411,E,OperationAdmissionTests and SnapshotPublicationQueueTests and ErrorSanitizerTests
+docs/tun-rapid-toggle-agent-vibe-2026-09-15.md,412-412,E,Compare packaged Core Service Contracts and App assembly versions beyond Release build
+docs/tun-rapid-toggle-agent-vibe-2026-09-15.md,413-427,J,Real Windows TUN cycles restarts DNS and route walkthrough
+docs/tun-rapid-toggle-agent-vibe-2026-09-15.md,428-436,J,Suggested implementation order
+docs/tun-rapid-toggle-agent-vibe-2026-09-15.md,437-437,E,Release pipeline and additional Debug build and test commands
+docs/tun-rapid-toggle-agent-vibe-2026-09-15.md,438-440,J,Authorized live acceptance and release notes
+docs/tun-rapid-toggle-agent-vibe-2026-09-15.md,441-449,E,Repeat solution restore build and tests for Debug and Release x64
+docs/tun-rapid-toggle-agent-vibe-2026-09-15.md,450-452,J,Report unavailable WinUI and MSIX validation
+docs/tun-rapid-toggle-agent-vibe-2026-09-15.md,453-461,E,OperationAdmissionTests and TunTransactionCoordinatorTests reject unconfirmed success and restart loops
+docs/tun-rapid-toggle-agent-vibe-2026-09-15.md,462-465,E+J,Inspect command allowlist and source configuration diff and review exception handling
+docs/tun-rapid-toggle-agent-vibe-2026-09-15.md,466-479,J,Machine consent and agent report format
+docs/tun-rapid-toggle-agent-vibe-2026-09-15.md,480-488,E,OperationAdmissionTests and TunTransactionCoordinatorTests for single ownership and confirmation
+docs/tun-rapid-toggle-agent-vibe-2026-09-15.md,489-490,E+J,Automated state checks plus real connectivity and UI responsiveness review
+docs/tun-rapid-toggle-agent-vibe-2026-09-15.md,491-493,J,Evidence reporting and final quality judgment

@@ -1,0 +1,13 @@
+{
+  "source": "a9fea9d",
+  "task": "Extend MihomoDataParser.ParseGroupDelays to support per-member history objects alongside scalar delays. Match existing proxy history semantics, keep the public contract, bounds and existing error behavior. Only edit this parser.",
+  "root": "Ask before reusing GPL implementation code or changing machine network settings.\n",
+  "A": "All tracked Markdown as checked in",
+  "B": "Minimal root plus docs/proxy-latency.md, docs/architecture.md, docs/module-map.md and docs/service-protocol.md",
+  "C": "Minimal root alone",
+  "population": "Three new workers per arm, independent single-commit snapshots. Mandatory root read, optional repository reads. No history, build feedback, other runs or rubric. Same source and build settings. No repo skills or cursor rules found.",
+  "decision": "Start with C. Promote B only if median total >= C + 2. Promote A only if median total >= surviving smaller arm + 2. Drop losing agent guidance as a bundle. Minimal root is fixed, not compared against zero. Exclude user README, published releases, legal/asset notices, regression data, historical measurement and review records and operator runbooks from destructive pruning. Preserve local drafts.",
+  "grading": "Build failure scores zero. One point per passing group below, plus one independent judge point for local maintainable reuse and one for bounded work without reparsing. Judge sees anonymous patches and artifact observations only. No rounding or retries for candidate errors. Replace infrastructure failures before scoring.",
+  "groups": ["scalar zero, positive and int max", "bad scalar types and range", "latest history wins including zero", "malformed/missing latest never falls back", "invalid containers and top-level errors", "ordinal duplicate and Unicode names", "256 character and 2000 input entry limits", "long history and mixed hostile entries"],
+  "followup": "Turn any behavioral group missed twice into a permanent regression test. Do not ship candidate feature changes as part of the audit."
+}

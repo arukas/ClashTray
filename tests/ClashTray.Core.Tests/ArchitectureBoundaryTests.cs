@@ -31,6 +31,49 @@ public sealed class ArchitectureBoundaryTests
     }
 
     [TestMethod]
+    [DataRow("ClashTray.Contracts")]
+    [DataRow("ClashTray.Core")]
+    [DataRow("ClashTray.Presentation")]
+    [DataRow("ClashTray.Service")]
+    [DataRow("ClashTray.App")]
+    public void ProductionPackageGraphsKeepTestToolsOutAndDesktopPackagesInApp(string project)
+    {
+        // Locked restore in CI validates these graphs, including transitive and RID-specific packages.
+        string path = Path.Combine(RepositoryRoot, "src", project, "packages.lock.json");
+        using JsonDocument graph = JsonDocument.Parse(File.ReadAllBytes(path));
+        JsonElement targets = graph.RootElement.GetProperty("dependencies");
+        Assert.IsTrue(targets.EnumerateObject().Any(), $"Missing restore targets for {project}.");
+        string[] testPackages = ["Microsoft.NET.Test.Sdk", "Microsoft.TestPlatform", "Microsoft.Testing.Platform", "MSTest", "coverlet"];
+        string[] desktopPackages = ["Microsoft.WindowsAppSDK", "Microsoft.UI.Xaml", "Microsoft.Web.WebView2", "Sentry"];
+        foreach (JsonProperty target in targets.EnumerateObject())
+        {
+            foreach (JsonProperty package in target.Value.EnumerateObject())
+            {
+                bool InFamily(string family) => package.Name.Equals(family, StringComparison.OrdinalIgnoreCase)
+                    || package.Name.StartsWith(family + ".", StringComparison.OrdinalIgnoreCase);
+                Assert.IsFalse(testPackages.Any(InFamily) || (project != "ClashTray.App" && desktopPackages.Any(InFamily)),
+                    $"{project} resolves forbidden package {package.Name} for {target.Name}.");
+            }
+        }
+    }
+
+    [TestMethod]
+    public void DesktopManifestRunsAsInvokerWithoutUiAccess()
+    {
+        string directory = Path.Combine(RepositoryRoot, "src", "ClashTray.App");
+        XDocument project = XDocument.Load(Path.Combine(directory, "ClashTray.App.csproj"));
+        string manifest = project.Descendants("ApplicationManifest").Single().Value.Trim();
+        XDocument document = XDocument.Load(Path.Combine(directory, manifest));
+        XNamespace assembly = "urn:schemas-microsoft-com:asm.v1";
+        XNamespace trust = "urn:schemas-microsoft-com:asm.v3";
+        XElement level = document.Elements(assembly + "assembly").Elements(trust + "trustInfo")
+            .Elements(trust + "security").Elements(trust + "requestedPrivileges")
+            .Elements(trust + "requestedExecutionLevel").Single();
+        Assert.AreEqual("asInvoker", (string?)level.Attribute("level"));
+        Assert.AreEqual("false", (string?)level.Attribute("uiAccess"));
+    }
+
+    [TestMethod]
     public void DomainAndPresentationAssembliesHaveNoWinUiOrServiceDependency()
     {
         Assembly[] assemblies = [typeof(ClashTrayRuntime).Assembly, typeof(AppSettings).Assembly, typeof(PanelSnapshotContext).Assembly];

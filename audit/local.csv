@@ -1,0 +1,41 @@
+file,lines,class,evidence
+docs/0.3.4-luna-prompt.md,1-18,J,Historical execution scope and reading order
+docs/0.3.4-luna-prompt.md,19-27,E,RuntimeOneTimeControllerPortTests and RuntimeBindingCompatibilityTests. Manual localization review remains
+docs/0.3.4-luna-prompt.md,28-33,E+J,CI and isolated fixtures cover execution. Red-first ordering depends on session history
+docs/0.3.4-luna-prompt.md,34-38,J,Consent and reporting
+docs/0.3.4-plan.md,1-22,J,Version priorities
+docs/0.3.4-plan.md,23-85,R+J,Historical findings and prior behavior
+docs/0.3.4-plan.md,86-144,E+J,RuntimeOneTimeControllerPortTests and RuntimeBindingCompatibilityTests plus interaction review
+docs/0.3.4-plan.md,145-158,J,Implementation sequence
+docs/0.3.4-plan.md,159-181,E+J,Port and ownership cases plus Windows acceptance
+docs/0.3.4-plan.md,182-199,J,Historical findings and references
+docs/0.3.4-plan.md,200-254,E+J,Earlier implementation instructions and validation order
+docs/0.3.6-independent-review-prompt-2026-10-11.md,1-23,J,Review independence and scope
+docs/0.3.6-independent-review-prompt-2026-10-11.md,24-55,E+J,ArchitectureBoundaryTests and Windows capability gates plus independent evidence review
+docs/0.3.6-independent-review-prompt-2026-10-11.md,56-62,J,Report format
+docs/remediation-round2-2026-09-23.md,1-39,J,Scope and prior run evidence
+docs/remediation-round2-2026-09-23.md,40-71,E,UI dispatch requires interactive smoke coverage
+docs/remediation-round2-2026-09-23.md,72-110,E,AppSettingsPatchTests and SettingsEditModelTests
+docs/remediation-round2-2026-09-23.md,111-146,E,RuntimeRecoveryTests and SystemProxyRecoveryTests
+docs/remediation-round2-2026-09-23.md,147-176,E+J,Incremental list behavior and visual continuity
+docs/remediation-round2-2026-09-23.md,177-193,J,Refactoring boundaries
+docs/remediation-round2-2026-09-23.md,194-220,E,YamlSharedStructureTests and BoundedYamlReaderTests
+docs/remediation-round2-2026-09-23.md,221-244,E,BoundedDiagnosticWriterTests
+docs/remediation-round2-2026-09-23.md,245-278,E+J,Build gates and historical sequencing
+docs/remediation-round4-luna-prompt.md,1-13,J,Previous execution brief
+docs/remediation-round4-luna-prompt.md,14-18,E,BoundedYamlReaderTests and Test-OfficialMihomo.ps1 and BoundedDiagnosticWriterTests plus UI smoke
+docs/remediation-round4-luna-prompt.md,19-26,E+J,Execution order and handoff with build checks
+docs/remediation-round6-luna-prompt.md,1-14,J,Previous execution brief
+docs/remediation-round6-luna-prompt.md,15-23,E,CoreUpdaterTests and BoundedDiagnosticWriterTests and Test-OfficialMihomo.ps1
+docs/remediation-round6-luna-prompt.md,24-31,J,Priority and handoff
+docs/remediation-round6-vibe-2026-09-24.md,1-48,J,Historical scope and measurements
+docs/remediation-round6-vibe-2026-09-24.md,49-91,E,CoreUpdaterTests source validation
+docs/remediation-round6-vibe-2026-09-24.md,92-130,E,BoundedDiagnosticWriterTests URL redaction
+docs/remediation-round6-vibe-2026-09-24.md,131-169,E,OfficialMihomoUpdaterTests pinned archive
+docs/remediation-round6-vibe-2026-09-24.md,170-187,J,Non-goals and delivery choices
+docs/v0.2.0-plan.md,1-22,J,Historical release scope
+docs/v0.2.0-plan.md,23-39,R,Controller and service boundaries
+docs/v0.2.0-plan.md,40-193,E+J,Historical feature choices with partial controller and proxy coverage
+docs/v0.2.0-plan.md,194-207,J,Sequencing
+docs/v0.2.0-plan.md,208-221,E+J,Acceptance choices and build gates
+docs/v0.2.0-plan.md,222-464,J,Open decisions and historical review

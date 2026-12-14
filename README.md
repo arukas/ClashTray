@@ -84,7 +84,7 @@ dotnet test ClashTray.sln --configuration Debug --property:Platform=x64 --no-bui
 .\packaging\Build-EXE.ps1 -Configuration Release -PackageVersion 0.3.17 -Variant NoCET
 ```
 
-从 [文档索引](docs/README.md) 可直接找到 [开发环境](docs/setup.md)、[模块边界](docs/module-map.md)、[测试环境](docs/test-environment.md) 与 [发布流程](docs/release.md)。旧的 `Build-MSIX.ps1` 和 `packaging/ClashTray.Package` 保留作实验性 / 历史打包材料；当前发布路径是 Inno Setup LZMA2 solid 压缩的 EXE 安装器。
+从 [文档索引](docs/README.md) 可直接找到 [开发环境](docs/setup.md)、[模块边界测试](tests/ClashTray.Core.Tests/ArchitectureBoundaryTests.cs)、[测试环境](docs/test-environment.md) 与 [发布流程](docs/release.md)。旧的 `Build-MSIX.ps1` 和 `packaging/ClashTray.Package` 保留作实验性 / 历史打包材料；当前发布路径是 Inno Setup LZMA2 solid 压缩的 EXE 安装器。
 
 ## 架构与数据
 

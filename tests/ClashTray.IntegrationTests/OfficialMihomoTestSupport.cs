@@ -72,9 +72,19 @@ internal static class OfficialMihomoTestSupport
         string? archive = FindVerifiedMihomoArchive();
         string? staged = FindPackagingFile(Path.Combine(".stage", "payload", "Core", "mihomo.exe"));
         string? packaged = FindPackagingFile(Path.Combine("out", "payload-local-full", "Core", "mihomo.exe"));
-        if (archive is null) { return packaged; }
+        return SelectPackagedExecutable(archive, staged, packaged);
+    }
 
-        using ZipArchive zip = ZipFile.OpenRead(archive);
+    internal static string? SelectPackagedExecutable(string? verifiedArchive, string? staged, string? packaged)
+    {
+        if (staged is null && packaged is null) { return null; }
+        if (verifiedArchive is null)
+        {
+            throw new InvalidDataException(
+                $"Cannot verify the local Mihomo payload against {BundledMihomo.Version}. Run packaging/Test-OfficialMihomo.ps1 or rebuild the packaging payload.");
+        }
+
+        using ZipArchive zip = ZipFile.OpenRead(verifiedArchive);
         ZipArchiveEntry entry = zip.Entries.Single(item => item.Name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase));
         using Stream payload = entry.Open();
         byte[] expected = SHA256.HashData(payload);
@@ -85,11 +95,7 @@ internal static class OfficialMihomoTestSupport
             if (SHA256.HashData(executable).AsSpan().SequenceEqual(expected)) { return candidate; }
         }
 
-        if (staged is not null || packaged is not null)
-        {
-            throw new InvalidDataException("Local Mihomo executables differ from the pinned archive. Rebuild the packaging payload.");
-        }
-        return null;
+        throw new InvalidDataException("Local Mihomo executables differ from the pinned archive. Rebuild the packaging payload.");
     }
 
     private static string? FindPackagingFile(string relativePath)

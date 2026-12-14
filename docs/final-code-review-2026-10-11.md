@@ -30,7 +30,7 @@
 | 项目引用、目录与 [EXE 打包](../packaging/Build-EXE.ps1) | 检查依赖方向、Presentation 引用、SmokeTest 的 Release 排除路径及 XBF/PRI 相对目录复制。当前 Release 输出中的 App、Shell 和五个 Pages XBF 及 PRI 均存在。 |
 | SDK、NuGet 锁文件与 [Release 测试入口](../packaging/Test-ReleaseSuite.ps1) | 检查锁定 restore/publish、Integration → Core 的顺序、TRX 新鲜目录与结果判定。缺少 TRX、零测试、跳过、失败和非零退出码均拒绝继续；错误摘要有长度限制并转义 workflow command 数据。 |
 
-除 R1 外，本轮没有发现其他可以确认的缺陷。Runtime 的跨事实源编排、WinUI 页面的动态控件及有限内部测试 hook 仍存在，属于[实施记录](structure-optimization-results-2026-10-10.md)和[模块边界](module-map.md)已列明的维护空间。
+除 R1 外，本轮没有发现其他可以确认的缺陷。Runtime 的跨事实源编排、WinUI 页面的动态控件及有限内部测试 hook 仍存在，属于[实施记录](structure-optimization-results-2026-10-10.md)和[模块边界](https://github.com/arukas/ClashTray/blob/a9fea9d10a37864b6e7e7420407d926fa1663b74/docs/module-map.md)已列明的维护空间。
 
 ## 本轮新增验证
 

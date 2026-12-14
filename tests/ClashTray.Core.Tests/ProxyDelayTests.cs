@@ -34,6 +34,21 @@ public sealed class ProxyDelayTests
     }
 
     [TestMethod]
+    public void InvalidLatestSampleDoesNotRestoreAnEarlierLatency()
+    {
+        string history = string.Concat(Enumerable.Repeat("{\"delay\":12},", 10_000));
+        using JsonDocument document = JsonDocument.Parse($$$"""
+        {"proxies":{
+          "node":{"history":[{{{history}}}null]},
+          "group":{"type":"Fallback","history":[{{{history}}}{"delay":2147483648}]}
+        }}
+        """);
+        (IReadOnlyList<ProxyGroup> groups, IReadOnlyList<ProxyNode> nodes) = MihomoDataParser.ParseProxies(document);
+        Assert.IsNull(nodes.Single().Delay);
+        Assert.IsNull(groups.Single().Delay);
+    }
+
+    [TestMethod]
     public async Task WholeGroupRequestRefreshesAllMembersAndAutomaticSelection()
     {
         using GroupDelayHandler handler = new GroupDelayHandler();

@@ -1,0 +1,25 @@
+file,lines,class,evidence
+docs/setup.md,1-8,E+J,global.json and release.yml pin the toolchain. Older Windows acceptance remains manual
+docs/setup.md,9-20,E,ci.yml locked restore and Release x64 test jobs
+docs/setup.md,21-26,R,AppPaths and RuntimeConfigBuilderRuntimeTests. Bundled version from packaging/mihomo-release.json
+docs/setup.md,27-37,E+J,RemoteEndpointTransportTests and EndpointProvisioningTests. Operator certificate selection requires judgment
+docs/setup.md,38-43,E,SettingsEditModelTests and SettingsRecoveryTests. Sign-in startup needs live Windows verification
+docs/setup.md,44-58,R,Build-EXE.ps1 resolves version via Get-ProductVersion.ps1. Old pinned example fails version check
+docs/setup.md,59-70,E+J,ClashTray.iss installs the service. Verify interactive identity across elevation manually
+docs/setup.md,71-88,J,First-run and upgrade acceptance on a disposable Windows machine
+docs/setup.md,89-99,J,Signing and release readiness. MSIX is historical
+docs/setup.md,100-108,R,Build-EXE.ps1 and ClashTray.iss select payload and compression
+docs/release.md,1-14,R+J,Build-EXE.ps1 variants. NoCET risk acceptance remains a decision
+docs/release.md,15-24,E,Get-ProductVersion.ps1 and release.yml create versioned outputs and hashes
+docs/release.md,25-29,E,ci.yml and release.yml automated gates
+docs/release.md,30-31,J,Machine testing and release authorization
+docs/release.md,32-50,J,Historical release-specific waivers and measurements
+docs/release.md,51-54,E,Test-InstallerLifecycle.ps1 and InstallerLifecycleScriptTests. Interactive data deletion remains manual
+docs/release.md,55-58,R,CI and release workflow triggers
+docs/release.md,59-59,E,Test-ReleaseSentryDsn.ps1 plus ten mutation cases
+docs/release.md,60-66,E+J,release.yml controls notifications and verification. Publishing approval and future platform scope require judgment
+docs/test-environment.md,1-9,E,ArchitectureBoundaryTests and tests/Shared/TestFixtureDirectory.cs constrain test ownership and isolation
+docs/test-environment.md,10-19,E,Test-SecurityCapabilities.ps1 and Test-OfficialMihomo.ps1 require every declared case to pass. Test-CoverageGate.ps1 checks thresholds
+docs/test-environment.md,20-21,J,Interactive desktop and OS scenarios require machine acceptance
+docs/test-environment.md,22-26,E,RuntimeSubscriptionSwitchTests and TestFixtureDirectory guard cleanup ordering and scope
+docs/test-environment.md,27-30,J,Prior run records are environment specific

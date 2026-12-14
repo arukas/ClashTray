@@ -22,6 +22,10 @@ jobs:
       - name: Check out source
         uses: actions/checkout@v7
 
+      - name: Check tracked inputs and release telemetry configuration
+        shell: pwsh
+        run: ./tests/Test-RepositoryInputs.ps1
+
       - name: Set up .NET 10
         uses: actions/setup-dotnet@v6
         with:

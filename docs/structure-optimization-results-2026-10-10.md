@@ -88,7 +88,7 @@
 
 ### S7 模块目录与架构约束
 
-Core 根目录源码全部按职责归档；App 分 Shell/Pages，Service 分 Hosting/Dispatch/Updates/Tun，Contracts 与 Presentation 按稳定类型分组。保持命名空间和源码行为；路径分析器、Debug 排除、源码检查同步更新。WinUI 发布资源递归补拷贝并保持 XBF 相对目录。新增 4 个项目/程序集/服务用例边界约束；[模块与服务共享类型清单](module-map.md) 说明保留 friend 访问的原因。审查报告证据链接固定到原始基线提交，避免文件移动后指向错误位置。
+Core 根目录源码全部按职责归档；App 分 Shell/Pages，Service 分 Hosting/Dispatch/Updates/Tun，Contracts 与 Presentation 按稳定类型分组。保持命名空间和源码行为；路径分析器、Debug 排除、源码检查同步更新。WinUI 发布资源递归补拷贝并保持 XBF 相对目录。新增 4 个项目/程序集/服务用例边界约束；[模块与服务共享类型清单](https://github.com/arukas/ClashTray/blob/a9fea9d10a37864b6e7e7420407d926fa1663b74/docs/module-map.md) 说明保留 friend 访问的原因。审查报告证据链接固定到原始基线提交，避免文件移动后指向错误位置。
 
 Release / Debug 全 solution 0 警告 / 0 错误；全量 Core 779/779，隔离 Integration 37/37。隔离 Debug WinUI smoke 退出 0，页面资源、窗口显示/隐藏/最小化恢复、设置草稿与保存、节点/连接/日志交互、远程能力/旧结果、隐藏 SSID 入口等自动检查通过；人工查看 Settings/Proxy 的捕获图未发现本次布局异常。使用合成数据且没有初始化核心、正式服务或托盘注册，不修改真实启动项/网络。证据：`artifacts/structure-optimization-20261010/module-directories`、`module-debug-build.log`、`module-ui-smoke`；多显示器/真实托盘/DPI/高对比度仍需机器验收。
 
@@ -130,7 +130,7 @@ WinUI smoke 使用真实生成的 WinUI 组件和合成状态。设置草稿/Num
 | SettingsPage.xaml.cs | 1,326 行 | 1,278 行 |
 | MainWindow.xaml.cs | 1,047 行 | 983 行 |
 
-Runtime 仍负责服务接管、轮询和跨事实源的用例编排；SettingsPage 仍保留动态 WinUI 行、对话框和控件事件。生产内部故障 hook 与 Service 的受限 friend 访问仍存在，当前约束和原因见 [模块与依赖边界](module-map.md)。后续应随具体维护需求继续收敛，而不是仅为行数增加接口、容器或框架。本轮未声称完全消除共享状态，也未声称量化性能提升。
+Runtime 仍负责服务接管、轮询和跨事实源的用例编排；SettingsPage 仍保留动态 WinUI 行、对话框和控件事件。生产内部故障 hook 与 Service 的受限 friend 访问仍存在，当前约束和原因见 [模块与依赖边界](https://github.com/arukas/ClashTray/blob/a9fea9d10a37864b6e7e7420407d926fa1663b74/docs/module-map.md)。后续应随具体维护需求继续收敛，而不是仅为行数增加接口、容器或框架。本轮未声称完全消除共享状态，也未声称量化性能提升。
 
 未执行的机器验收：真实安装的服务身份与生命周期、实际 System Proxy/TUN 切换与失败恢复、安装/升级/卸载、Windows 登录启动、睡眠恢复、网络适配器变化、Explorer 重启、多显示器/任务栏位置、物理鼠标/触摸/键盘、高 DPI、高对比度、辅助技术及 Windows 10。发布说明明确为 alpha，保留这些限制。
 
