@@ -118,6 +118,37 @@ public sealed class ServiceFileLoggerTests
 
     [TestMethod]
     [TestCategory("RequiresWindowsAcl")]
+    public void ServiceRuntimeDirectoryKeepsTheManagedUserFullControl()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.Inconclusive("ACL assertions are Windows-only.");
+            return;
+        }
+
+        string root = CreateTempRoot();
+        TestFixtureDirectory.Run(root, () =>
+        {
+            AppPaths paths = new(Path.Combine(root, "local"), Path.Combine(root, "program"));
+            SecurityIdentifier managedUser = new(WellKnownSidType.BuiltinGuestsSid, null);
+            paths.EnsureProgramDataDirectories(managedUser.Value);
+
+            DirectorySecurity security = new DirectoryInfo(paths.RuntimeRoot).GetAccessControl();
+            Assert.IsTrue(security.AreAccessRulesProtected, "runtime directory must not inherit parent ACLs");
+            AuthorizationRuleCollection rules = security.GetAccessRules(
+                includeExplicit: true,
+                includeInherited: false,
+                typeof(SecurityIdentifier));
+            bool hasManagedUserFullControl = rules.Cast<FileSystemAccessRule>().Any(rule =>
+                rule.AccessControlType == AccessControlType.Allow
+                && rule.IdentityReference.Equals(managedUser)
+                && (rule.FileSystemRights & FileSystemRights.FullControl) == FileSystemRights.FullControl);
+            Assert.IsTrue(hasManagedUserFullControl, "the installed desktop user must keep full control of the runtime directory");
+        });
+    }
+
+    [TestMethod]
+    [TestCategory("RequiresWindowsAcl")]
     public void ServiceLogDirectoryIsAdministratorsWriteUsersReadOnly()
     {
         if (!OperatingSystem.IsWindows())

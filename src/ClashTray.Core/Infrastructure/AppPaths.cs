@@ -77,8 +77,8 @@ public sealed class AppPaths
         Directory.CreateDirectory(ConfigurationSwitchBackupsRoot);
         Directory.CreateDirectory(RuntimeRoot);
         Directory.CreateDirectory(LogsRoot);
-        WindowsPathSecurity.ProtectRuntimeDirectory(RuntimeRoot);
-        WindowsPathSecurity.ProtectRuntimeDirectory(ConfigurationSwitchBackupsRoot);
+        WindowsPathSecurity.TryProtectRuntimeDirectory(RuntimeRoot);
+        WindowsPathSecurity.TryProtectRuntimeDirectory(ConfigurationSwitchBackupsRoot);
     }
 
     public void EnsureProgramDataDirectories(string? managedUserSid = null)
@@ -87,7 +87,7 @@ public sealed class AppPaths
         Directory.CreateDirectory(CoreRoot);
         Directory.CreateDirectory(RuntimeRoot);
         Directory.CreateDirectory(ServiceLogsRoot);
-        WindowsPathSecurity.ProtectRuntimeDirectory(RuntimeRoot);
+        WindowsPathSecurity.ProtectRuntimeDirectory(RuntimeRoot, managedUserSid);
         WindowsPathSecurity.ProtectServiceLogDirectory(ServiceLogsRoot);
         if (!string.IsNullOrWhiteSpace(managedUserSid))
         {

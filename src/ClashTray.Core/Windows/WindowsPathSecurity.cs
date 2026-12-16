@@ -1,3 +1,4 @@
+using System.Security;
 using System.Security.AccessControl;
 using System.Security.Principal;
 
@@ -5,7 +6,7 @@ namespace ClashTray.Core;
 
 internal static class WindowsPathSecurity
 {
-    public static void ProtectRuntimeDirectory(string path)
+    public static void ProtectRuntimeDirectory(string path, string? managedUserSid = null)
     {
         if (!OperatingSystem.IsWindows())
         {
@@ -21,7 +22,32 @@ internal static class WindowsPathSecurity
         AddFullControlRule(security, currentUser);
         AddFullControlRule(security, administrators);
         AddFullControlRule(security, localSystem);
+        if (!string.IsNullOrWhiteSpace(managedUserSid))
+        {
+            // The service runs as LocalSystem; the installed desktop user must keep
+            // access to the shared runtime directory it writes candidate configs to.
+            SecurityIdentifier managedUser = new SecurityIdentifier(managedUserSid);
+            if (!managedUser.Equals(currentUser)) { AddFullControlRule(security, managedUser); }
+        }
+
         new DirectoryInfo(path).SetAccessControl(security);
+    }
+
+    public static void TryProtectRuntimeDirectory(string path, string? managedUserSid = null)
+    {
+        try
+        {
+            ProtectRuntimeDirectory(path, managedUserSid);
+        }
+        catch (Exception exception) when (exception is UnauthorizedAccessException
+            or SecurityException
+            or PrivilegeNotHeldException
+            or IOException)
+        {
+            // The desktop user may not own the service-created runtime directory or
+            // hold WRITE_DAC for it. Startup keeps working against the existing ACL
+            // instead of crashing in the App constructor (issue #8).
+        }
     }
 
     public static void ProtectRuntimeFile(string path)
