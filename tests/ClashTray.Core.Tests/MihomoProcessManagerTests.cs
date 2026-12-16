@@ -590,6 +590,63 @@ public sealed class MihomoProcessManagerTests
             "A state subscriber could not query the manager from another thread before returning.");
     }
 
+    [TestMethod]
+    public async Task RejectedValidationReportsTheBoundedMihomoErrorMessage()
+    {
+        await using MihomoProcessManager manager = new(
+            TimeSpan.FromSeconds(3), TimeSpan.FromSeconds(3), null,
+            info =>
+            {
+                info.FileName = Path.Combine(Environment.SystemDirectory, "cmd.exe");
+                info.ArgumentList.Clear();
+                info.Arguments = "/d /c echo time=2026-01-01T00:00:00Z level=error msg=\"yaml: line 1: did not find expected ',' or ']'\"& echo configuration file test.yaml test failed& exit /b 1";
+                return new Process { StartInfo = info };
+            });
+
+        MihomoValidationResult result = await manager.ValidateWithDetailsAsync(TestOptions());
+
+        Assert.IsFalse(result.IsValid);
+        Assert.IsNotNull(result.Details);
+        StringAssert.Contains(result.Details, "yaml: line 1: did not find expected ',' or ']'", StringComparison.Ordinal);
+        Assert.IsFalse(result.Details.Contains("configuration file", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [TestMethod]
+    public async Task SuccessfulValidationHasNoFailureDetails()
+    {
+        await using MihomoProcessManager manager = new(
+            TimeSpan.FromSeconds(3), TimeSpan.FromSeconds(3), null,
+            info =>
+            {
+                info.FileName = Path.Combine(Environment.SystemDirectory, "cmd.exe");
+                info.ArgumentList.Clear();
+                info.Arguments = "/d /c echo time=2026-01-01T00:00:00Z level=info msg=\"Initial configuration complete\"& echo configuration file test.yaml test is successful& exit /b 0";
+                return new Process { StartInfo = info };
+            });
+
+        MihomoValidationResult result = await manager.ValidateWithDetailsAsync(TestOptions());
+
+        Assert.IsTrue(result.IsValid);
+        Assert.IsNull(result.Details);
+    }
+
+    [TestMethod]
+    public void ValidationDetailsKeepOnlyABoundedTailOfMessages()
+    {
+        MihomoValidationOutput output = new();
+        for (int index = 0; index < 20; index++)
+        {
+            output.Add($"time=2026-01-01T00:00:00Z level=error msg=\"error-{index}\"");
+        }
+
+        string? details = output.Describe();
+
+        Assert.IsNotNull(details);
+        StringAssert.Contains(details, "error-19", StringComparison.Ordinal);
+        Assert.IsFalse(details.Contains("error-0", StringComparison.Ordinal));
+        Assert.IsLessThanOrEqualTo(6, details.Split('；').Length);
+    }
+
     private static MihomoProcessOptions TestOptions() => new("test-core", "test.yaml", Path.GetTempPath(), AppContext.BaseDirectory);
 
     private static Process CreateExitProcess(ProcessStartInfo info, int exitCode)

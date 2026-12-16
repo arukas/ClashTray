@@ -44,10 +44,13 @@ public sealed class MihomoConfigurationCandidateValidator : IConfigurationCandid
 
             await using MihomoProcessManager validator = new MihomoProcessManager();
             MihomoProcessOptions options = new(executablePath, runtimeCandidatePath, runtimeDirectory, _paths.ExternalUiRoot);
-            bool valid = await validator.ValidateAsync(options, cancellationToken);
-            if (!valid)
+            MihomoValidationResult validation = await validator.ValidateWithDetailsAsync(options, cancellationToken);
+            if (!validation.IsValid)
             {
-                throw new InvalidDataException("Mihomo 拒绝了候选配置。");
+                string message = string.IsNullOrWhiteSpace(validation.Details)
+                    ? "Mihomo 拒绝了候选配置。"
+                    : $"Mihomo 拒绝了候选配置：{validation.Details}";
+                throw new InvalidDataException(message);
             }
         }
         finally

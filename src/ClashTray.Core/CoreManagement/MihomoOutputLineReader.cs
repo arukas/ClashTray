@@ -6,13 +6,11 @@ internal static class MihomoOutputLineReader
 {
     private const int MaxLogLineCharacters = 64 * 1024;
 
-    internal static async Task DrainValidationOutputAsync(StreamReader reader, CancellationToken cancellationToken)
-    {
-        char[] buffer = new char[8 * 1024];
-        while (await reader.ReadAsync(buffer.AsMemory(), cancellationToken) > 0)
-        {
-        }
-    }
+    internal static Task DrainValidationOutputAsync(
+        TextReader reader,
+        MihomoValidationOutput output,
+        CancellationToken cancellationToken) =>
+        DrainOutputAsync(reader, isError: true, (line, _) => output.Add(line), cancellationToken);
 
     [System.Diagnostics.CodeAnalysis.SuppressMessage(
         "Design",
@@ -96,4 +94,68 @@ internal static class MihomoOutputLineReader
             truncated = false;
         }
     }
+}
+
+// Keeps a small tail of the one-shot validation output so a rejected candidate
+// can report why Mihomo refused it instead of a single generic sentence.
+internal sealed class MihomoValidationOutput
+{
+    private const int MaxLines = 6;
+    private const int MaxMessageCharacters = 512;
+    private readonly Queue<string> _messages = new();
+
+    public void Add(string line)
+    {
+        if (string.IsNullOrWhiteSpace(line))
+        {
+            return;
+        }
+
+        string message = line.Trim();
+        if (message.Contains("level=", StringComparison.Ordinal)
+            && !message.Contains("level=error", StringComparison.Ordinal)
+            && !message.Contains("level=fatal", StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        if (message.Contains("configuration file ", StringComparison.Ordinal)
+            && (message.Contains("test failed", StringComparison.Ordinal)
+                || message.Contains("test is successful", StringComparison.Ordinal)))
+        {
+            return;
+        }
+
+        const string marker = "msg=\"";
+        int start = message.IndexOf(marker, StringComparison.Ordinal);
+        if (start >= 0)
+        {
+            int valueStart = start + marker.Length;
+            int end = message.LastIndexOf('"');
+            if (end > valueStart)
+            {
+                message = message[valueStart..end];
+            }
+        }
+
+        message = message.Trim();
+        if (message.Length == 0)
+        {
+            return;
+        }
+
+        if (message.Length > MaxMessageCharacters)
+        {
+            message = message[..MaxMessageCharacters] + "…";
+        }
+
+        if (_messages.Count >= MaxLines)
+        {
+            _messages.Dequeue();
+        }
+
+        _messages.Enqueue(message);
+    }
+
+    public string? Describe() => _messages.Count == 0 ? null : string.Join("；", _messages);
 }

@@ -5,6 +5,8 @@ using ClashTray.Contracts;
 
 namespace ClashTray.Core;
 
+public sealed record MihomoValidationResult(bool IsValid, string? Details);
+
 public sealed class MihomoProcessManager : IAsyncDisposable
 {
     private static readonly TimeSpan DefaultValidationTimeout = TimeSpan.FromSeconds(15);
@@ -82,7 +84,11 @@ public sealed class MihomoProcessManager : IAsyncDisposable
         _validationProcessFactory = validationProcessFactory ?? (startInfo => new Process { StartInfo = startInfo });
     }
 
-    public async Task<bool> ValidateAsync(MihomoProcessOptions options, CancellationToken cancellationToken = default)
+    public async Task<bool> ValidateAsync(MihomoProcessOptions options, CancellationToken cancellationToken = default) =>
+        (await ValidateWithDetailsAsync(options, cancellationToken).ConfigureAwait(false)).IsValid;
+
+    public async Task<MihomoValidationResult> ValidateWithDetailsAsync(
+        MihomoProcessOptions options, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(options);
         await EnterOperationAsync(cancellationToken).ConfigureAwait(false);
@@ -99,9 +105,9 @@ public sealed class MihomoProcessManager : IAsyncDisposable
             timeout.CancelAfter(_validationTimeout);
             try
             {
-                int result = await RunOneShotAsync(options, timeout.Token).ConfigureAwait(false);
+                (int result, string? details) = await RunOneShotAsync(options, timeout.Token).ConfigureAwait(false);
                 Report(result == 0 ? CoreState.Stopped : CoreState.Failed);
-                return result == 0;
+                return new(result == 0, result == 0 ? null : details);
             }
             catch (OperationCanceledException exception) when (!cancellationToken.IsCancellationRequested)
             {
@@ -340,7 +346,8 @@ public sealed class MihomoProcessManager : IAsyncDisposable
         }
     }
 
-    private async Task<int> RunOneShotAsync(MihomoProcessOptions options, CancellationToken cancellationToken)
+    private async Task<(int ExitCode, string? Details)> RunOneShotAsync(
+        MihomoProcessOptions options, CancellationToken cancellationToken)
     {
         ProcessStartInfo startInfo = options.CreateStartInfo(validateOnly: true);
         using Process process = _validationProcessFactory(startInfo);
@@ -349,9 +356,10 @@ public sealed class MihomoProcessManager : IAsyncDisposable
             throw new InvalidOperationException("Unable to start Mihomo validation.");
         }
 
+        MihomoValidationOutput output = new();
         using CancellationTokenSource drainCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        Task standardOutput = MihomoOutputLineReader.DrainValidationOutputAsync(process.StandardOutput, drainCancellation.Token);
-        Task standardError = MihomoOutputLineReader.DrainValidationOutputAsync(process.StandardError, drainCancellation.Token);
+        Task standardOutput = MihomoOutputLineReader.DrainValidationOutputAsync(process.StandardOutput, output, drainCancellation.Token);
+        Task standardError = MihomoOutputLineReader.DrainValidationOutputAsync(process.StandardError, output, drainCancellation.Token);
         Task drains = Task.WhenAll(standardOutput, standardError);
         ProcessJobObject? job = null;
         using CancellationTokenSource cleanup = new();
@@ -364,7 +372,7 @@ public sealed class MihomoProcessManager : IAsyncDisposable
 
             await process.WaitForExitAsync(cancellationToken);
             await drains.WaitAsync(cancellationToken);
-            return process.ExitCode;
+            return (process.ExitCode, output.Describe());
         }
         catch (Exception failure)
         {
