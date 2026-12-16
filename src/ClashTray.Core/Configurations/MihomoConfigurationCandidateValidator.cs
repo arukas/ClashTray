@@ -44,6 +44,9 @@ public sealed class MihomoConfigurationCandidateValidator : IConfigurationCandid
 
             await using MihomoProcessManager validator = new MihomoProcessManager();
             MihomoProcessOptions options = new(executablePath, runtimeCandidatePath, runtimeDirectory, _paths.ExternalUiRoot);
+            options.AddSafePaths(MihomoSafePaths.Collect(
+                await BoundedYamlReader.ReadFileAsync(runtimeCandidatePath, cancellationToken),
+                cancellationToken));
             MihomoValidationResult validation = await validator.ValidateWithDetailsAsync(options, cancellationToken);
             if (!validation.IsValid)
             {

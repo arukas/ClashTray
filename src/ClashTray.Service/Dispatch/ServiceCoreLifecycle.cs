@@ -153,6 +153,9 @@ internal sealed class ServiceCoreLifecycle : IAsyncDisposable
                 }
 
                 MihomoProcessOptions options = new(executablePath, candidatePath, payload.WorkingDirectory, _paths.ExternalUiRoot);
+                options.AddSafePaths(MihomoSafePaths.Collect(
+                    await BoundedYamlReader.ReadFileAsync(candidatePath, cancellationToken).ConfigureAwait(false),
+                    cancellationToken));
                 if (!await _processManager.ValidateAsync(options, cancellationToken).ConfigureAwait(false))
                 {
                     SetTunState(TunState.Off);

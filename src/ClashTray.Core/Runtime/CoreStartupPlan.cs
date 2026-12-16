@@ -73,6 +73,9 @@ internal sealed class CoreStartupPlan
         await RuntimeConfigBuilder.BuildForCoreStartAsync(
             sourcePath, options.ConfigurationPath, settings with { TunEnabled = false },
             externalUiPath: options.ExternalUiDirectory, cancellationToken: cancellationToken).ConfigureAwait(false);
+        options.AddSafePaths(MihomoSafePaths.Collect(
+            await BoundedYamlReader.ReadFileAsync(options.ConfigurationPath, cancellationToken),
+            cancellationToken));
         MihomoEffectiveListenerPlan listeners = await MihomoListenerPlanAnalyzer.AnalyzeEffectiveFileAsync(
             options.ConfigurationPath, cancellationToken).ConfigureAwait(false);
         if (!listeners.ProxyPlanComplete)
