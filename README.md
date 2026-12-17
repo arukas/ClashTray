@@ -6,7 +6,7 @@
 
 当前发布目标仅为 Windows x64；不提供 x86、ARM64、macOS 或 Linux 版本。
 
-当前正式版本为 **0.3.17**。本版将停核时机推迟到安装切换前，并修复了保存配置后面板入口刷新滞后的问题。请用安装包同步升级桌面端和服务。[发布说明](docs/releases/0.3.17.md)
+当前预发布版本为 **0.3.18-alpha.1**，见 [发布说明](docs/releases/0.3.18.md)。本版修复候选配置校验错误信息、服务目录权限导致的启动崩溃和自定义 provider 路径，并在安装包内置完整 Geo 数据库。
 
 [![CI](https://github.com/arukas/ClashTray/actions/workflows/ci.yml/badge.svg)](https://github.com/arukas/ClashTray/actions/workflows/ci.yml) [![Release](https://github.com/arukas/ClashTray/actions/workflows/release.yml/badge.svg)](https://github.com/arukas/ClashTray/actions/workflows/release.yml)
 
@@ -33,8 +33,8 @@ GitHub Actions 会在 Windows runner 上构建并发布两种 Windows x64 产物
 
 | 版本 | 内容 | 适合谁 |
 | --- | --- | --- |
-| `ClashTray-0.3.17-win-x64-Full.exe` | 自包含 App + Service + 已验证的 Mihomo 核心 | 下载后直接使用 |
-| `ClashTray-0.3.17-win-x64-NoCET.exe` | 自包含 App + Service + 已验证的 Mihomo 核心，关闭 CET 兼容标志 | 补丁较旧、无法启动 .NET 10 的 Windows 10 22H2 |
+| `ClashTray-0.3.18-alpha.1-win-x64-Full.exe` | 自包含 App + Service + 已验证的 Mihomo 核心 | 下载后直接使用 |
+| `ClashTray-0.3.18-alpha.1-win-x64-NoCET.exe` | 自包含 App + Service + 已验证的 Mihomo 核心，关闭 CET 兼容标志 | 补丁较旧、无法启动 .NET 10 的 Windows 10 22H2 |
 
 发布时，GitHub Actions 从 Mihomo 官方 latest 获取稳定版，将版本和 SHA-256 写入构建工作区的 `packaging/mihomo-release.json`。互操作测试、Full 和 NoCET 打包共用这份清单。本地构建默认使用仓库内的清单。NoCET 只作为旧补丁 Windows 10 的兼容包，关闭 .NET 进程的 CET 兼容标志，会减少一层硬件控制流防护；普通用户优先选择 Full。
 
@@ -78,10 +78,10 @@ dotnet test ClashTray.sln --configuration Debug --property:Platform=x64 --no-bui
 
 ```powershell
 # 默认 Full：包含经过校验的 Mihomo 核心
-.\packaging\Build-EXE.ps1 -Configuration Release -PackageVersion 0.3.17 -Variant Full
+.\packaging\Build-EXE.ps1 -Configuration Release -PackageVersion 0.3.18-alpha.1 -Variant Full
 
 # 旧版 Windows 10 兼容包：自包含、包含核心、关闭 CET
-.\packaging\Build-EXE.ps1 -Configuration Release -PackageVersion 0.3.17 -Variant NoCET
+.\packaging\Build-EXE.ps1 -Configuration Release -PackageVersion 0.3.18-alpha.1 -Variant NoCET
 ```
 
 从 [文档索引](docs/README.md) 可直接找到 [开发环境](docs/setup.md)、[模块边界测试](tests/ClashTray.Core.Tests/ArchitectureBoundaryTests.cs)、[测试环境](docs/test-environment.md) 与 [发布流程](docs/release.md)。旧的 `Build-MSIX.ps1` 和 `packaging/ClashTray.Package` 保留作实验性 / 历史打包材料；当前发布路径是 Inno Setup LZMA2 solid 压缩的 EXE 安装器。
