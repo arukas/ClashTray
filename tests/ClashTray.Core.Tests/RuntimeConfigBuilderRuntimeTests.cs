@@ -358,6 +358,63 @@ public sealed class RuntimeConfigBuilderRuntimeTests
     }
 
     [TestMethod]
+    public async Task RuntimeConfigBuilderEnablesGeoAutoUpdateAndReplacesProfileValues()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "ClashTrayTests", Guid.NewGuid().ToString("N"));
+        AppPaths paths = new AppPaths(Path.Combine(root, "local"), Path.Combine(root, "program"));
+        paths.EnsureDirectories();
+        string source = Path.Combine(paths.ConfigurationsRoot, "source.yaml");
+        string destination = Path.Combine(paths.RuntimeRoot, "mihomo", "active.yaml");
+        string candidate = Path.Combine(paths.RuntimeRoot, "mihomo", "candidate.yaml");
+        await File.WriteAllTextAsync(
+            source,
+            "geo-auto-update: false\n"
+            + "'geo-update-interval': 6\n"
+            + "geox-url:\n  geoip: https://example.test/geoip.dat\n"
+            + "proxies: []\n");
+
+        try
+        {
+            await RuntimeConfigBuilder.BuildAsync(source, destination, new AppSettings(ControllerPort: 9191));
+            string generated = await File.ReadAllTextAsync(destination);
+
+            Assert.AreEqual(1, CountRootKey(generated, "geo-auto-update"));
+            Assert.AreEqual(1, CountRootKey(generated, "geo-update-interval"));
+            StringAssert.Contains(generated, "geo-auto-update: true", StringComparison.Ordinal);
+            StringAssert.Contains(generated, "geo-update-interval: 24", StringComparison.Ordinal);
+            Assert.IsFalse(generated.Contains("geo-auto-update: false", StringComparison.Ordinal));
+            StringAssert.Contains(generated, "geox-url:", StringComparison.Ordinal);
+            StringAssert.Contains(generated, "https://example.test/geoip.dat", StringComparison.Ordinal);
+
+            await RuntimeConfigBuilder.BuildForCoreStartAsync(
+                source, destination, new AppSettings(ControllerPort: 9191), externalUiPath: null);
+            generated = await File.ReadAllTextAsync(destination);
+            Assert.AreEqual(1, CountRootKey(generated, "geo-auto-update"));
+            Assert.AreEqual(1, CountRootKey(generated, "geo-update-interval"));
+            StringAssert.Contains(generated, "geo-auto-update: true", StringComparison.Ordinal);
+            StringAssert.Contains(generated, "geo-update-interval: 24", StringComparison.Ordinal);
+
+            await RuntimeConfigBuilder.BuildControllerCandidateAsync(destination, candidate, 52341);
+            string controllerCandidate = await File.ReadAllTextAsync(candidate);
+            Assert.AreEqual(1, CountRootKey(controllerCandidate, "geo-auto-update"));
+            Assert.AreEqual(1, CountRootKey(controllerCandidate, "geo-update-interval"));
+            StringAssert.Contains(controllerCandidate, "geo-auto-update: true", StringComparison.Ordinal);
+            StringAssert.Contains(controllerCandidate, "geo-update-interval: 24", StringComparison.Ordinal);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private static int CountRootKey(string yaml, string key) =>
+        yaml.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries)
+            .Count(line => System.Text.RegularExpressions.Regex.IsMatch(
+                line,
+                $@"^(?:{System.Text.RegularExpressions.Regex.Escape(key)}|['""]{System.Text.RegularExpressions.Regex.Escape(key)}['""])\s*:",
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant));
+
+    [TestMethod]
     public async Task RunningCoreUsesProgramNetworkSettingsOverControllerConfig()
     {
         await using TestFixtureDirectory fixtureDirectory = new();

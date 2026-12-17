@@ -174,6 +174,11 @@ public static class RuntimeConfigBuilder
         managedSettings.Add($"port: {settings.HttpPort}");
         managedSettings.Add($"mixed-port: {settings.MixedPort}");
         managedSettings.Add($"socks-port: {settings.SocksPort}");
+        // The installer seeds the bundled geo databases into the Mihomo home
+        // directory. Keep Mihomo's geo updater registered so those seeded files
+        // are replaced with newer data once they age past the update interval.
+        managedSettings.Add("geo-auto-update: true");
+        managedSettings.Add("geo-update-interval: 24");
         InsertBeforeDocumentEnd(filtered, managedSettings, documentScope);
 
         return await WriteRuntimeFileAsync(Path.GetDirectoryName(destinationPath)!, destinationPath, filtered, cancellationToken)
@@ -267,7 +272,9 @@ public static class RuntimeConfigBuilder
         || key.Equals("log-level", StringComparison.OrdinalIgnoreCase)
         || key.Equals("port", StringComparison.OrdinalIgnoreCase)
         || key.Equals("mixed-port", StringComparison.OrdinalIgnoreCase)
-        || key.Equals("socks-port", StringComparison.OrdinalIgnoreCase);
+        || key.Equals("socks-port", StringComparison.OrdinalIgnoreCase)
+        || key.Equals("geo-auto-update", StringComparison.OrdinalIgnoreCase)
+        || key.Equals("geo-update-interval", StringComparison.OrdinalIgnoreCase);
 
 
 
