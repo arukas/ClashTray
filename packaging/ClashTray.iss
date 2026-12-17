@@ -554,6 +554,7 @@ begin
   UpgradeDirectories[1].Path := ExpandConstant('{app}\Service');
   UpgradeDirectories[2].Path := ExpandConstant('{commonappdata}\ClashTray\core');
   UpgradeDirectories[3].Path := ExpandConstant('{commonappdata}\ClashTray\ui');
+  UpgradeDirectories[4].Path := ExpandConstant('{commonappdata}\ClashTray\geo');
   for I := 0 to GetArrayLength(UpgradeDirectories) - 1 do
   begin
     UpgradeDirectories[I].Backup := UpgradeDirectories[I].Path + '.previous';

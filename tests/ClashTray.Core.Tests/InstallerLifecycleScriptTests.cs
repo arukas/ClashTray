@@ -54,4 +54,30 @@ public sealed class InstallerLifecycleScriptTests
         Assert.IsTrue(enforce > verify, "Inno must enforce the verification result within its install transaction.");
         Assert.IsTrue(rollback > verify, "A failed verified upgrade must have a rollback path.");
     }
+
+    [TestMethod]
+    public void EveryUpgradeDirectoryBackupSlotIsInitialized()
+    {
+        string script = ReadInstallerScript();
+        System.Text.RegularExpressions.Match declaration = System.Text.RegularExpressions.Regex.Match(
+            script,
+            @"UpgradeDirectories\s*:\s*array\s*\[0\.\.(\d+)\]\s*of\s*TUpgradeDirectory;");
+        Assert.IsTrue(declaration.Success, "The upgrade directory array declaration is missing.");
+        int lastIndex = int.Parse(declaration.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture);
+        int checkStart = script.IndexOf("function CheckUpgradeDirectories(): Boolean;", StringComparison.Ordinal);
+        int checkEnd = script.IndexOf("function BackupExistingInstall(): Boolean;", checkStart, StringComparison.Ordinal);
+        Assert.IsTrue(checkStart >= 0 && checkEnd > checkStart, "CheckUpgradeDirectories was not found.");
+        string check = script[checkStart..checkEnd];
+
+        for (int index = 0; index <= lastIndex; index++)
+        {
+            Assert.IsTrue(
+                System.Text.RegularExpressions.Regex.IsMatch(
+                    check,
+                    $@"UpgradeDirectories\[{index}\]\.Path\s*:="),
+                $"UpgradeDirectories[{index}] has no Path initialization; rollback would skip that directory.");
+        }
+
+        StringAssert.Contains(check, "ExpandConstant('{commonappdata}\\ClashTray\\geo')", StringComparison.Ordinal);
+    }
 }
