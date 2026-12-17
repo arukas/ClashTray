@@ -29,6 +29,7 @@ public sealed class MihomoConfigurationCandidateValidator : IConfigurationCandid
         }
 
         await ManagedCoreVerifier.ValidateAsync(_paths, cancellationToken);
+        BundledGeoData.EnsureProvisioned(_paths, cancellationToken);
         string runtimeDirectory = _paths.MihomoWorkingDirectory;
         string runtimeCandidatePath = Path.Combine(
             runtimeDirectory,

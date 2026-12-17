@@ -93,6 +93,7 @@ foreach ($path in @(
     (Join-Path $installRoot 'App\ClashTray.App.exe'),
     (Join-Path $programRoot 'core\mihomo.exe'),
     (Join-Path $programRoot 'core\mihomo.manifest.json'),
+    (Join-Path $programRoot 'geo\GeoIP.dat'),
     (Join-Path $programRoot 'ui\index.html')
 )) {
     $oldHashes[$path] = (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash
@@ -121,13 +122,14 @@ if ((Get-Content -LiteralPath $backupMarker -Raw).Trim() -ne 'previous') {
 # Compile the production installer script with an invalid service executable.
 # This exercises Inno rollback and a real SCM startup failure without a product test flag.
 $fixture = Join-Path $env:RUNNER_TEMP ('clashtray-failed-upgrade-' + [guid]::NewGuid().ToString('N'))
-foreach ($component in @('App', 'Core', 'Dashboard')) {
+foreach ($component in @('App', 'Core', 'Dashboard', 'Geo')) {
     New-Item -ItemType Directory -Path (Join-Path $fixture $component) | Out-Null
 }
 Set-Content -LiteralPath (Join-Path $fixture 'App\ClashTray.Service.exe') -Value 'not a Windows executable'
 Set-Content -LiteralPath (Join-Path $fixture 'Core\mihomo.exe') -Value 'replacement core fixture'
 Set-Content -LiteralPath (Join-Path $fixture 'Core\mihomo.manifest.json') -Value '{}'
 Set-Content -LiteralPath (Join-Path $fixture 'Dashboard\index.html') -Value 'replacement dashboard fixture'
+Set-Content -LiteralPath (Join-Path $fixture 'Geo\GeoIP.dat') -Value 'replacement geo fixture'
 
 $iscc = Get-Command ISCC.exe -ErrorAction Stop
 $productVersion = & (Join-Path $PSScriptRoot 'Get-ProductVersion.ps1')

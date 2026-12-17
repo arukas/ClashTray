@@ -136,6 +136,11 @@ jobs:
             throw 'The pinned MetaCubeXD release manifest is invalid.'
           }
 
+          $geoRelease = Get-Content -LiteralPath '.\packaging\geo-release.json' -Raw | ConvertFrom-Json
+          if ($geoRelease.sourceCommit -notmatch '^[0-9a-f]{40}$' -or $geoRelease.licenseSha256 -notmatch '^[a-fA-F0-9]{64}$' -or $geoRelease.files.Count -ne 4) {
+            throw 'The pinned Geo data release manifest is invalid.'
+          }
+
           $outputRoot = Join-Path $env:GITHUB_WORKSPACE 'release-output'
           New-Item -ItemType Directory -Path $outputRoot -Force | Out-Null
           $releaseManifest = [ordered]@{
@@ -143,6 +148,7 @@ jobs:
             sourceCommit = $env:GITHUB_SHA
             mihomo = $mihomoRelease
             metacubexd = $dashboardRelease
+            geo = $geoRelease
           }
           $releaseManifest | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $outputRoot 'release-manifest.json') -Encoding utf8
 

@@ -8,11 +8,12 @@ $repo = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 $root = [IO.Path]::GetFullPath($ResultsDirectory)
 if (Test-Path -LiteralPath $root) { throw "Use a fresh fixture directory: $root" }
 $payload = Join-Path $root 'payload'
-foreach ($part in 'App','Core','Dashboard') {
+foreach ($part in 'App','Core','Dashboard','Geo') {
     $dir = New-Item -Path (Join-Path $payload $part) -ItemType Directory -Force
     [IO.File]::WriteAllText((Join-Path $dir.FullName 'fixture.txt'), 'compiler fixture')
 }
 [IO.File]::WriteAllText((Join-Path $payload 'Core/mihomo.manifest.json'), '{}')
+[IO.File]::WriteAllText((Join-Path $payload 'Geo/GeoIP.dat'), 'compiler fixture')
 
 $project = Join-Path $root 'VersionProbe.proj'
 $results = foreach ($version in '0.3.12','0.3.12-rc.1') {

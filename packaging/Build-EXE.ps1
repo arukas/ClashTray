@@ -66,6 +66,29 @@ $mihomoBinaryArchivePath = Join-Path $stageRoot "mihomo-windows-amd64-$mihomoVer
 $coreExtract = Join-Path $stageRoot 'mihomo-extract'
 $dashboardExtract = Join-Path $stageRoot 'metacubexd-extract'
 $dashboardPayload = Join-Path $payloadRoot 'Dashboard'
+$geoPayload = Join-Path $payloadRoot 'Geo'
+
+$geoRelease = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'geo-release.json') -Raw | ConvertFrom-Json
+$geoSourceCommit = $geoRelease.sourceCommit
+$geoSourceBranch = $geoRelease.sourceBranch
+$geoLicenseCommit = $geoRelease.licenseCommit
+$geoLicenseSha256 = $geoRelease.licenseSha256
+$geoFiles = @($geoRelease.files)
+if (($geoSourceCommit -notmatch '^[0-9a-f]{40}$') -or ($geoSourceBranch -notmatch '^[a-z]+$') -or ($geoFiles.Count -ne 4) -or ($geoLicenseCommit -notmatch '^[0-9a-f]{40}$') -or ($geoLicenseSha256 -notmatch '^[a-fA-F0-9]{64}$')) {
+    throw 'Invalid pinned Geo data release metadata.'
+}
+$geoPayloadUriRoot = "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/$geoSourceCommit"
+foreach ($geoFile in $geoFiles) {
+    if (($geoFile.asset -notmatch '^[A-Za-z0-9][A-Za-z0-9.-]*$') -or ($geoFile.target -notmatch '^[A-Za-z0-9][A-Za-z0-9.-]*$') -or ($geoFile.sha256 -notmatch '^[a-fA-F0-9]{64}$')) {
+        throw 'Invalid pinned Geo data release file entry.'
+    }
+}
+$expectedGeoTargets = @('GeoIP.dat', 'GeoSite.dat', 'Country.mmdb', 'ASN.mmdb')
+$actualGeoTargets = @($geoFiles | ForEach-Object { $_.target })
+if (Compare-Object $expectedGeoTargets $actualGeoTargets) {
+    throw 'Pinned Geo data release metadata must provide GeoIP.dat, GeoSite.dat, Country.mmdb and ASN.mmdb.'
+}
+$geoLicenseUri = "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/$geoLicenseCommit/LICENSE"
 
 $mihomoBinaryArchiveUri = "https://github.com/MetaCubeX/mihomo/releases/download/$mihomoVersion/mihomo-windows-amd64-$mihomoVersion.zip"
 $mihomoBinaryArchiveSha256 = $mihomoRelease.windowsAmd64Sha256
@@ -344,6 +367,59 @@ function Prepare-MetaCubeXdPayload {
     }
 }
 
+function Prepare-BundledGeoPayload {
+    New-Item -ItemType Directory -Path $geoPayload -Force | Out-Null
+    foreach ($geoFile in $geoFiles) {
+        $uri = "$geoPayloadUriRoot/$($geoFile.asset)"
+        $downloadPath = Join-Path $geoPayload "$($geoFile.target).download"
+        Write-Host "Downloading pinned Geo data $($geoFile.asset)..."
+        Invoke-WebRequest -Uri $uri -OutFile $downloadPath
+        $actualHash = (Get-FileHash -LiteralPath $downloadPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($actualHash -ne $geoFile.sha256.ToLowerInvariant()) {
+            throw "Geo data SHA-256 mismatch for $($geoFile.asset). Expected $($geoFile.sha256), received $actualHash."
+        }
+
+        Move-Item -LiteralPath $downloadPath -Destination (Join-Path $geoPayload $geoFile.target) -Force
+    }
+
+    $licensePath = Join-Path $geoPayload 'MetaRulesDat-LICENSE.txt'
+    Invoke-WebRequest -Uri $geoLicenseUri -OutFile $licensePath
+    $licenseHash = (Get-FileHash -LiteralPath $licensePath -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($licenseHash -ne $geoLicenseSha256.ToLowerInvariant()) {
+        throw "Geo data license SHA-256 mismatch. Expected $geoLicenseSha256, received $licenseHash."
+    }
+
+    $releaseMetadataPath = Join-Path $geoPayload 'GeoData-Release.txt'
+    @(
+        "Geo data source: MetaCubeX/meta-rules-dat ($geoSourceBranch @ $geoSourceCommit)"
+        'License: GNU General Public License v3.0'
+        ''
+        "Source archive: https://github.com/MetaCubeX/meta-rules-dat/tree/$geoSourceCommit"
+        "License source: $geoLicenseUri"
+        ''
+        'Upstream project: MetaCubeX/meta-rules-dat'
+        'These GeoIP/GeoSite/MMDB/ASN databases are distributed unmodified by ClashTray.'
+        'Meta-rules-dat is licensed separately under GNU GPL v3.0.'
+        'ClashTray itself is licensed under the MIT License.'
+        ''
+        'Pinned files:'
+    ) + @($geoFiles | ForEach-Object { "  $($_.asset) -> $($_.target) SHA-256 $($_.sha256)" }) |
+        Set-Content -LiteralPath $releaseMetadataPath -Encoding ascii
+
+    $metadata = Get-Content -LiteralPath $releaseMetadataPath -Raw
+    foreach ($requiredLine in @(
+        'Geo data source:'
+        'License: GNU General Public License v3.0'
+        'Source archive:'
+        'License source:'
+        'Upstream project:'
+    )) {
+        if ($metadata -notmatch [regex]::Escape($requiredLine)) {
+            throw "Geo data release metadata is missing required entry: $requiredLine"
+        }
+    }
+}
+
 if (-not (Test-Path -LiteralPath $appProject -PathType Leaf)) {
     throw "App project was not found: $appProject"
 }
@@ -366,6 +442,7 @@ if (Test-Path -LiteralPath $stageRoot) {
 }
 New-Item -ItemType Directory -Path $stageRoot, $outputRoot -Force | Out-Null
 Prepare-MetaCubeXdPayload
+Prepare-BundledGeoPayload
 
 $appPublishArguments = @(
     'publish', $appProject,
@@ -428,6 +505,11 @@ $requiredPayloadFiles += @(
     (Join-Path $corePayload 'mihomo.manifest.json'),
     (Join-Path $corePayload 'Mihomo-LICENSE.txt'),
     (Join-Path $corePayload 'Mihomo-Release.txt')
+)
+$requiredPayloadFiles += @($expectedGeoTargets | ForEach-Object { Join-Path $geoPayload $_ })
+$requiredPayloadFiles += @(
+    (Join-Path $geoPayload 'MetaRulesDat-LICENSE.txt'),
+    (Join-Path $geoPayload 'GeoData-Release.txt')
 )
 foreach ($requiredFile in $requiredPayloadFiles) {
     if (-not (Test-Path -LiteralPath $requiredFile -PathType Leaf)) {

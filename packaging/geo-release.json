@@ -1,0 +1,28 @@
+{
+  "sourceBranch": "release",
+  "sourceCommit": "94df3e253b6e43755379ad348867b099fee58040",
+  "licenseCommit": "d5c07fe6e90ce163e73b52e74e03965cf03b9f3a",
+  "licenseSha256": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986",
+  "files": [
+    {
+      "asset": "geoip.dat",
+      "target": "GeoIP.dat",
+      "sha256": "51f2d65dc6427334235b09e1477963c087241d25f0c16bbf9da744d1f4b51013"
+    },
+    {
+      "asset": "geosite.dat",
+      "target": "GeoSite.dat",
+      "sha256": "565d7c61d6b9c2510de96df7676641859f8741244ef6288b07282d7d6d37a9ba"
+    },
+    {
+      "asset": "country.mmdb",
+      "target": "Country.mmdb",
+      "sha256": "c03dce77031b24ae3fe1aa1c2206cedf8cbbbd0b563002f6e83f71d72a8584aa"
+    },
+    {
+      "asset": "GeoLite2-ASN.mmdb",
+      "target": "ASN.mmdb",
+      "sha256": "e8cede591d160c88646a255db7f25da9088bbc9fcf8a3301425e375da07f462b"
+    }
+  ]
+}

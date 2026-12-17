@@ -28,6 +28,9 @@ public sealed class AppPaths
 
     public string ExternalUiEntryPoint => Path.Combine(ExternalUiRoot, "index.html");
 
+    // Read-only GeoIP/GeoSite/MMDB/ASN data shipped with the installer.
+    public string BundledGeoRoot => Path.Combine(ProgramRoot, "geo");
+
     public string ConfigurationsRoot => Path.Combine(LocalRoot, "configurations");
 
     public string RuntimeRoot => Path.Combine(ProgramRoot, "runtime");

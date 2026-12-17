@@ -63,11 +63,13 @@ MinVersion=10.0.17763
 [Files]
 Source: "{#PayloadRoot}\App\*"; DestDir: "{app}\App"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#PayloadRoot}\Dashboard\*"; DestDir: "{commonappdata}\ClashTray\ui"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#PayloadRoot}\Geo\*"; DestDir: "{commonappdata}\ClashTray\geo"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#PayloadRoot}\Core\*"; DestDir: "{commonappdata}\ClashTray\core"; Excludes: "mihomo.manifest.json"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#PayloadRoot}\Core\mihomo.manifest.json"; DestDir: "{commonappdata}\ClashTray\core"; Flags: ignoreversion; AfterInstall: InstallVerifiedService
 
 [Dirs]
 Name: "{commonappdata}\ClashTray\core"; Permissions: users-readexec admins-full system-full
+Name: "{commonappdata}\ClashTray\geo"; Permissions: users-readexec admins-full system-full
 Name: "{commonappdata}\ClashTray\ui"; Permissions: users-readexec admins-full system-full
 
 [Icons]
@@ -129,7 +131,7 @@ var
   ServiceImagePathChanged: Boolean;
   NewServiceStartAttempted: Boolean;
   InstallUserSid: string;
-  UpgradeDirectories: array [0..3] of TUpgradeDirectory;
+  UpgradeDirectories: array [0..4] of TUpgradeDirectory;
 
 function OpenSCManager(MachineName, DatabaseName: NativeUInt; DesiredAccess: Cardinal): NativeUInt;
   external 'OpenSCManagerW@advapi32.dll stdcall';

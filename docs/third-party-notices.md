@@ -28,6 +28,12 @@ The current release payload is MetaCubeXD `v1.273.1`, downloaded from the offici
 
 ClashTray does not load a remote dashboard at runtime and does not enable LAN access or add the controller secret to the dashboard URL. MetaCubeXD remains governed by its upstream MIT license.
 
+## meta-rules-dat Geo data
+
+ClashTray redistributes unmodified GeoIP/GeoSite/MMDB/ASN databases from [MetaCubeX/meta-rules-dat](https://github.com/MetaCubeX/meta-rules-dat) so a fresh installation can validate and start Mihomo without downloading them first.
+
+The installed files are pinned by commit and SHA-256 in `packaging/geo-release.json`: `GeoIP.dat`, `GeoSite.dat`, `Country.mmdb` and `ASN.mmdb`. The installer places them under the ProgramData `geo` directory and includes the meta-rules-dat GPLv3 license text and source metadata. Mihomo's own geo auto-update replaces these files with newer versions once the core runs. Meta-rules-dat remains governed by the GNU GPL v3.0.
+
 ## Microsoft Windows App SDK and WinUI 3
 
 The desktop UI uses Microsoft Windows App SDK and WinUI 3 through NuGet. The package's license and notice files remain governed by the corresponding Microsoft package distribution and should be included in release artifacts when required by the selected distribution channel.

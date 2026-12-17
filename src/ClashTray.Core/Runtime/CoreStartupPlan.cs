@@ -31,6 +31,7 @@ internal sealed class CoreStartupPlan
         AppPaths paths, AppSettings settings, string executable, string sourcePath,
         bool useAvailableControllerPortOnce, CancellationToken cancellationToken)
     {
+        BundledGeoData.EnsureProvisioned(paths, cancellationToken);
         ServiceCorePayload payload = new(
             ConfigurationPath: Path.Combine(paths.MihomoWorkingDirectory, "active-config.yaml"),
             WorkingDirectory: paths.MihomoWorkingDirectory,
