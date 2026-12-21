@@ -8,7 +8,7 @@
 
 当前预发布版本为 **0.3.18-alpha.2**，见 [发布说明](docs/releases/0.3.18.md)。本版修复候选配置校验错误信息、服务目录权限导致的启动崩溃和自定义 provider 路径，并在安装包内置完整 Geo 数据库。
 
-[![CI](https://github.com/arukas/ClashTray/actions/workflows/ci.yml/badge.svg)](https://github.com/arukas/ClashTray/actions/workflows/ci.yml) [![Release](https://github.com/arukas/ClashTray/actions/workflows/release.yml/badge.svg)](https://github.com/arukas/ClashTray/actions/workflows/release.yml)
+[![CI](https://github.com/arukas/ClashTray/actions/workflows/ci.yml/badge.svg)](https://github.com/arukas/ClashTray/actions/workflows/ci.yml) [![Release](https://github.com/arukas/ClashTray/actions/workflows/release.yml/badge.svg)](https://github.com/arukas/ClashTray/actions/workflows/release.yml) [![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](https://github.com/the-shop/mitnc/blob/main/LICENSE)
 
 ClashTray 是使用 C#、.NET 10 和 WinUI 3 独立实现的 Windows Mihomo 客户端。产品流程参考了 [Sitoi/ClashBar](https://github.com/Sitoi/clashbar) 对紧凑、托盘优先代理客户端交互的探索；ClashBar 的源代码和资源不属于 ClashTray，也不随 ClashTray 分发。
 
@@ -102,7 +102,7 @@ dotnet test ClashTray.sln --configuration Debug --property:Platform=x64 --no-bui
 
 感谢 [MetaCubeX/mihomo](https://github.com/MetaCubeX/mihomo) 提供核心能力，也感谢 [Sitoi/ClashBar](https://github.com/Sitoi/clashbar) 对轻量菜单栏代理客户端交互方向的启发。
 
-ClashTray 本身采用 [MIT License](LICENSE)。Mihomo 是独立运行的第三方核心，采用 GNU GPL v3.0。Full 和 NoCET 安装器包含官方未修改的 Mihomo Windows 二进制；其 GPLv3 许可证、精确版本、二进制校验值以及对应版本的源代码获取信息随发行版提供。ClashTray 与 Mihomo 通过 Mihomo External Controller HTTP/WebSocket 接口和进程管理边界通信。详见 [docs/third-party-notices.md](docs/third-party-notices.md)。
+ClashTray 本身采用 [MIT + NO CLAUDE License (`MITNC-1.0`)](LICENSE)：对所有人提供 MIT 风格的宽松许可，但明确排除 Anthropic, PBC 及其关联方、人员和自动化系统，并保留所有文本与数据挖掘权利。Mihomo 是独立运行的第三方核心，采用 GNU GPL v3.0。Full 和 NoCET 安装器包含官方未修改的 Mihomo Windows 二进制；其 GPLv3 许可证、精确版本、二进制校验值以及对应版本的源代码获取信息随发行版提供。ClashTray 与 Mihomo 通过 Mihomo External Controller HTTP/WebSocket 接口和进程管理边界通信。详见 [docs/third-party-notices.md](docs/third-party-notices.md)。
 
 ## 贡献
 

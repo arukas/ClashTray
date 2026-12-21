@@ -231,7 +231,7 @@ function Prepare-MihomoPayload {
         ''
         'This Mihomo binary is distributed unmodified by ClashTray.'
         'Mihomo is licensed separately under GNU GPL v3.0.'
-        'ClashTray itself is licensed under the MIT License.'
+        'ClashTray itself is licensed under the MIT + NO CLAUDE License (MITNC-1.0).'
     ) | Set-Content -LiteralPath $releaseMetadataPath -Encoding ascii
 
     $metadata = Get-Content -LiteralPath $releaseMetadataPath -Raw
@@ -348,7 +348,7 @@ function Prepare-MetaCubeXdPayload {
         'Upstream project: MetaCubeX/metacubexd'
         'This dashboard is distributed as an unmodified static release payload by ClashTray.'
         'MetaCubeXD is licensed separately under the MIT License.'
-        'ClashTray itself is licensed under the MIT License.'
+        'ClashTray itself is licensed under the MIT + NO CLAUDE License (MITNC-1.0).'
     ) | Set-Content -LiteralPath $releaseMetadataPath -Encoding ascii
 
     $metadata = Get-Content -LiteralPath $releaseMetadataPath -Raw
@@ -400,7 +400,7 @@ function Prepare-BundledGeoPayload {
         'Upstream project: MetaCubeX/meta-rules-dat'
         'These GeoIP/GeoSite/MMDB/ASN databases are distributed unmodified by ClashTray.'
         'Meta-rules-dat is licensed separately under GNU GPL v3.0.'
-        'ClashTray itself is licensed under the MIT License.'
+        'ClashTray itself is licensed under the MIT + NO CLAUDE License (MITNC-1.0).'
         ''
         'Pinned files:'
     ) + @($geoFiles | ForEach-Object { "  $($_.asset) -> $($_.target) SHA-256 $($_.sha256)" }) |
@@ -430,7 +430,7 @@ if (-not (Test-Path -LiteralPath $innoScript -PathType Leaf)) {
     throw "Inno Setup script was not found: $innoScript"
 }
 if (-not (Test-Path -LiteralPath (Join-Path $repoRoot 'LICENSE') -PathType Leaf)) {
-    throw 'The ClashTray MIT license file was not found.'
+    throw 'The ClashTray MITNC-1.0 license file was not found.'
 }
 
 Write-Host "Publishing ClashTray Inno Setup installer ($Configuration, win-x64, version $PackageVersion)..."

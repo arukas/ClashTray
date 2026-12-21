@@ -18,7 +18,7 @@ The ClashTray Full and NoCET installers redistribute an official, unmodified Mih
 
 The installed `Mihomo-Release.txt` records the binary archive URL, binary checksum, exact Corresponding Source URL, source archive URL, upstream project, architecture, and the independent license boundary.
 
-Mihomo remains governed by the GNU GPL v3.0. ClashTray remains governed by the MIT License.
+Mihomo remains governed by the GNU GPL v3.0. ClashTray remains governed by the MIT + NO CLAUDE License (`MITNC-1.0`).
 
 ## MetaCubeXD
 
@@ -44,7 +44,7 @@ ClashTray acknowledges [Sitoi/ClashBar](https://github.com/Sitoi/clashbar) for d
 
 ClashTray is an independently implemented Windows application. ClashBar source code and assets are not included in or distributed as part of ClashTray. ClashTray does not claim ownership of ClashBar source code or assets; ClashBar remains governed by its own upstream license.
 
-This acknowledgment does not alter the MIT license of independently implemented ClashTray code.
+This acknowledgment does not alter the MITNC-1.0 license of independently implemented ClashTray code.
 
 ## Project policy
 
